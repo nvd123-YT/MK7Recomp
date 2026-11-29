@@ -11,6 +11,10 @@ const BCSAR_INTERNAL_FILE: u16 = 0x220C;
 const BCWAR_INFO: u16 = 0x6800;
 const BCWAR_FILE: u16 = 0x6801;
 const BCWAR_WAVE_REF: u16 = 0x1F00;
+const BCGRP_INFO: u16 = 0x7800;
+const BCGRP_FILE: u16 = 0x7801;
+const BCGRP_FILE_TABLE: u16 = 0x7900;
+const BCGRP_FILE_REF: u16 = 0x1F00;
 
 /// endian-aware readers that never read outside the archive.
 fn u16_at(data: &[u8], at: usize, little: bool) -> Option<u16> {
@@ -39,6 +43,8 @@ pub fn silent_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
         bcsar_ranges(data)?
     } else if magic == b"CWAR" {
         wave_archive_ranges(data)?
+    } else if magic == b"CGRP" {
+        group_ranges(data)?
     } else {
         return None;
     };
@@ -58,7 +64,7 @@ pub fn silence(data: &mut [u8]) -> bool {
 /// Whether an archive is a BCSAR or a standalone BCWAR file by extension.
 pub fn is_archive(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.ends_with(".bcsar") || name.ends_with(".bcwar")
+    name.ends_with(".bcsar") || name.ends_with(".bcwar") || name.ends_with(".bcgrp")
 }
 
 fn bcsar_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
@@ -149,6 +155,78 @@ fn bcsar_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
             if let Some(inner) = wave_archive_ranges(subfile) {
                 ranges.extend(inner.into_iter().map(|(a, b)| (start as u64 + a, start as u64 + b)));
             }
+        } else if magic == b"CGRP" {
+            if let Some(inner) = group_ranges(subfile) {
+                ranges.extend(inner.into_iter().map(|(a, b)| (start as u64 + a, start as u64 + b)));
+            }
+        }
+    }
+    Some(ranges)
+}
+
+/// follows a BCGRP INFO file-reference table into its FILE section and
+/// mutes any contained CWAV or CWAR wave payloads. Sequence/stream files are
+/// left untouched.
+fn group_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
+    let little = endian(data)?;
+    let declared = u32_at(data, 0x0C, little)? as usize;
+    let archive = data.get(..if declared == 0 { data.len() } else { declared.min(data.len()) })?;
+    let sections = (u32_at(archive, 0x10, little)? as usize).min(16);
+    let (mut info, mut file) = (None, None);
+    for index in 0..sections {
+        let at = 0x14usize.checked_add(index.checked_mul(12)?)?;
+        let kind = u16_at(archive, at, little)?;
+        let offset = u32_at(archive, at + 4, little)? as usize;
+        let size = u32_at(archive, at + 8, little)? as usize;
+        if offset.checked_add(size)? > archive.len() {
+            continue;
+        }
+        match kind {
+            BCGRP_INFO => info = Some((offset, size)),
+            BCGRP_FILE => file = Some(offset),
+            _ => {}
+        }
+    }
+    let (info, info_size) = info?;
+    let file = file?;
+    if archive.get(info..info.checked_add(4)?)? != b"INFO"
+        || archive.get(file..file.checked_add(4)?)? != b"FILE"
+    {
+        return None;
+    }
+    let info_end = info.checked_add(info_size)?;
+    let base = info.checked_add(8)?;
+    let count = u32_at(archive, base, little)? as usize;
+    if count > 100_000 || base.checked_add(4)?.checked_add(count.checked_mul(8)?)? > info_end {
+        return None;
+    }
+    let file_base = file.checked_add(8)?;
+    let mut ranges = Vec::new();
+    for index in 0..count {
+        let reference = base + 4 + index * 8;
+        if u16_at(archive, reference, little)? != BCGRP_FILE_TABLE {
+            continue;
+        }
+        let offset = u32_at(archive, reference + 4, little)? as usize;
+        let record = base.checked_add(offset)?.checked_add(4)?;
+        if record.checked_add(16)? > info_end || u16_at(archive, record, little)? != BCGRP_FILE_REF {
+            continue;
+        }
+        let position = u32_at(archive, record + 4, little)? as usize;
+        let size = u32_at(archive, record + 8, little)? as usize;
+        let start = file_base.checked_add(position)?;
+        let end = start.checked_add(size)?;
+        let subfile = archive.get(start..end)?;
+        let magic = subfile.get(..4)?;
+        let inner = if magic == b"CWAV" {
+            crate::bcwav::silent_ranges(subfile)
+        } else if magic == b"CWAR" {
+            wave_archive_ranges(subfile)
+        } else {
+            None
+        };
+        if let Some(inner) = inner {
+            ranges.extend(inner.into_iter().map(|(a, b)| (start as u64 + a, start as u64 + b)));
         }
     }
     Some(ranges)
@@ -321,6 +399,51 @@ pub(crate) mod tests {
         out
     }
 
+    /// A BCGRP with one CWAR file entry referencing an embedded wave.
+    fn group_archive() -> (Vec<u8>, usize) {
+        let (wave_archive, _) = wave_archive();
+        let header_size = 0x2Cusize;
+        let info_start = header_size;
+        let info_size = 40usize;
+        let file_start = info_start + info_size;
+        let file_base = file_start + 8;
+        let file_offset = 0x10usize;
+        let wave_archive_start = file_base + file_offset;
+        let total_size = wave_archive_start + wave_archive.len();
+        let mut out = vec![0u8; total_size];
+
+        out[0..4].copy_from_slice(b"CGRP");
+        out[4..6].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        out[6..8].copy_from_slice(&(header_size as u16).to_le_bytes());
+        out[8..12].copy_from_slice(&0x0100_0000u32.to_le_bytes());
+        out[12..16].copy_from_slice(&(total_size as u32).to_le_bytes());
+        out[16..20].copy_from_slice(&2u32.to_le_bytes());
+        for (index, (kind, offset, size)) in [
+            (BCGRP_INFO, info_start as u32, info_size as u32),
+            (BCGRP_FILE, file_start as u32, (total_size - file_start) as u32),
+        ].into_iter().enumerate() {
+            let at = 0x14 + index * 12;
+            out[at..at + 2].copy_from_slice(&kind.to_le_bytes());
+            out[at + 4..at + 8].copy_from_slice(&offset.to_le_bytes());
+            out[at + 8..at + 12].copy_from_slice(&size.to_le_bytes());
+        }
+
+        out[info_start..info_start + 4].copy_from_slice(b"INFO");
+        out[info_start + 4..info_start + 8].copy_from_slice(&(info_size as u32).to_le_bytes());
+        let base = info_start + 8;
+        out[base..base + 4].copy_from_slice(&1u32.to_le_bytes());
+        out[base + 4..base + 6].copy_from_slice(&BCGRP_FILE_TABLE.to_le_bytes());
+        out[base + 8..base + 12].copy_from_slice(&12u32.to_le_bytes());
+        let record = base + 16;
+        out[record..record + 2].copy_from_slice(&BCGRP_FILE_REF.to_le_bytes());
+        out[record + 4..record + 8].copy_from_slice(&(file_offset as u32).to_le_bytes());
+        out[record + 8..record + 12].copy_from_slice(&(wave_archive.len() as u32).to_le_bytes());
+        out[file_start..file_start + 4].copy_from_slice(b"FILE");
+        out[file_start + 4..file_start + 8].copy_from_slice(&((total_size - file_start) as u32).to_le_bytes());
+        out[wave_archive_start..wave_archive_start + wave_archive.len()].copy_from_slice(&wave_archive);
+        (out, wave_archive_start)
+    }
+
     #[test]
     fn sound_archive_locates_wave_samples_but_not_streamed_music() {
         let mut archive = archive();
@@ -343,6 +466,20 @@ pub(crate) mod tests {
         let wave = crate::bcwav::tests::wave();
         assert_eq!(&archive[wave_start..wave_start + 0x48], &wave[..0x48]);
         assert!(archive[wave_start + 0x48..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn group_archive_mutes_embedded_wave_samples() {
+        let (mut group, wave_start) = group_archive();
+        let original = group.clone();
+        let ranges = silent_ranges(&group).expect("group archive has wave data");
+        assert_eq!(ranges.len(), 1);
+        assert!(silence(&mut group));
+        for (start, end) in ranges {
+            assert!(group[start as usize..end as usize].iter().all(|&byte| byte == 0));
+        }
+        assert_eq!(&group[..wave_start + 0x48], &original[..wave_start + 0x48]);
+        assert!(is_archive("sound effects.BCGRP"));
     }
 
     #[test]
