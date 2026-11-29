@@ -384,12 +384,12 @@ impl NexOnlineSession {
     /// NEX 2.4.3 signature has CID and Bool only (no newer RTT field).
     pub fn report_nat_traversal_result(
         &mut self,
-        peer_rvcid: u32,
+        peer_connection_id: u32,
         succeeded: bool,
         timeout: Duration,
     ) -> Result<(), String> {
         let mut body = Vec::with_capacity(5);
-        body.extend_from_slice(&peer_rvcid.to_le_bytes());
+        body.extend_from_slice(&peer_connection_id.to_le_bytes());
         body.push(u8::from(succeeded));
         let response = self.request(0x03, 0x04, &body, timeout)?;
         if !response.body.is_empty() {
@@ -546,9 +546,9 @@ impl NexOnlineSession {
             punch_through_nat(game_socket, &own_station, &peer, timeout, include_variable_id)
         };
         match probe_result {
-            Ok(_) => self.report_nat_traversal_result(peer.rv_connection_id, true, timeout)?,
+            Ok(_) => self.report_nat_traversal_result(peer.connection_id, true, timeout)?,
             Err(error) => {
-                let _ = self.report_nat_traversal_result(peer.rv_connection_id, false, timeout);
+                let _ = self.report_nat_traversal_result(peer.connection_id, false, timeout);
                 return Err(error);
             }
         }
@@ -1066,7 +1066,7 @@ mod tests {
             urls_response.extend_from_slice(&1u32.to_le_bytes());
             encode_nex_string(
                 &format!(
-                    "prudp:/address=127.0.0.1;port={};sid=1;stream=9;PID=77;CID=77;RVCID=77;natm=0;natf=0;type=3",
+                    "prudp:/address=127.0.0.1;port={};sid=1;stream=9;PID=77;CID=88;RVCID=77;natm=0;natf=0;type=3",
                     game_peer_address.port()
                 ),
                 &mut urls_response,
@@ -1105,7 +1105,7 @@ mod tests {
             // the joiner. The client must ACK the PRUDP DATA packet and then send
             // the NEX RMC success response for call ID 0xFFFF0005.
             let host_station_url = format!(
-                "prudp:/address=127.0.0.1;port={};sid=1;stream=9;PID=77;CID=77;RVCID=77;natm=0;natf=0;type=3",
+                "prudp:/address=127.0.0.1;port={};sid=1;stream=9;PID=77;CID=88;RVCID=77;natm=0;natf=0;type=3",
                 game_peer_address.port(),
             );
             let mut push_body = Vec::new();
@@ -1210,7 +1210,8 @@ mod tests {
                 &secure_server, client, session_id, 8, 7, 0x03, 0x04, 6,
                 &server_session_key, &mut incoming_cipher, &mut outgoing_cipher, &nat_result_response,
             );
-            assert_eq!(test_read_u32(&nat_result_request, &mut 0usize), 77);
+            // ReportNATTraversalResult carries the peer CID, not its RVCID.
+            assert_eq!(test_read_u32(&nat_result_request, &mut 0usize), 88);
             assert_eq!(nat_result_request[4], 1);
 
             // The Game stream uses the default CD&ML payload key; it has no gathering key.
