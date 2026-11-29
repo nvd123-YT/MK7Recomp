@@ -989,10 +989,11 @@ mod tests {
             assert!(local_url.contains("natf="));
             assert_eq!(decode_nex_string(&register_request, &mut register_cursor).unwrap(), "AccountExtraInfo");
             let structure_length = test_read_u32(&register_request, &mut register_cursor) as usize;
-            let fields_length = test_read_u32(&register_request, &mut register_cursor) as usize;
+            // AccountExtraInfo is an AnyObjectHolder: the outer holder length
+            // includes the inner Buffer's 4-byte length prefix. test_take_buffer
+            // consumes that inner prefix, so do not read it separately first.
             let fields = test_take_buffer(&register_request, &mut register_cursor);
-            assert_eq!(structure_length, fields_length + 4);
-            assert_eq!(fields.len(), fields_length);
+            assert_eq!(structure_length, fields.len() + 4);
             let mut fields_cursor = 0usize;
             assert_ne!(u64::from_le_bytes(fields[fields_cursor..fields_cursor + 8].try_into().unwrap()), 0);
             fields_cursor += 12; // LocalFriendCode + MoveCount
