@@ -6,14 +6,17 @@ use std::time::Duration;
 use crate::nex_bootstrap::{
     build_secure_connect_payload, decode_client_kerberos_ticket,
     decode_ticket_granting_login_ex_response, encode_ticket_granting_login_ex_body,
-    verify_secure_connect_response, ClientKerberosTicket, RmcResponse,
-    Station, STREAM_TYPE_RV, MK7_PRUDP_ACCESS_KEY, encode_prudp_v0, decode_rmc_request,
-    encode_rmc_success_response, decode_nex_string,
+    encode_ticket_granting_login_body, encode_secure_register_request,
+    decode_secure_register_response, encode_nintendo_create_account_request,
+    decode_nintendo_create_account_response, verify_secure_connect_response,
+    ClientKerberosTicket, RmcResponse, Station, STREAM_TYPE_RV,
+    STREAM_TYPE_RV_SECURE, MK7_PRUDP_ACCESS_KEY, FRIENDS_PRUDP_ACCESS_KEY,
+    encode_prudp_v0, decode_rmc_request, encode_rmc_success_response, decode_nex_string,
 };
 use crate::nex_bootstrap::{Rc4, parse_station_url};
 use crate::prudp_client::{
-    establish_session, make_data_ack, new_payload_ciphers, receive_from_server,
-    validate_session_packet, PrudpSession,
+    establish_session, establish_session_with_access_key, make_data_ack,
+    new_payload_ciphers, receive_from_server, validate_session_packet, PrudpSession,
 };
 use crate::game_peer::{accept_peer, punch_through_nat, connect_to_peer_with_socket, GamePeerSession};
 
@@ -22,6 +25,156 @@ const TICKET_GRANTING_LOGIN_EX: u32 = 0x02;
 const MK7_SESSION_KEY_LENGTH: usize = 32;
 const CLIENT_VIRTUAL_PORT: u8 = 1;
 const AUTHENTICATION_STREAM_TYPE: u8 = STREAM_TYPE_RV;
+
+
+/// Register a first-time 3DS NEX account through Pretendo's Friends service.
+///
+/// NASC LOGIN on the Friends system title returns a one-time NEX token. The
+/// Friends authentication endpoint accepts the built-in guest account; its
+/// secure endpoint then exposes AccountManagement::NintendoCreateAccount,
+/// which exchanges that token for the new PID and PID-HMAC.
+pub fn register_new_friend_account(
+    game_server_locator: &str,
+    nex_token: &str,
+    local_friend_code: u64,
+    timeout: Duration,
+) -> Result<(u32, String), String> {
+    if nex_token.is_empty() {
+        return Err("Friends NASC LOGIN returned an empty NEX token".to_owned());
+    }
+    if timeout.is_zero() {
+        return Err("Friends account registration timeout must be greater than zero".to_owned());
+    }
+
+    const GUEST_PID: u32 = 100;
+    const GUEST_USERNAME: &str = "guest";
+    const GUEST_PASSWORD: &[u8] = b"MMQea3n!fsik";
+    const FRIENDS_SECURE_ACCOUNT_PID: u32 = 2;
+    const FRIENDS_SESSION_KEY_LENGTH: usize = 16;
+
+    let auth_address = parse_game_server_locator(game_server_locator)?;
+    let auth_socket = UdpSocket::bind("0.0.0.0:0")
+        .map_err(|error| format!("could not bind Friends authentication UDP socket: {error}"))?;
+    let mut auth_session = establish_session_with_access_key(
+        &auth_socket,
+        auth_address,
+        STREAM_TYPE_RV,
+        1,
+        1,
+        &[],
+        FRIENDS_PRUDP_ACCESS_KEY,
+        timeout,
+    )?;
+    let (mut auth_outgoing, mut auth_incoming) = new_payload_ciphers(&[])?;
+    let login_body = encode_ticket_granting_login_body(GUEST_USERNAME);
+    let login_response = auth_session.request_rmc(
+        &auth_socket,
+        auth_address,
+        0x0A,
+        0x01,
+        1,
+        &login_body,
+        &[],
+        &mut auth_outgoing,
+        &mut auth_incoming,
+        timeout,
+    )?;
+    // Friends uses the same Login/LoginEx response envelope at its NEX 1.1
+    // library version. The account is the server's fixed guest principal.
+    let login = decode_ticket_granting_login_ex_response(&login_response.body, GUEST_PID)?;
+    if login.secure_station.principal_id != FRIENDS_SECURE_ACCOUNT_PID
+        || login.secure_station.stream_type != STREAM_TYPE_RV_SECURE
+    {
+        return Err("Friends guest login returned an unexpected secure StationURL".to_owned());
+    }
+    let ticket = decode_client_kerberos_ticket(
+        &login.ticket,
+        GUEST_PID,
+        GUEST_PASSWORD,
+        FRIENDS_SESSION_KEY_LENGTH,
+    )?;
+    if ticket.target_principal_id != FRIENDS_SECURE_ACCOUNT_PID {
+        return Err("Friends guest Kerberos ticket targets an unexpected secure server".to_owned());
+    }
+
+    let secure_address = resolve_station(&login.secure_station)?;
+    let mut check_bytes = [0u8; 4];
+    getrandom::fill(&mut check_bytes)
+        .map_err(|error| format!("could not generate Friends secure-connect check: {error}"))?;
+    let check_value = u32::from_le_bytes(check_bytes);
+    let connect_payload = build_secure_connect_payload(
+        &ticket,
+        GUEST_PID,
+        login.secure_station.connection_id,
+        check_value,
+    )?;
+    let secure_socket = UdpSocket::bind("0.0.0.0:0")
+        .map_err(|error| format!("could not bind Friends secure UDP socket: {error}"))?;
+    let mut secure_session = establish_session_with_access_key(
+        &secure_socket,
+        secure_address,
+        login.secure_station.stream_type,
+        1,
+        login.secure_station.stream_id,
+        &connect_payload,
+        FRIENDS_PRUDP_ACCESS_KEY,
+        timeout,
+    )?;
+    verify_secure_connect_response(&secure_session.connect_response, check_value)?;
+    let (mut secure_outgoing, mut secure_incoming) =
+        new_payload_ciphers(&ticket.session_key)?;
+
+    // Friends explicitly allows the initial guest connection to use
+    // SecureConnection::Register before NintendoCreateAccount is called.
+    let game_socket = UdpSocket::bind("0.0.0.0:0")
+        .map_err(|error| format!("could not bind temporary Friends Game socket: {error}"))?;
+    let route_probe = UdpSocket::bind("0.0.0.0:0")
+        .map_err(|error| format!("could not create Friends route probe socket: {error}"))?;
+    route_probe.connect(SocketAddr::V4(secure_address))
+        .map_err(|error| format!("could not select the Friends network route: {error}"))?;
+    let local_ip = match route_probe.local_addr().map_err(|error| error.to_string())? {
+        SocketAddr::V4(address) => *address.ip(),
+        SocketAddr::V6(_) => return Err("Friends account registration currently requires IPv4".to_owned()),
+    };
+    let local_port = match game_socket.local_addr().map_err(|error| error.to_string())? {
+        SocketAddr::V4(address) => address.port(),
+        SocketAddr::V6(_) => return Err("Friends Game socket did not bind IPv4".to_owned()),
+    };
+    let local_station_url = format!(
+        "prudp:/address={local_ip};port={local_port};sid=1;stream={};PID={GUEST_PID};CID=1;natm=0;natf=0;type=1",
+        crate::nex_bootstrap::STREAM_TYPE_GAME,
+    );
+    let register_body = encode_secure_register_request(&local_station_url)?;
+    let register_response = secure_session.request_rmc(
+        &secure_socket,
+        secure_address,
+        0x0B,
+        0x01,
+        2,
+        &register_body,
+        &ticket.session_key,
+        &mut secure_outgoing,
+        &mut secure_incoming,
+        timeout,
+    )?;
+    decode_secure_register_response(&register_response.body)?;
+
+    let create_account_body =
+        encode_nintendo_create_account_request(local_friend_code, nex_token);
+    let create_account_response = secure_session.request_rmc(
+        &secure_socket,
+        secure_address,
+        0x19,
+        0x1B,
+        3,
+        &create_account_body,
+        &ticket.session_key,
+        &mut secure_outgoing,
+        &mut secure_incoming,
+        timeout,
+    )?;
+    decode_nintendo_create_account_response(&create_account_response.body)
+}
 
 /// A completed LoginEx plus secure PRUDP session.
 ///
