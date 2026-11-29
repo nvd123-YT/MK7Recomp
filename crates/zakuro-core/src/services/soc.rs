@@ -673,7 +673,7 @@ fn send_data(
 ) -> i32 {
     let Some(entry) = entry else { return -8 };
     entry.update();
-    if matches!(entry.socket, HostSocket::UdpUnbound) {
+    if matches!(&entry.socket, &HostSocket::UdpUnbound) {
         return match UdpSocket::bind("0.0.0.0:0") {
             Ok(socket) => {
                 let _ = socket.set_nonblocking(true);
