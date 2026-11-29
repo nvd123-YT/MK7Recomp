@@ -94,6 +94,7 @@ pub(crate) mod tests {
     #[test]
     fn silence_keeps_header_and_info_but_zeros_samples() {
         let mut data = wave();
+        assert_eq!(&data[4..6], &[0xFF, 0xFE], "fixture must advertise little-endian fields");
         let original = data.clone();
         let ranges = silent_ranges(&data).unwrap();
         assert_eq!(ranges, vec![(0x4C, 0x64)]);
