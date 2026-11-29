@@ -434,6 +434,13 @@ pub fn encode_matchmake_auto_request(
     criteria: &MatchmakeSearchCriteria,
     message: &str,
 ) -> Result<Vec<u8>, String> {
+    if criteria.matchmake_system != "1" {
+        return Err("MK7 public AutoMatchmake requires matchmake system type 1 (Anybody)".to_owned());
+    }
+    if message.len() > 256 {
+        return Err("MK7 matchmaking message exceeds the server's 256-byte limit".to_owned());
+    }
+
     let criteria_bytes = encode_matchmake_search_criteria(criteria)?;
     let mut output = Vec::new();
 
@@ -441,22 +448,36 @@ pub fn encode_matchmake_auto_request(
     output.extend_from_slice(&1u32.to_le_bytes());
     output.extend_from_slice(&criteria_bytes);
 
-    // GatheringHolder (AnyObjectHolder<GatheringInterface>).
-    let mut gathering = Vec::new();
-    gathering.extend_from_slice(&0u32.to_le_bytes()); // ID
-    gathering.extend_from_slice(&0u32.to_le_bytes()); // OwnerPID
-    gathering.extend_from_slice(&0u32.to_le_bytes()); // HostPID
-    gathering.extend_from_slice(&0u16.to_le_bytes()); // MinimumParticipants
-    gathering.extend_from_slice(&0u16.to_le_bytes()); // MaximumParticipants
-    gathering.extend_from_slice(&1u32.to_le_bytes()); // NewGathering default ParticipationPolicy
-    gathering.extend_from_slice(&0u32.to_le_bytes()); // PolicyArgument
-    gathering.extend_from_slice(&0u32.to_le_bytes()); // Flags
-    gathering.extend_from_slice(&0u32.to_le_bytes()); // State
-    encode_nex_string("", &mut gathering); // Description
+    // The server's AutoMatchmakeWithSearchCriteriaPostpone handler requires
+    // AnyObjectHolder<MatchmakeSession>, not the base Gathering type.
+    // NEX 2.4.3 serializes Gathering followed by the pre-3.0 MatchmakeSession
+    // fields: GameMode, six Attributes, OpenParticipation, SystemType,
+    // ApplicationBuffer, and ParticipationCount.
+    let mut matchmake_session = Vec::new();
+    matchmake_session.extend_from_slice(&0u32.to_le_bytes()); // Gathering ID
+    matchmake_session.extend_from_slice(&0u32.to_le_bytes()); // OwnerPID
+    matchmake_session.extend_from_slice(&0u32.to_le_bytes()); // HostPID
+    matchmake_session.extend_from_slice(&2u16.to_le_bytes()); // MinimumParticipants
+    matchmake_session.extend_from_slice(&8u16.to_le_bytes()); // MaximumParticipants (MK7 supports 8 racers)
+    matchmake_session.extend_from_slice(&0u32.to_le_bytes()); // ParticipationPolicy: anybody
+    matchmake_session.extend_from_slice(&0u32.to_le_bytes()); // PolicyArgument
+    matchmake_session.extend_from_slice(&0u32.to_le_bytes()); // Flags
+    matchmake_session.extend_from_slice(&0u32.to_le_bytes()); // State
+    encode_nex_string("", &mut matchmake_session); // Description
 
-    encode_nex_string("Gathering", &mut output);
-    output.extend_from_slice(&((gathering.len() + 4) as u32).to_le_bytes());
-    encode_buffer(&gathering, &mut output);
+    matchmake_session.extend_from_slice(&0u32.to_le_bytes()); // GameMode
+    matchmake_session.extend_from_slice(&6u32.to_le_bytes()); // Attributes count (required by Pretendo)
+    for _ in 0..6 {
+        matchmake_session.extend_from_slice(&0u32.to_le_bytes());
+    }
+    matchmake_session.push(1); // OpenParticipation
+    matchmake_session.extend_from_slice(&1u32.to_le_bytes()); // MatchmakeSystemType: Anybody
+    encode_buffer(&[], &mut matchmake_session); // ApplicationBuffer
+    matchmake_session.extend_from_slice(&0u32.to_le_bytes()); // ParticipationCount
+
+    encode_nex_string("MatchmakeSession", &mut output);
+    output.extend_from_slice(&((matchmake_session.len() + 4) as u32).to_le_bytes());
+    encode_buffer(&matchmake_session, &mut output);
     encode_nex_string(message, &mut output);
     Ok(output)
 }
@@ -478,8 +499,10 @@ pub fn decode_matchmake_auto_response(data: &[u8]) -> Result<MatchmakeAutoResult
         return Err("matchmaking AnyObjectHolder contained trailing bytes".to_owned());
     }
 
-    if object_id != "Gathering" && object_id != "MatchmakeSession" {
-        return Err(format!("unexpected matchmaking object type: {object_id}"));
+    if object_id != "MatchmakeSession" {
+        return Err(format!(
+            "MK7 AutoMatchmake returned unsupported object type: {object_id}; expected MatchmakeSession"
+        ));
     }
     let mut object_cursor = 0usize;
     let gathering_id = read_u32(&object_data, &mut object_cursor)?;
@@ -1388,15 +1411,14 @@ mod tests {
     }
 
     #[test]
-    fn mk7_auto_matchmaking_request_encodes_a_gathering_holder() {
+    fn mk7_auto_matchmaking_request_encodes_a_valid_open_matchmake_session() {
         let request = encode_matchmake_auto_request(
             &MatchmakeSearchCriteria::public(),
             "MK7 public race",
         ).unwrap();
         let mut cursor = 0usize;
         assert_eq!(read_u32(&request, &mut cursor).unwrap(), 1);
-        let attrib_count = read_u32(&request, &mut cursor).unwrap();
-        assert_eq!(attrib_count, 6);
+        assert_eq!(read_u32(&request, &mut cursor).unwrap(), 6);
         for _ in 0..6 {
             assert_eq!(decode_nex_string(&request, &mut cursor).unwrap(), "");
         }
@@ -1406,25 +1428,36 @@ mod tests {
         assert_eq!(decode_nex_string(&request, &mut cursor).unwrap(), "1");
         assert_eq!(take(&request, &mut cursor, 3).unwrap(), [1, 1, 0]);
 
-        assert_eq!(decode_nex_string(&request, &mut cursor).unwrap(), "Gathering");
+        assert_eq!(decode_nex_string(&request, &mut cursor).unwrap(), "MatchmakeSession");
         let holder_length = read_u32(&request, &mut cursor).unwrap() as usize;
-        let gathering_length = read_u32(&request, &mut cursor).unwrap() as usize;
-        assert_eq!(holder_length, gathering_length + 4);
-        let gathering = take(&request, &mut cursor, gathering_length).unwrap();
-        let mut gc = 0usize;
-        assert_eq!(read_u32(gathering, &mut gc).unwrap(), 0); // gathering ID
-        assert_eq!(read_u32(gathering, &mut gc).unwrap(), 0); // owner PID
-        assert_eq!(read_u32(gathering, &mut gc).unwrap(), 0); // host PID
-        assert_eq!(read_u16(gathering, &mut gc).unwrap(), 0);
-        assert_eq!(read_u16(gathering, &mut gc).unwrap(), 0);
-        assert_eq!(read_u32(gathering, &mut gc).unwrap(), 1); // policy
-        assert_eq!(read_u32(gathering, &mut gc).unwrap(), 0);
-        assert_eq!(read_u32(gathering, &mut gc).unwrap(), 0);
-        assert_eq!(read_u32(gathering, &mut gc).unwrap(), 0);
-        assert_eq!(decode_nex_string(gathering, &mut gc).unwrap(), "");
-        assert_eq!(gc, gathering.len());
+        let session_length = read_u32(&request, &mut cursor).unwrap() as usize;
+        assert_eq!(holder_length, session_length + 4);
+        let session = take(&request, &mut cursor, session_length).unwrap();
+        let mut sc = 0usize;
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // gathering ID
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // owner PID
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // host PID
+        assert_eq!(read_u16(session, &mut sc).unwrap(), 2); // min players
+        assert_eq!(read_u16(session, &mut sc).unwrap(), 8); // max players
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // Anybody participation policy
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // policy argument
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // flags
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // state
+        assert_eq!(decode_nex_string(session, &mut sc).unwrap(), ""); // description
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // game mode
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 6); // six attributes required
+        for _ in 0..6 {
+            assert_eq!(read_u32(session, &mut sc).unwrap(), 0);
+        }
+        assert_eq!(take(session, &mut sc, 1).unwrap(), [1]); // OpenParticipation
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 1); // Anybody system type
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // empty ApplicationBuffer
+        assert_eq!(read_u32(session, &mut sc).unwrap(), 0); // ParticipationCount
+        assert_eq!(sc, session.len());
+
         assert_eq!(decode_nex_string(&request, &mut cursor).unwrap(), "MK7 public race");
         assert_eq!(cursor, request.len());
+        assert!(encode_matchmake_auto_request(&MatchmakeSearchCriteria::friends(), "friends").is_err());
     }
 
     #[test]
