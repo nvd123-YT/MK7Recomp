@@ -68,6 +68,216 @@ pub const PIA_MESSAGE_FLAG_NO_BUNDLE: u8 = 0x08;
 pub const PIA_MESSAGE_FLAGS_DIRECT_UNBUNDLED: u8 =
     PIA_MESSAGE_FLAG_DESTINATION_IS_CONSTANT_ID | PIA_MESSAGE_FLAG_NO_BUNDLE;
 
+pub const PIA_STATION_MESSAGE_CONNECTION_REQUEST: u8 = 1;
+pub const PIA_STATION_MESSAGE_CONNECTION_RESPONSE: u8 = 2;
+pub const PIA_STATION_MESSAGE_DISCONNECTION_REQUEST: u8 = 3;
+pub const PIA_STATION_MESSAGE_DISCONNECTION_RESPONSE: u8 = 4;
+pub const PIA_STATION_MESSAGE_ACK: u8 = 5;
+
+/// Station protocol versions used by the original 3.x PIA releases.
+/// MK7's supported 3.7–3.10 wire format uses version 3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PiaStationProtocolVersion {
+    V2,
+    V3,
+}
+
+impl PiaStationProtocolVersion {
+    pub fn from_pia_3x(major: u8, minor: u8) -> Result<Self, String> {
+        if major != 3 {
+            return Err(format!("unsupported PIA major version {major}"));
+        }
+        match minor {
+            3..=6 => Ok(Self::V2),
+            7..=10 => Ok(Self::V3),
+            _ => Err(format!("unsupported PIA 3.x minor version {minor}")),
+        }
+    }
+
+    fn wire_value(self) -> u8 {
+        match self {
+            Self::V2 => 2,
+            Self::V3 => 3,
+        }
+    }
+}
+
+/// A legacy (up to PIA 4.10) StationLocation: IPv4 address, port, extension
+/// ID, NEX identifiers, stream settings and NAT metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PiaStationLocation {
+    pub address: SocketAddrV4,
+    pub extension_id: u16,
+    pub constant_id: u32,
+    pub variable_id: u32,
+    pub service_variable_id: u32,
+    pub url_type: u8,
+    pub nex_stream_id: u8,
+    pub nex_stream_type: u8,
+    pub nat_mapping: u8,
+    pub nat_filtering: u8,
+    pub nat_flags: u8,
+    pub probe_initiation: u8,
+}
+
+impl PiaStationLocation {
+    pub const WIRE_SIZE: usize = 27;
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(Self::WIRE_SIZE);
+        bytes.extend_from_slice(&self.address.ip().octets());
+        bytes.extend_from_slice(&self.address.port().to_be_bytes());
+        bytes.extend_from_slice(&self.extension_id.to_be_bytes());
+        bytes.extend_from_slice(&self.constant_id.to_be_bytes());
+        bytes.extend_from_slice(&self.variable_id.to_be_bytes());
+        bytes.extend_from_slice(&self.service_variable_id.to_be_bytes());
+        bytes.extend_from_slice(&[
+            self.url_type,
+            self.nex_stream_id,
+            self.nex_stream_type,
+            self.nat_mapping,
+            self.nat_filtering,
+            self.nat_flags,
+            self.probe_initiation,
+        ]);
+        bytes
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() != Self::WIRE_SIZE {
+            return Err(format!(
+                "legacy PIA StationLocation must be {} bytes (got {})",
+                Self::WIRE_SIZE,
+                bytes.len()
+            ));
+        }
+        let address = SocketAddrV4::new(
+            std::net::Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]),
+            u16::from_be_bytes(bytes[4..6].try_into().unwrap()),
+        );
+        Ok(Self {
+            address,
+            extension_id: u16::from_be_bytes(bytes[6..8].try_into().unwrap()),
+            constant_id: u32::from_be_bytes(bytes[8..12].try_into().unwrap()),
+            variable_id: u32::from_be_bytes(bytes[12..16].try_into().unwrap()),
+            service_variable_id: u32::from_be_bytes(bytes[16..20].try_into().unwrap()),
+            url_type: bytes[20],
+            nex_stream_id: bytes[21],
+            nex_stream_type: bytes[22],
+            nat_mapping: bytes[23],
+            nat_filtering: bytes[24],
+            nat_flags: bytes[25],
+            probe_initiation: bytes[26],
+        })
+    }
+}
+
+/// Public and private StationLocations advertised in a legacy NEX StationURL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PiaStationConnectionInfo {
+    pub public_location: PiaStationLocation,
+    pub private_location: PiaStationLocation,
+}
+
+impl PiaStationConnectionInfo {
+    pub const WIRE_SIZE: usize = PiaStationLocation::WIRE_SIZE * 2;
+
+    pub fn encode(&self) -> Result<Vec<u8>, String> {
+        let mut bytes = Vec::with_capacity(Self::WIRE_SIZE);
+        bytes.extend_from_slice(&self.public_location.encode());
+        bytes.extend_from_slice(&self.private_location.encode());
+        Ok(bytes)
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() != Self::WIRE_SIZE {
+            return Err(format!(
+                "legacy PIA StationConnectionInfo must be {} bytes (got {})",
+                Self::WIRE_SIZE,
+                bytes.len()
+            ));
+        }
+        Ok(Self {
+            public_location: PiaStationLocation::decode(&bytes[..PiaStationLocation::WIRE_SIZE])?,
+            private_location: PiaStationLocation::decode(&bytes[PiaStationLocation::WIRE_SIZE..])?,
+        })
+    }
+}
+
+/// Encode the accepted-connection request used by PIA 3.7–3.10.
+/// Versions 2 and 3 use the same field layout, but MK7 advertises version 3.
+pub fn encode_pia_station_connection_request(
+    connection_id: u8,
+    version: PiaStationProtocolVersion,
+    inverse: bool,
+    info: &PiaStationConnectionInfo,
+    ack_id: u32,
+) -> Result<Vec<u8>, String> {
+    if version != PiaStationProtocolVersion::V3 {
+        return Err("MK7 Station connection requests require PIA Station protocol version 3".to_owned());
+    }
+    if connection_id < 2 {
+        return Err("PIA Station connection ID must be between 2 and 255".to_owned());
+    }
+    let mut bytes = Vec::with_capacity(4 + PiaStationConnectionInfo::WIRE_SIZE + 4);
+    bytes.extend_from_slice(&[
+        PIA_STATION_MESSAGE_CONNECTION_REQUEST,
+        connection_id,
+        version.wire_value(),
+        u8::from(inverse),
+    ]);
+    bytes.extend_from_slice(&info.encode()?);
+    bytes.extend_from_slice(&ack_id.to_be_bytes());
+    Ok(bytes)
+}
+
+/// Encode an accepted legacy Station connection response (PIA 3.7–3.10).
+pub fn encode_pia_station_connection_response(
+    version: PiaStationProtocolVersion,
+    platform_id: u8,
+    identification_token: &[u8; 32],
+    player_info: &[u8],
+    ack_id: u32,
+) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(4 + 32 + player_info.len() + 4);
+    bytes.extend_from_slice(&[
+        PIA_STATION_MESSAGE_CONNECTION_RESPONSE,
+        0, // accepted
+        version.wire_value(),
+        platform_id,
+    ]);
+    bytes.extend_from_slice(identification_token);
+    bytes.extend_from_slice(player_info);
+    bytes.extend_from_slice(&ack_id.to_be_bytes());
+    bytes
+}
+
+/// PlayerInfo for PIA 3.3–3.10: 16 UTF-16BE code units, character count,
+/// language, and two zero padding bytes.
+pub fn encode_pia_player_info(name: &str, language: u8) -> Result<Vec<u8>, String> {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    if units.len() > 16 {
+        return Err("PIA player name exceeds the 16 UTF-16 code-unit limit".to_owned());
+    }
+    let mut bytes = vec![0u8; 36];
+    for (index, unit) in units.iter().enumerate() {
+        bytes[index * 2..index * 2 + 2].copy_from_slice(&unit.to_be_bytes());
+    }
+    // The byte count below is the number of UTF-16 code units, as specified
+    // by the legacy PlayerInfo structure (not the byte count).
+    bytes[32] = units.len() as u8;
+    bytes[33] = language;
+    Ok(bytes)
+}
+
+/// Acknowledges one reliable Station message.
+pub fn encode_pia_station_ack(ack_id: u32) -> [u8; 8] {
+    let mut bytes = [0u8; 8];
+    bytes[0] = PIA_STATION_MESSAGE_ACK;
+    bytes[4..8].copy_from_slice(&ack_id.to_be_bytes());
+    bytes
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PiaNatDatagram {
     pub probe: PiaNatProbeData,
