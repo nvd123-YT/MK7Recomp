@@ -88,6 +88,8 @@ pub struct Config {
     pub mods_enabled: bool,
     /// play the game's music streams silent, keeping its sound effects.
     pub mute_music: bool,
+    /// silence embedded sound-effect waves, keeping streamed music.
+    pub mute_sound_effects: bool,
     /// load Luma/Citra 3GX plugins at game startup.
     pub plugins_3gx_enabled: bool,
     /// draw the pictures of the texture pack in the title's mods folder in
@@ -146,6 +148,7 @@ impl Default for Config {
             gpu_vertex_shaders: None,
             mods_enabled: true,
             mute_music: false,
+            mute_sound_effects: false,
             plugins_3gx_enabled: true,
             texture_packs: true,
             update: None,
