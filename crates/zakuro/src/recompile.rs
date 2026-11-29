@@ -262,7 +262,7 @@ impl Changes {
             .and_then(|data_dir| zakuro_core::mods::exheader(&title, data_dir))
             .map(|(bytes, _)| bytes)
             .or_else(|| updated.then(|| title.exheader_bytes().to_vec()));
-        zakuro_core::mods::lay(&mut title, data_dir, false);
+        zakuro_core::mods::lay(&mut title, data_dir, false, false);
         let code = match zakuro_core::mods::code(&title, data_dir) {
             Ok((code, modded)) => (modded || updated).then_some(code),
             Err(error) => {
