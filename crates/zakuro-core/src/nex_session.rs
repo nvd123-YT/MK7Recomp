@@ -49,10 +49,11 @@ pub struct NexOnlineSession {
 ///
 /// game_server_locator is NASC LOGIN's host:port string. NASC SVCLOC instead
 /// returns an independent-service token and may return svchost="n/a".
-/// nex_token is the NEX token from NASC LOGIN; username is the account UID-HMAC.
+/// nex_token is the NEX token from NASC LOGIN. The LoginEx username is derived
+/// from principal_id because Pretendo's MK7 server expects its decimal value;
+/// the eight-character UID-HMAC is used by NASC, not as the NEX username.
 pub fn connect(
     game_server_locator: &str,
-    username: &str,
     password: &str,
     principal_id: u32,
     local_friend_code: u64,
@@ -85,7 +86,7 @@ pub fn connect(
     )?;
     let (mut auth_outgoing, mut auth_incoming) = new_payload_ciphers(&[])?;
     let login_body = encode_ticket_granting_login_ex_body(
-        username,
+        principal_id,
         local_friend_code,
         nex_token,
     );
