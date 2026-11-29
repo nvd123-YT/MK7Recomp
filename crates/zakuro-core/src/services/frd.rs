@@ -5,10 +5,8 @@
 
 use std::collections::BTreeMap;
 use chrono::{Datelike, Timelike};
-use std::io::Write;
 use std::path::PathBuf;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
-use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
@@ -337,7 +335,6 @@ struct NascJob {
 
 const MK7_NEX_SERVER_ID: u32 = 0x0001_DB00;
 const NASC_URL: &str = "https://nasc.pretendo.cc/ac";
-const NASC_HTTP_MARKER: &str = "\n__MK7_NASC_HTTP__";
 
 /// The NASC form uses custom base64: '+' -> '.', '/' -> '-', '=' -> '*'.
 fn nasc_base64_encode(bytes: &[u8]) -> String {
@@ -819,57 +816,49 @@ fn make_nasc_job(
 }
 
 fn perform_nasc_http(job: NascJob) -> Result<(u32, BTreeMap<String, String>), String> {
-    // NASC requires the shared 3DS ClCertA client credential. It is bundled
-    // with the emulator and written to owner-only temporary DER files just for
-    // curl; no PEM/key import or persistent private-key file is needed.
-    let credentials = crate::services::ctr_common::TemporaryClientCertificate::create()?;
-    let certificate = credentials.certificate_path().to_string_lossy().into_owned();
-    let private_key = credentials.private_key_path().to_string_lossy().into_owned();
+    // Use Rustls rather than the host's curl executable. In particular, the
+    // stock Windows Schannel curl backend does not load separate DER cert/key
+    // files; reqwest parses the bundled PEM identity consistently everywhere.
+    let identity_pem = crate::services::ctr_common::client_identity_pem();
+    let identity = reqwest::Identity::from_pem(&identity_pem)
+        .map_err(|error| format!("could not initialize the bundled NASC client identity: {error}"))?;
+
     let user_agent = format!("CTR FPD/{:04X}", job.fpd_version);
-    let mut child = Command::new("curl")
-        .args([
-            "--silent", "--show-error",
-            "--http1.1",
-            "--connect-timeout", "8", "--max-time", "25",
-            "--request", "POST",
-            "--header", "X-GameId: 0001DB00",
-            "--header", user_agent.as_str(),
-            // The documented 3DS NASC wire request includes this header twice.
-            "--header", "Content-Type: application/x-www-form-urlencoded",
-            "--header", "Content-Type: application/x-www-form-urlencoded",
-            "--cert-type", "DER",
-            "--key-type", "DER",
-            "--cert", certificate.as_str(),
-            "--key", private_key.as_str(),
-            "--data-binary", "@-",
-            "--write-out", "\n__MK7_NASC_HTTP__%{http_code}",
-            NASC_URL,
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("could not start NASC HTTPS request: {error}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(job.body.as_bytes())
-            .map_err(|error| format!("could not write NASC request: {error}"))?;
-    }
-    let output = child.wait_with_output()
-        .map_err(|error| format!("could not read NASC response: {error}"))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(if detail.is_empty() {
-            format!("NASC HTTPS client failed ({})", output.status)
-        } else {
-            detail
-        });
-    }
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let (body, status) = stdout.rsplit_once(NASC_HTTP_MARKER)
-        .ok_or_else(|| "NASC HTTPS response omitted its HTTP status".to_owned())?;
-    let status = status.trim().parse::<u32>()
-        .map_err(|_| "NASC HTTPS response contained an invalid HTTP status".to_owned())?;
-    let fields = parse_nasc_form(body)
+    let user_agent = reqwest::header::HeaderValue::try_from(user_agent.as_str())
+        .map_err(|error| format!("invalid NASC user-agent header: {error}"))?;
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        reqwest::header::HeaderName::from_static("x-gameid"),
+        reqwest::header::HeaderValue::from_static("0001DB00"),
+    );
+    headers.insert(reqwest::header::USER_AGENT, user_agent);
+    // The documented 3DS NASC request carries the Content-Type header twice.
+    let content_type = reqwest::header::HeaderValue::from_static(
+        "application/x-www-form-urlencoded",
+    );
+    headers.append(reqwest::header::CONTENT_TYPE, content_type.clone());
+    headers.append(reqwest::header::CONTENT_TYPE, content_type);
+
+    let client = reqwest::blocking::Client::builder()
+        .identity(identity)
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(25))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("could not create NASC HTTPS client: {error}"))?;
+
+    let response = client
+        .post(NASC_URL)
+        .headers(headers)
+        .body(job.body)
+        .send()
+        .map_err(|error| format!("NASC HTTPS request failed: {error}"))?;
+    let status = u32::from(response.status().as_u16());
+    let body = response
+        .bytes()
+        .map_err(|error| format!("could not read NASC HTTPS response: {error}"))?;
+    let body = String::from_utf8_lossy(&body);
+    let fields = parse_nasc_form(&body)
         .ok_or_else(|| "NASC returned a malformed custom-base64 form response".to_owned())?;
     Ok((status, fields))
 }
