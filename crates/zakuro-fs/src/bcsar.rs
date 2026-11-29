@@ -400,7 +400,7 @@ pub(crate) mod tests {
     }
 
     /// A BCGRP with one CWAR file entry referencing an embedded wave.
-    fn group_archive() -> (Vec<u8>, usize) {
+    pub(crate) fn group_archive() -> (Vec<u8>, usize) {
         let (wave_archive, _) = wave_archive();
         let header_size = 0x2Cusize;
         let info_start = header_size;
