@@ -1037,10 +1037,34 @@ mod tests {
             assert_eq!(decode_nex_string(&auto_request, &mut auto_cursor).unwrap(), "1");
             assert_eq!(auto_request[auto_cursor..auto_cursor + 3], [1, 1, 0]);
             auto_cursor += 3;
-            assert_eq!(decode_nex_string(&auto_request, &mut auto_cursor).unwrap(), "Gathering");
+            assert_eq!(decode_nex_string(&auto_request, &mut auto_cursor).unwrap(), "MatchmakeSession");
             let holder_length = test_read_u32(&auto_request, &mut auto_cursor) as usize;
-            let gathering = test_take_buffer(&auto_request, &mut auto_cursor);
-            assert_eq!(holder_length, gathering.len() + 4);
+            let matchmake_session = test_take_buffer(&auto_request, &mut auto_cursor);
+            assert_eq!(holder_length, matchmake_session.len() + 4);
+            let mut session_cursor = 0usize;
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // gathering ID
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // owner PID
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // host PID
+            assert_eq!(u16::from_le_bytes(matchmake_session[session_cursor..session_cursor + 2].try_into().unwrap()), 2);
+            session_cursor += 2;
+            assert_eq!(u16::from_le_bytes(matchmake_session[session_cursor..session_cursor + 2].try_into().unwrap()), 8);
+            session_cursor += 2;
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // Anybody policy
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // policy argument
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // flags
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // state
+            assert_eq!(decode_nex_string(&matchmake_session, &mut session_cursor).unwrap(), "");
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // game mode
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 6); // attributes
+            for _ in 0..6 {
+                assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0);
+            }
+            assert_eq!(matchmake_session[session_cursor], 1); // OpenParticipation
+            session_cursor += 1;
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 1); // Anybody system type
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // ApplicationBuffer length
+            assert_eq!(test_read_u32(&matchmake_session, &mut session_cursor), 0); // ParticipationCount
+            assert_eq!(session_cursor, matchmake_session.len());
             assert_eq!(decode_nex_string(&auto_request, &mut auto_cursor).unwrap(), "MK7 public race");
             assert_eq!(auto_cursor, auto_request.len());
 
