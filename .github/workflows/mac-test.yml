@@ -2,6 +2,8 @@
 name: Mario Kart 7 Recompiled macOS Test Build
 
 on:
+  push:
+    branches: [macos-validation]
   pull_request:
     branches: [main]
   workflow_dispatch:
