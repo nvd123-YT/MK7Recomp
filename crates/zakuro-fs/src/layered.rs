@@ -18,7 +18,7 @@ pub struct Changes {
     pub added: usize,
     pub patched: usize,
     pub removed: usize,
-    /// music streams played silent.
+    /// audio assets muted, including music streams and embedded effects.
     pub silenced: usize,
 }
 
@@ -33,7 +33,7 @@ impl Changes {
 pub struct Options {
     /// play every music stream silent, keeping the sound effects.
     pub mute_music: bool,
-    /// silence wave samples in sound archives, keeping streamed music.
+    /// silence embedded wave samples, keeping streamed music.
     pub mute_sound_effects: bool,
 }
 
