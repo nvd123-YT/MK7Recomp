@@ -402,8 +402,9 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
             let error = if result.is_empty() { -22 } else { 0 };
             reply_static(system, buffer, command, &[error as u32, result.len() as u32], &result);
         }
-        // SendToMultiple is not used by the 3DS TCP/IP path used by NEX.
-        0x0020 => buffer.reply(&mut system.memory, command, &[(-38i32) as u32]),
+        // SendToMultiple(fd, length, flags, address length, total address bytes).
+        // Static-buffer ordinal 0 is the payload and ordinal 1 is the packed sockaddr array.
+        0x0020 => send_multiple(system, buffer, header),
         // CloseSockets
         0x0021 => {
             system.services.soc.sockets.clear();
@@ -739,6 +740,52 @@ fn send_data(
         HostSocket::TcpFailed(code) => *code,
         HostSocket::TcpListener(_) | HostSocket::TcpUnbound => -107,
     }
+}
+
+/// Send one datagram to each sockaddr in SOCU:SendToMultiple's packed address
+/// array. The command's data and address buffers are both capped at 0x2000.
+fn send_to_multiple(
+    entry: Option<&mut SocketEntry>,
+    payload: &[u8],
+    destinations: &[u8],
+    address_length: usize,
+    provider: NetworkProvider,
+) -> i32 {
+    let Some(entry) = entry else { return -8 };
+    if payload.len() > 0x2000 || destinations.len() > 0x2000 {
+        return -90; // EMSGSIZE
+    }
+    if address_length < 8
+        || address_length > 28
+        || destinations.is_empty()
+        || destinations.len() % address_length != 0
+    {
+        return -22; // EINVAL
+    }
+
+    entry.update();
+    match &entry.socket {
+        HostSocket::UdpUnbound | HostSocket::Udp { .. } => {}
+        HostSocket::TcpFailed(code) => return *code,
+        HostSocket::TcpConnecting(_) => return -6,
+        HostSocket::Tcp(_) => return -95, // EOPNOTSUPP for multi-destination stream sends
+        HostSocket::TcpListener(_) | HostSocket::TcpUnbound => return -107,
+    }
+
+    let mut result = 0;
+    for raw_address in destinations.chunks_exact(address_length) {
+        let destination = match parse_address(raw_address) {
+            Ok(address) => address,
+            Err(code) => return code,
+        };
+        // Host UDP sockets are nonblocking, so SOCU's DONTWAIT flag needs no
+        // extra translation here. MSG_PEEK/OOB do not apply to datagram sends.
+        result = send_data(Some(entry), payload, Some(destination), provider);
+        if result < 0 {
+            return result;
+        }
+    }
+    result
 }
 
 const BLOCKING_RECV_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1338,6 +1385,34 @@ fn network_option(system: &System, level: u32, option: u32, length: usize) -> Ve
     bytes
 }
 
+fn send_multiple(system: &mut System, buffer: &CommandBuffer, header: Header) {
+    let command = header.command_id();
+    let id = buffer.get(&mut system.memory, 1);
+    let length = buffer.get(&mut system.memory, 2) as usize;
+    let _flags = buffer.get(&mut system.memory, 3);
+    let address_length = buffer.get(&mut system.memory, 4) as usize;
+    let total_address_length = buffer.get(&mut system.memory, 5) as usize;
+
+    let result = if length > 0x2000 || total_address_length > 0x2000 {
+        -90 // EMSGSIZE
+    } else {
+        let payload = read_static(system, buffer, 0, length);
+        let destinations = read_static(system, buffer, 1, total_address_length);
+        if payload.len() != length || destinations.len() != total_address_length {
+            -22 // EINVAL: a descriptor did not provide the requested bytes
+        } else {
+            send_to_multiple(
+                system.services.soc.sockets.get_mut(&id),
+                &payload,
+                &destinations,
+                address_length,
+                system.config.network_provider,
+            )
+        }
+    };
+    buffer.reply(&mut system.memory, command, &[result as u32]);
+}
+
 fn send_other(system: &mut System, buffer: &CommandBuffer, header: Header) {
     let command = header.command_id();
     let id = buffer.get(&mut system.memory, 1);
@@ -1450,6 +1525,64 @@ fn receive_other(system: &mut System, buffer: &CommandBuffer, header: Header) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_to_multiple_fans_out_one_udp_datagram_to_each_ipv4_destination() {
+        let first = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let second = UdpSocket::bind("127.0.0.1:0").unwrap();
+        first.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        second.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+
+        let mut destinations = Vec::new();
+        for receiver in [&first, &second] {
+            let address = address_bytes(receiver.local_addr().unwrap());
+            destinations.extend_from_slice(&address[..8]);
+        }
+
+        let mut entry = SocketEntry::new(HostSocket::UdpUnbound);
+        let payload = b"mk7-multi-peer";
+        let result = send_to_multiple(
+            Some(&mut entry),
+            payload,
+            &destinations,
+            8,
+            NetworkProvider::Pretendo,
+        );
+        assert_eq!(result, payload.len() as i32);
+
+        for receiver in [&first, &second] {
+            let mut received = [0; 64];
+            let (length, _) = receiver.recv_from(&mut received).unwrap();
+            assert_eq!(&received[..length], payload);
+        }
+    }
+
+    #[test]
+    fn send_to_multiple_rejects_invalid_lengths_and_oversized_datagrams() {
+        let mut entry = SocketEntry::new(HostSocket::UdpUnbound);
+        assert_eq!(
+            send_to_multiple(Some(&mut entry), b"x", &[], 8, NetworkProvider::Pretendo),
+            -22
+        );
+        assert_eq!(
+            send_to_multiple(Some(&mut entry), b"x", &[0; 9], 8, NetworkProvider::Pretendo),
+            -22
+        );
+        assert_eq!(
+            send_to_multiple(Some(&mut entry), b"x", &[0; 8], 0, NetworkProvider::Pretendo),
+            -22
+        );
+        assert_eq!(
+            send_to_multiple(
+                Some(&mut entry),
+                &vec![0; 0x2001],
+                &[0; 8],
+                8,
+                NetworkProvider::Pretendo,
+            ),
+            -90
+        );
+    }
 
     #[test]
     fn recvfrom_other_reply_contains_only_status_and_posix_byte_count() {
