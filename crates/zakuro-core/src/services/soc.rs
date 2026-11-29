@@ -1271,8 +1271,8 @@ fn parse_mac_address(value: &str) -> Option<[u8; 6]> {
     Some(mac)
 }
 
-/// NASC and SOCU must report the same hardware address for a Pretendo
-/// session; it comes from the user's imported wireless configuration.
+/// NASC and SOCU must report the same stable adapter address for a
+/// Pretendo session; the import flow stores its virtual MAC in nasc.json.
 fn configured_network_mac(system: &System) -> Option<[u8; 6]> {
     let path = system.config.data_dir.as_ref()?.join("sysdata/nasc.json");
     let bytes = std::fs::read(path).ok()?;
