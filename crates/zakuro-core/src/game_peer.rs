@@ -807,6 +807,7 @@ pub fn accept_peer(
         destination_port: connect.source_port,
         next_reliable_packet_id: 1,
         pending_server_pushes: Vec::new(),
+        access_key: MK7_PRUDP_ACCESS_KEY.to_vec(),
     };
 
     Ok((
