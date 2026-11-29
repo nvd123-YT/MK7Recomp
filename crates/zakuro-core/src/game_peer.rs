@@ -59,6 +59,7 @@ pub fn decode_pia_nat_probe_data(bytes: &[u8]) -> Result<PiaNatProbeData, String
     Ok(PiaNatProbeData { service_variable_id, probe_type, system_time, variable_id })
 }
 
+pub const PIA_STATION_PROTOCOL_TYPE: u16 = 0x0100;
 pub const PIA_NAT_PROTOCOL_TYPE: u16 = 0x0400;
 pub const PIA_PACKET_MAGIC: u32 = 0x6498_AB32;
 pub const PIA_STATION_INDEX_UNIDENTIFIED: u8 = 253;
