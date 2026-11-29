@@ -382,9 +382,9 @@ impl Tree {
         }
     }
 
-    /// mutes BCWAV samples in standalone waves, BCWAR files and BCSAR
-    /// archives. The archive's sizes and metadata stay intact, and streamed
-    /// BCSTM files are left alone.
+    /// mutes BCWAV samples in standalone waves, BCWAR files, BCGRP groups
+    /// and BCSAR archives. Sizes and metadata stay intact; streamed BCSTM
+    /// files are left alone.
     fn silence_sound_effects(&mut self, (romfs, image): (&RomFs, &[u8]), changes: &mut Changes) {
         let data_start = romfs.base + romfs.header.file_data_offset as u64;
         let in_tree: Vec<usize> = self.dirs.iter().flat_map(|dir| dir.files.iter().copied()).collect();
