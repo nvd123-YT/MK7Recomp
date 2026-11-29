@@ -1000,14 +1000,29 @@ mod tests {
             fields_cursor += 12; // LocalFriendCode + MoveCount
             assert_eq!(decode_nex_string(&fields, &mut fields_cursor).unwrap(), "nex-test-token");
 
-            // MK7's automatic matchmaking method: one search criteria, one
-            // empty GatheringHolder, then the in-game matchmaking message.
+            // Pretendo's NEX 2.4.3 handler returns a MatchmakeSession
+            // (Gathering plus the six MatchmakeSession fields), not a bare
+            // Gathering object.
             let mut auto_response = Vec::new();
             encode_nex_string("MatchmakeSession", &mut auto_response);
             let mut auto_object = Vec::new();
-            auto_object.extend_from_slice(&1234u32.to_le_bytes());
-            auto_object.extend_from_slice(&42u32.to_le_bytes());
-            auto_object.extend_from_slice(&77u32.to_le_bytes());
+            auto_object.extend_from_slice(&1234u32.to_le_bytes()); // gathering ID
+            auto_object.extend_from_slice(&42u32.to_le_bytes()); // owner PID
+            auto_object.extend_from_slice(&77u32.to_le_bytes()); // host PID
+            auto_object.extend_from_slice(&2u16.to_le_bytes()); // minimum participants
+            auto_object.extend_from_slice(&8u16.to_le_bytes()); // maximum participants
+            auto_object.extend_from_slice(&0u32.to_le_bytes()); // Anybody participation policy
+            auto_object.extend_from_slice(&0u32.to_le_bytes()); // policy argument
+            auto_object.extend_from_slice(&0u32.to_le_bytes()); // flags
+            auto_object.extend_from_slice(&0u32.to_le_bytes()); // state
+            encode_nex_string("", &mut auto_object); // description
+            auto_object.extend_from_slice(&0u32.to_le_bytes()); // game mode
+            auto_object.extend_from_slice(&6u32.to_le_bytes()); // attribute count
+            for _ in 0..6 { auto_object.extend_from_slice(&0u32.to_le_bytes()); }
+            auto_object.push(1); // open participation
+            auto_object.extend_from_slice(&1u32.to_le_bytes()); // Anybody system type
+            test_put_buffer(&[], &mut auto_object); // application buffer
+            auto_object.extend_from_slice(&1u32.to_le_bytes()); // one participant after this AutoMatchmake
             auto_response.extend_from_slice(&((auto_object.len() + 4) as u32).to_le_bytes());
             test_put_buffer(&auto_object, &mut auto_response);
 
