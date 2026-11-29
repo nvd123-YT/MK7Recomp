@@ -1184,14 +1184,16 @@ mod tests {
                 assert_eq!(datagram.destination_pid, 77);
                 if probe.service_variable_id == local_station.rv_connection_id && probe.probe_type == 0 {
                     saw_joiner_request = true;
+                    // A reply travels from the host PID to the joining
+                    // client's PID and is addressed to the client's RVCID.
                     let reply = crate::game_peer::encode_pia_nat_datagram(
                         crate::game_peer::PiaNatProbeData {
-                            service_variable_id: 77, // Host RVCID, the reply recipient.
+                            service_variable_id: 99, // Joiner's RVCID, the reply recipient.
                             probe_type: 1,
                             system_time: probe.system_time,
                             variable_id: None,
                         },
-                        false, 42, 77, 2, datagram.source_timer,
+                        false, 77, 42, 2, datagram.source_timer,
                     ).unwrap();
                     game_peer_server.send_to(&reply, joiner_game_address).unwrap();
                 } else if probe.service_variable_id == 77
