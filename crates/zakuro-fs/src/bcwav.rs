@@ -5,7 +5,7 @@ const DATA: u16 = 0x7001;
 
 /// the sample bytes in the DATA block, relative to the start of this file.
 /// CWAV has two references in its fixed header: INFO at 0x14 and DATA at
-/// 0x1C. The DATA reference's size includes its eight-byte section header.
+/// 0x20. The DATA reference's size includes its eight-byte section header.
 pub fn silent_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
     if data.get(..4)? != b"CWAV" {
         return None;
@@ -68,7 +68,7 @@ pub(crate) mod tests {
     pub(crate) fn wave() -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"CWAV");
-        out.extend_from_slice(&0xFFFEu16.to_le_bytes());
+        out.extend_from_slice(&0xFEFFu16.to_le_bytes());
         out.extend_from_slice(&0x2Cu16.to_le_bytes());
         out.extend_from_slice(&0x0100_0000u32.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes()); // file size, set below
