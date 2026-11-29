@@ -29,11 +29,17 @@ pub fn silent_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
     if u16_at(0x1C)? != DATA {
         return None;
     }
-    let offset = u32_at(0x20)? as u64;
+    let offset = u32_at(0x20)? as usize;
     let length = u32_at(0x24)? as u64;
+    if data.get(offset..offset.checked_add(4)?)? != b"DATA" {
+        return None;
+    }
+    let block_size = u32_at(offset.checked_add(4)?)? as u64;
+    let length = length.min(block_size);
     if length < 8 {
         return None;
     }
+    let offset = offset as u64;
     let start = offset.saturating_add(8).min(size);
     let end = offset.saturating_add(length).min(size);
     (start < end).then_some(vec![(start, end)])
@@ -95,6 +101,12 @@ pub(crate) mod tests {
         assert_eq!(&data[..0x48], &original[..0x48]);
         assert!(data[0x48..].iter().all(|&byte| byte == 0));
         assert_eq!(data.len(), original.len());
+
+        let mut invalid_data_block = wave();
+        invalid_data_block[0x40..0x44].copy_from_slice(b"NOPE");
+        let original = invalid_data_block.clone();
+        assert!(!silence(&mut invalid_data_block));
+        assert_eq!(invalid_data_block, original);
     }
 
     #[test]
