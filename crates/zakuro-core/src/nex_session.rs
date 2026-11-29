@@ -658,9 +658,17 @@ mod tests {
         value
     }
 
+    #[track_caller]
     fn test_take_buffer(data: &[u8], cursor: &mut usize) -> Vec<u8> {
+        let length_offset = *cursor;
         let length = test_read_u32(data, cursor) as usize;
-        let end = *cursor + length;
+        let end = cursor.checked_add(length).expect("mock NEX Buffer length overflowed");
+        assert!(
+            end <= data.len(),
+            "mock NEX Buffer at byte {length_offset} declares {length} bytes, but only {} remain; payload prefix: {:02X?}",
+            data.len().saturating_sub(*cursor),
+            &data[..data.len().min(96)],
+        );
         let bytes = data[*cursor..end].to_vec();
         *cursor = end;
         bytes
