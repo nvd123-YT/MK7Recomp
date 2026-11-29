@@ -142,16 +142,11 @@ fn load_nc_principal_id(system: &System) -> u32 {
     }
 }
 
-/// A zero NC Principal ID is tolerated offline, but is never a valid Pretendo
-/// identity. Fail the guest query instead of letting an online title continue
-/// with a fabricated all-zero user identity.
+/// The NC Principal ID belongs to an optional Nintendo Network ID, not the
+/// Pretendo NEX account. A fresh console without a linked NNID legitimately
+/// returns zero here; do not block NEX account creation or game authentication.
 fn nc_principal_id_result(system: &System) -> Result<u32, u32> {
-    let principal_id = load_nc_principal_id(system);
-    if principal_id == 0 && system.config.network_provider == NetworkProvider::Pretendo {
-        Err(errors::NOT_CONNECTED.0)
-    } else {
-        Ok(principal_id)
-    }
+    Ok(load_nc_principal_id(system))
 }
 
 fn form_encode_component(value: &str) -> String {
