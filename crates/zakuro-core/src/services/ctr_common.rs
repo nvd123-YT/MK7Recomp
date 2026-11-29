@@ -210,6 +210,79 @@ pub fn client_identity_pem() -> Vec<u8> {
     pem
 }
 
+/// Ephemeral DER files for the guest http:C service's legacy curl client.
+/// The dedicated NASC path uses the in-memory Rustls identity above instead.
+pub struct TemporaryClientCertificate {
+    certificate: std::path::PathBuf,
+    private_key: std::path::PathBuf,
+}
+
+impl TemporaryClientCertificate {
+    pub fn create() -> Result<Self, String> {
+        let certificate = write_private_temp_der("cert", CTR_COMMON_1_CERT_DER)?;
+        let private_key = match write_private_temp_der("key", CTR_COMMON_1_KEY_DER) {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = std::fs::remove_file(&certificate);
+                return Err(error);
+            }
+        };
+        Ok(Self { certificate, private_key })
+    }
+
+    pub fn certificate_path(&self) -> &std::path::Path {
+        &self.certificate
+    }
+
+    pub fn private_key_path(&self) -> &std::path::Path {
+        &self.private_key
+    }
+}
+
+impl Drop for TemporaryClientCertificate {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.certificate);
+        let _ = std::fs::remove_file(&self.private_key);
+    }
+}
+
+fn write_private_temp_der(label: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    use std::io::Write;
+    for _ in 0..8 {
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random)
+            .map_err(|error| format!("could not generate a temporary certificate name: {error}"))?;
+        let suffix = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
+        let path = std::env::temp_dir().join(format!(
+            "mk7recomp-ctr-common-1-{}-{label}-{suffix}.der",
+            std::process::id()
+        ));
+
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+
+        match options.open(&path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes) {
+                    let _ = std::fs::remove_file(&path);
+                    return Err(format!("could not write the temporary NASC credential: {error}"));
+                }
+                return Ok(path);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => {
+                return Err(format!("could not create a temporary NASC credential: {error}"));
+            }
+        }
+    }
+    Err("could not allocate a unique temporary NASC credential path".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +303,24 @@ mod tests {
             .any(|window| window == b"-----BEGIN RSA PRIVATE KEY-----"));
         reqwest::Identity::from_pem(&pem)
             .expect("bundled DER certificate and RSA private key must parse as PEM identity");
+    }
+
+    #[test]
+    fn temporary_credentials_are_owner_only_on_unix_and_removed_on_drop() {
+        let (certificate, private_key) = {
+            let files = TemporaryClientCertificate::create().unwrap();
+            let cert_path = files.certificate_path().to_owned();
+            let key_path = files.private_key_path().to_owned();
+            assert_eq!(std::fs::read(&cert_path).unwrap(), CTR_COMMON_1_CERT_DER);
+            assert_eq!(std::fs::read(&key_path).unwrap(), CTR_COMMON_1_KEY_DER);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(std::fs::metadata(&key_path).unwrap().permissions().mode() & 0o777, 0o600);
+            }
+            (cert_path, key_path)
+        };
+        assert!(!certificate.exists());
+        assert!(!private_key.exists());
     }
 }
