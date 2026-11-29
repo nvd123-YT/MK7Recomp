@@ -26,11 +26,11 @@ pub fn silent_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
 
     let declared = u32_at(0x0C)? as u64;
     let size = if declared == 0 { data.len() as u64 } else { declared.min(data.len() as u64) };
-    if u16_at(0x1C)? != DATA {
+    if u16_at(0x20)? != DATA {
         return None;
     }
-    let offset = u32_at(0x20)? as usize;
-    let length = u32_at(0x24)? as u64;
+    let offset = u32_at(0x24)? as usize;
+    let length = u32_at(0x28)? as u64;
     if data.get(offset..offset.checked_add(4)?)? != b"DATA" {
         return None;
     }
@@ -69,12 +69,12 @@ pub(crate) mod tests {
         let mut out = Vec::new();
         out.extend_from_slice(b"CWAV");
         out.extend_from_slice(&0xFFFEu16.to_le_bytes());
-        out.extend_from_slice(&0x28u16.to_le_bytes());
+        out.extend_from_slice(&0x2Cu16.to_le_bytes());
         out.extend_from_slice(&0x0100_0000u32.to_le_bytes());
         out.extend_from_slice(&0u32.to_le_bytes()); // file size, set below
         out.extend_from_slice(&2u16.to_le_bytes()); // section/reference count
         out.extend_from_slice(&0u16.to_le_bytes());
-        for (kind, offset, size) in [(0x7000u16, 0x28u32, 0x18u32), (DATA, 0x40, 0x20)] {
+        for (kind, offset, size) in [(0x7000u16, 0x2Cu32, 0x18u32), (DATA, 0x44, 0x20)] {
             out.extend_from_slice(&kind.to_le_bytes());
             out.extend_from_slice(&0u16.to_le_bytes());
             out.extend_from_slice(&offset.to_le_bytes());
@@ -82,10 +82,10 @@ pub(crate) mod tests {
         }
         out.extend_from_slice(b"INFO");
         out.extend_from_slice(&0x18u32.to_le_bytes());
-        out.resize(0x40, 0x33);
+        out.resize(0x44, 0x33);
         out.extend_from_slice(b"DATA");
         out.extend_from_slice(&0x20u32.to_le_bytes());
-        out.resize(0x60, 0x55);
+        out.resize(0x64, 0x55);
         let size = out.len() as u32;
         out[0x0C..0x10].copy_from_slice(&size.to_le_bytes());
         out
@@ -96,14 +96,14 @@ pub(crate) mod tests {
         let mut data = wave();
         let original = data.clone();
         let ranges = silent_ranges(&data).unwrap();
-        assert_eq!(ranges, vec![(0x48, 0x60)]);
+        assert_eq!(ranges, vec![(0x4C, 0x64)]);
         assert!(silence(&mut data));
-        assert_eq!(&data[..0x48], &original[..0x48]);
-        assert!(data[0x48..].iter().all(|&byte| byte == 0));
+        assert_eq!(&data[..0x4C], &original[..0x4C]);
+        assert!(data[0x4C..].iter().all(|&byte| byte == 0));
         assert_eq!(data.len(), original.len());
 
         let mut invalid_data_block = wave();
-        invalid_data_block[0x40..0x44].copy_from_slice(b"NOPE");
+        invalid_data_block[0x44..0x48].copy_from_slice(b"NOPE");
         let original = invalid_data_block.clone();
         assert!(!silence(&mut invalid_data_block));
         assert_eq!(invalid_data_block, original);
