@@ -904,13 +904,13 @@ impl Menus {
                         ui.selectable_value(&mut settings.network_provider, zakuro_core::NetworkProvider::Pretendo, "Pretendo (experimental routing)");
                     });
                 ui.label(
-                    RichText::new("Pretendo mode enables guest DNS/HTTP and peer UDP routing. AC performs a live NASC reachability probe; the game then performs NEX authentication, matchmaking and peer-to-peer setup. A live race still needs end-to-end validation.")
+                    RichText::new("Pretendo mode enables guest DNS/HTTP and peer UDP routing. A complete NAND import is required, and its PID/password must belong to an existing Pretendo NEX account with a valid UID-HMAC. UID-HMAC repair only fixes an existing account; it cannot create one. The NASC and NEX steps are still experimental, and online races are not yet validated.")
                         .weak()
                         .small(),
                 );
                 ui.checkbox(&mut settings.auto_repair_uidhmac, "Repair Pretendo UID-HMAC automatically");
                 ui.label(
-                    RichText::new("Opt-in: sends the imported Friends account PrincipalID and NEX password to api.pretendo.cc over HTTPS. The original account record is backed up before its HMAC is changed.")
+                    RichText::new("Opt-in: sends the imported Friends account PrincipalID and 16-character NEX password to api.pretendo.cc over HTTPS. Pretendo must already have that PID/password account; this endpoint only regenerates its UID-HMAC. The original account record is backed up first.")
                         .weak()
                         .small(),
                 );
