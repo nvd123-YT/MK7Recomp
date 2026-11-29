@@ -49,7 +49,7 @@ The selected archive is read in place. The multi-gigabyte NAND is not copied to 
 
 **Local NAND extraction is implemented, but this is not a claim that online races now work.** The importer checks structure and SHA-256 integrity, but does not independently validate Nintendo's RSA signature on \`LocalFriendCodeSeed_B\`; Pretendo performs its signed-certificate checks during NASC login. A virtual MAC accepted by the protocol, imported account credentials, and a valid \`UID-HMAC\` still need to pass the real server's checks. Cartridge images may also require their exact 17-byte ROM ID for NASC.
 
-**PIA protocol-layer status:** the code now includes legacy PIA Station datagram, StationLocation, StationConnectionInfo, connection request/response, PlayerInfo and ACK codecs, alongside the NAT probe codec and local two-peer UDP tests. These are local wire-format/transport tests only; they do not authenticate to Pretendo or demonstrate a real MK7 room or race.
+**PIA protocol-layer status:** the code now includes legacy PIA 3.3–3.10 Station datagram, StationLocation, StationConnectionInfo, both v2/v3 connection-request variants, connection responses, PlayerInfo and ACK codecs, alongside the NAT probe codec and local two-peer UDP tests. These are local wire-format/transport tests only; they do not authenticate to Pretendo or demonstrate a real MK7 room or race.
 
 The remaining end-to-end online work is after the local import:
 
@@ -120,7 +120,7 @@ Pretendo's public Mario Kart 7 server is a useful protocol reference and is AGPL
 - [x] Implement CTRNAND FAT16 decryption using the matching console's Decrypt9 fixed-offset or unfixed `nand.fat16.xorpad` included in the same ZIP.
 - [x] Locate the Friends system-save DISA file under `/data/<ID0>/sysdata/00010032/00000000`, parse DPFS/IVFC and the SAVE filesystem, and install the validated FPAC `account` and FPMD `mydata` records into the paths consumed by FRD.
 - [x] Add synthetic tests for XOR decryption, FAT16 path discovery and end-to-end DISA/Friends record extraction. CI and real-console validation are still pending; a green build and a successful import from an actual NAND have not yet been observed.
-- [x] Implement legacy PIA Station/NAT packet codecs and local protocol/UDP tests; this does not count as a live Pretendo matchmaking or race test.
+- [x] Implement legacy PIA 3.3–3.10 Station/NAT packet codecs (including v2/v3 request formats) and local protocol/UDP tests; this does not count as a live Pretendo matchmaking or race test.
 - [ ] Add an automatic Boot9-derived CTRNAND decrypt path so a bare NAND dump with embedded essentials can be imported without a separately generated XORpad. A user-supplied Boot9 dump may be auto-detected locally, but copyrighted firmware keys/Boot9 files must not be redistributed.
 - [ ] Independently verify the LocalFriendCodeSeed_B signature against the Nintendo public key before presenting the extracted identity as trusted.
 - [ ] Confirm that Pretendo accepts the generated stable virtual adapter MAC; the real 3DS Wi-Fi MAC is not present in the ordinary NAND image.
