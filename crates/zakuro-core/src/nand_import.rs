@@ -843,7 +843,18 @@ mod tests {
         assert_eq!(fs::metadata(sysdata.join("nand_cid.bin")).unwrap().len(), 0x10);
         let config: serde_json::Value = serde_json::from_slice(&fs::read(sysdata.join("nasc.json")).unwrap()).unwrap();
         assert_eq!(config["serial_number"], "CTR1234567");
-        assert_eq!(config["mac_address"].as_str().unwrap().len(), 17);
+        let mac = config["mac_address"].as_str().unwrap();
+        assert_eq!(mac.len(), 17);
+        assert_eq!(config["bssid"].as_str(), Some(mac));
+        let compact_mac = mac.replace(':', "").to_ascii_uppercase();
+        assert_eq!(compact_mac.len(), 12);
+        assert!(compact_mac.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        // Keep generated adapter OUIs compatible with Pretendo's NASC validator.
+        const PRETENDO_NINTENDO_OUIS: [&str; 8] = [
+            "182A7B", "2C10C1", "342FBD", "40D28A",
+            "48A5E7", "582F40", "606BFF", "64B5C6",
+        ];
+        assert!(PRETENDO_NINTENDO_OUIS.iter().any(|oui| compact_mac.starts_with(oui)));
         assert!(!sysdata.join("NAND.bin").exists());
 
         fs::remove_dir_all(directory).unwrap();
