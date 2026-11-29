@@ -301,7 +301,13 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
             let length = word(system, 1) as usize;
             let name = c_string(read_static(system, buffer, 0, length.min(256)));
             let name_for_dns = rewrite_network_hostname(&name, system.config.network_provider);
+            if name_for_dns != name && system.config.network_provider == NetworkProvider::Pretendo {
+                log::debug!("soc:U Pretendo DNS rewrite: {name} -> {name_for_dns}");
+            }
             let (error, result) = host_by_name(&name_for_dns);
+            if error != 0 && system.config.network_provider == NetworkProvider::Pretendo {
+                log::warn!("soc:U Pretendo DNS lookup failed for {name_for_dns} (guest errno {error})");
+            }
             reply_static(system, buffer, command, &[error as u32], &result);
         }
         // GetHostByAddr(address length, family, output length), input in buffer 0.
@@ -948,6 +954,9 @@ fn get_addr_info(system: &mut System, buffer: &CommandBuffer, command: u16) {
     let output_size = (buffer.get(&mut system.memory, 4) as usize).min(0x10000);
     let node = c_string(read_static(system, buffer, 0, node_length.min(256)));
     let node_for_dns = rewrite_network_hostname(&node, system.config.network_provider);
+    if node_for_dns != node && system.config.network_provider == NetworkProvider::Pretendo {
+        log::debug!("soc:U Pretendo getaddrinfo rewrite: {node} -> {node_for_dns}");
+    }
     let service = c_string(read_static(system, buffer, 1, service_length.min(32)));
     let hints = read_static(system, buffer, 2, hints_length.min(0x130));
     let port = service.parse::<u16>().unwrap_or(0);
@@ -988,6 +997,9 @@ fn get_addr_info(system: &mut System, buffer: &CommandBuffer, command: u16) {
             _ => 305,
         },
     };
+    if error != 0 && system.config.network_provider == NetworkProvider::Pretendo {
+        log::warn!("soc:U Pretendo getaddrinfo failed for {node_for_dns}:{service} (guest EAI {error})");
+    }
     reply_static(system, buffer, command, &[error as u32, count], &output);
 }
 
