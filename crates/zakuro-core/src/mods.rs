@@ -118,11 +118,11 @@ fn decompressed(bytes: Vec<u8>, title: &Title) -> Vec<u8> {
 }
 
 /// lays the title's mods over it, when data_dir is given and the title has
-/// a mods folder there, and plays its music silent when mute_music asks,
-/// saying in the log what changed.
-pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool) {
+/// a mods folder there, and applies the selected music and sound-effect
+/// muting options, saying in the log what changed.
+pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool, mute_sound_effects: bool) {
     let dir = data_dir.map(|data_dir| dir(data_dir, title.program_id())).filter(|dir| dir.is_dir());
-    if dir.is_none() && !mute_music {
+    if dir.is_none() && !mute_music && !mute_sound_effects {
         return;
     }
     if let (Some(data_dir), Some(dir)) = (data_dir, dir.as_deref()) {
@@ -131,11 +131,11 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool) {
             title.exheader = exheader;
         }
     }
-    let options = zakuro_fs::layered::Options { mute_music };
+    let options = zakuro_fs::layered::Options { mute_music, mute_sound_effects };
     let from = dir.as_deref().map_or_else(|| "the game's own files".to_owned(), |dir| dir.display().to_string());
     match title.lay(dir.as_deref(), options) {
         Ok(Some(changes)) => log::info!(
-            "mods from {from}: {} files replaced, {} added, {} patched, {} removed, {} music streams muted",
+            "mods from {from}: {} files replaced, {} added, {} patched, {} removed, {} audio assets muted",
             changes.replaced,
             changes.added,
             changes.patched,
@@ -149,7 +149,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool) {
     if let Some(update) = title.update_mut() {
         match update.title.lay(dir.as_deref(), options) {
             Ok(Some(changes)) => log::info!(
-                "mods over the update's files: {} replaced, {} added, {} patched, {} removed, {} music streams muted",
+                "mods over the update's files: {} replaced, {} added, {} patched, {} removed, {} audio assets muted",
                 changes.replaced,
                 changes.added,
                 changes.patched,
