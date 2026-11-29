@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: write
+      contents: write
     steps:
       - name: Cancel other queued and running workflows
         env:
@@ -36,6 +37,20 @@ jobs:
             echo "Cancelling workflow run $run_id"
             gh api --method POST "repos/$REPOSITORY/actions/runs/$run_id/cancel" >/dev/null
           done
+      - uses: actions/checkout@v7
+      - name: Resolve workspace dependencies and update Cargo.lock
+        run: cargo fetch
+      - name: Commit the resolved lockfile when it changes
+        run: |
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock is already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          git commit -m "Update Cargo.lock for NASC Rustls HTTPS"
+          git push origin HEAD:main
 
   test:
     needs: cleanup-other-runs
@@ -47,6 +62,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.sha }}
       - name: Sound library headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config
