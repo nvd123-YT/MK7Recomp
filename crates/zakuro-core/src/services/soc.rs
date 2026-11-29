@@ -673,18 +673,19 @@ fn send_data(
 ) -> i32 {
     let Some(entry) = entry else { return -8 };
     entry.update();
+    if matches!(entry.socket, HostSocket::UdpUnbound) {
+        return match UdpSocket::bind("0.0.0.0:0") {
+            Ok(socket) => {
+                let _ = socket.set_nonblocking(true);
+                entry.socket = HostSocket::Udp { socket, peer: None };
+                send_data(Some(entry), payload, address, provider)
+            }
+            Err(error) => errno(&error),
+        };
+    }
     let first_send_logged = &mut entry.first_send_logged;
     match &mut entry.socket {
-        HostSocket::UdpUnbound => {
-            match UdpSocket::bind("0.0.0.0:0") {
-                Ok(socket) => {
-                    let _ = socket.set_nonblocking(true);
-                    entry.socket = HostSocket::Udp { socket, peer: None };
-                    send_data(Some(entry), payload, address, provider)
-                }
-                Err(error) => errno(&error),
-            }
-        }
+        HostSocket::UdpUnbound => unreachable!("UDP-unbound socket was materialized above"),
         HostSocket::Udp { socket, peer } => {
             let destination = address.or(*peer);
             let Some(destination) = destination else { return -56 };
