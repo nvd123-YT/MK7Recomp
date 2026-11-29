@@ -51,7 +51,7 @@ The selected archive is read in place. The multi-gigabyte NAND is not copied to 
 
 **PIA protocol-layer status:** the code now includes legacy PIA 3.3–3.10 Station datagram, StationLocation, StationConnectionInfo, both v2/v3 connection-request variants, connection responses, PlayerInfo and ACK codecs, alongside the NAT probe codec and local two-peer UDP tests. These are local wire-format/transport tests only; they do not authenticate to Pretendo or demonstrate a real MK7 room or race.
 
-The NASC HTTP client now follows the documented LOGIN/SVCLOC form fields, custom-base64 encoding, production endpoint, client certificate, and duplicated `Content-Type` header. This is protocol-shape alignment only; real server acceptance with an imported console record is still unverified.
+The NASC HTTP client now follows the documented LOGIN/SVCLOC form fields, custom-base64 encoding, production endpoint, client certificate, and duplicated `Content-Type` header. This is protocol-shape alignment only; real server acceptance with an imported console record is still unverified. The NAND import tests also verify that its stable virtual MAC/BSSID uses one of the eight Nintendo OUIs accepted by the current Pretendo NASC validator.
 
 The remaining end-to-end online work is after the local import:
 
