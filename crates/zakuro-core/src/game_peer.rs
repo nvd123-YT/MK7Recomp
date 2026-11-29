@@ -706,7 +706,12 @@ mod tests {
     fn legacy_pia_station_messages_use_unreliable_unbundled_pid_routing() {
         let payload = [PIA_STATION_MESSAGE_CONNECTION_REQUEST, 7, 3, 0];
         let packet = encode_pia_station_datagram(&payload, 41, 42, 0x1234, 0x5678).unwrap();
+        // Independent wire assertions: PIA 3.3–5.4 assigns Station 0x0100
+        // and its packet magic is transmitted as the bytes 32 AB 98 64.
+        assert_eq!(PIA_STATION_PROTOCOL_TYPE, 0x0100);
+        assert_eq!(&packet[..4], &[0x32, 0xAB, 0x98, 0x64]);
         assert_eq!(packet[12], PIA_MESSAGE_FLAGS_DIRECT_UNBUNDLED);
+        assert_eq!(u16::from_be_bytes(packet[24..26].try_into().unwrap()), 0x0100);
         let decoded = decode_pia_station_datagram(&packet).unwrap();
         assert_eq!(decoded.protocol_type, PIA_STATION_PROTOCOL_TYPE);
         assert_eq!(decoded.protocol_port, 0);
