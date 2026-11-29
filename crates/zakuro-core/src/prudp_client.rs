@@ -49,7 +49,7 @@ pub struct PrudpSession {
     /// Server-initiated RMC requests received while a client request was in flight.
     pub(crate) pending_server_pushes: Vec<Vec<u8>>,
     /// Server-specific PRUDP access key (MK7 or the Friends bootstrap server).
-    access_key: Vec<u8>,
+    pub(crate) access_key: Vec<u8>,
 }
 
 /// Calculate the PRUDP v0 connection signature for an IPv4 socket address.
@@ -269,7 +269,7 @@ impl PrudpSession {
             for _ in 0..MAX_HANDSHAKE_ATTEMPTS {
                 socket.send_to(&encoded, server).map_err(|e| format!("could not send server-push response: {e}"))?;
                 loop {
-                    let Some(mut packet) = receive_from_server_with_access_key(socket, server, session_key, &self.access_key)? else { break; };
+                    let Some(packet) = receive_from_server_with_access_key(socket, server, session_key, &self.access_key)? else { break; };
                     if packet.packet_type != TYPE_DATA { continue; }
                     validate_session_packet(&packet, self.server_session_id, self.source_type, self.source_port, self.destination_port)?;
                     if packet.flags & FLAG_ACK != 0 && packet.packet_id == packet_id { return Ok(()); }
@@ -318,6 +318,7 @@ impl PrudpSession {
             .set_read_timeout(Some(timeout))
             .map_err(|error| format!("could not configure PRUDP data timeout: {error}"))?;
 
+        let access_key = self.access_key.clone();
         let result = self.send_reliable_message_inner(
             socket,
             server,
@@ -325,7 +326,7 @@ impl PrudpSession {
             session_key,
             outgoing_cipher,
             incoming_cipher,
-            &self.access_key,
+            &access_key,
         );
         let restore = socket.set_read_timeout(previous_timeout);
 
