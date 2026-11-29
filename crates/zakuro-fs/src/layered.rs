@@ -728,15 +728,23 @@ mod tests {
     #[test]
     fn muting_sound_effects_silences_embedded_waves_and_keeps_music() {
         let archive = crate::bcsar::tests::archive();
+        let (group, _) = crate::bcsar::tests::group_archive();
         let stream = crate::bcstm::tests::stream();
-        let image = game(&[("Sound/ctr_dash.bcsar", &archive), ("Sound/stream/bgm.bcstm", &stream)]);
+        let image = game(&[
+            ("Sound/ctr_dash.bcsar", &archive),
+            ("Sound/effects.bcgrp", &group),
+            ("Sound/stream/bgm.bcstm", &stream),
+        ]);
         let romfs = RomFs::parse_level3(&image, 0).unwrap();
         let layered = Layered::with(&romfs, &image, None, Options { mute_sound_effects: true, ..Options::default() }).unwrap().unwrap();
-        assert_eq!(layered.changes.silenced, 1);
+        assert_eq!(layered.changes.silenced, 2);
         let out = whole(&layered, &image);
         let mut silent_archive = archive.clone();
         assert!(crate::bcsar::silence(&mut silent_archive));
+        let mut silent_group = group.clone();
+        assert!(crate::bcsar::silence(&mut silent_group));
         assert_eq!(file(&out, "Sound/ctr_dash.bcsar").unwrap(), silent_archive);
+        assert_eq!(file(&out, "Sound/effects.bcgrp").unwrap(), silent_group);
         assert_eq!(file(&out, "Sound/stream/bgm.bcstm").unwrap(), stream);
 
         // Small reads must expose the same, zeroed bytes as one full read.
