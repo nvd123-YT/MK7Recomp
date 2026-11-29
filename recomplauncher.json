@@ -69,6 +69,7 @@
         "volume": "1.0",
         "mute": "false",
         "mute_music": "false",
+        "mute_sound_effects": "false",
         "show_fps": "false",
         "network_provider": "\"off\"",
         "auto_repair_uidhmac": "false"
@@ -781,6 +782,29 @@
       ],
       "defaults": {
         "mute_music": "false"
+      }
+    },
+    {
+      "id": "mute_sound_effects",
+      "label": "Sound effects",
+      "group": "Sound",
+      "help": "Mute embedded BCWAV samples in sound archives while leaving streamed BCSTM music playing. Takes effect the next time the game starts.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "mute_sound_effects": "false"
+          }
+        },
+        {
+          "label": "Muted",
+          "set": {
+            "mute_sound_effects": "true"
+          }
+        }
+      ],
+      "defaults": {
+        "mute_sound_effects": "false"
       }
     },
     {
