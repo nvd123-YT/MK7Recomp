@@ -15,7 +15,7 @@ The approved user-facing requirement is one NAND backup, not an entire manually 
 
 The NAND import is optional for offline play and only used when the player enables legacy Pretendo connectivity. The device identity must be the user's own signed seed and matching serial from the same backup. A per-install virtual network-adapter address may be generated and persisted where needed; it must never replace or modify the signed seed or serial. It must not be rotated to evade a ban.
 
-A PNID is not a prerequisite for most 3DS game servers; the game-facing NEX account is separate. The importer should preserve an existing Friends/NEX account from the NAND. Where the Friends system has no NEX account yet, account creation should be handled by the supported NASC initial-registration flow rather than asking the player to create or edit account files by hand.
+A PNID is not a prerequisite for most 3DS game servers; the game-facing NEX account is separate. The importer should preserve an existing Friends/NEX account from the NAND. Where the Friends system has no NEX account yet, account creation should be handled by the supported NASC initial-registration flow rather than asking the player to create or edit account files by hand. **Current implementation limit:** the game-side NASC LOGIN sends the imported decimal PrincipalID and UID-HMAC, so Pretendo must already have a NEXAccount for that PID. The optional UID-HMAC repair endpoint looks up the existing account by PID and exact 16-character NEX password; it only regenerates its HMAC and returns an error when the account is absent or the password does not match. The emulator does not yet implement first-time Friends-system NEX-account registration/provisioning.
 
 ## Two separate network ecosystems
 
