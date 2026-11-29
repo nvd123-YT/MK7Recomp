@@ -2,7 +2,6 @@
 //! the file's INFO metadata, sizes or loop points.
 
 const DATA: u16 = 0x7001;
-const HEADER_BYTES: usize = 0x14 + 16 * 12;
 
 /// the sample bytes in the DATA block, relative to the start of this file.
 pub fn silent_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
@@ -26,8 +25,6 @@ pub fn silent_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
     let declared = u32_at(0x0C)? as u64;
     let size = if declared == 0 { data.len() as u64 } else { declared.min(data.len() as u64) };
     let blocks = u16_at(0x10)? as usize;
-    let header = &data[..data.len().min(HEADER_BYTES)];
-    let _ = header;
     let mut ranges = Vec::new();
     for block in 0..blocks.min(16) {
         let at = 0x14 + block * 12;
