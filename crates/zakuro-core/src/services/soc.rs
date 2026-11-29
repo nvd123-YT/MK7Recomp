@@ -44,11 +44,19 @@ struct SocketEntry {
     socket: HostSocket,
     nonblocking: bool,
     accepted: VecDeque<(TcpStream, SocketAddr)>,
+    first_send_logged: bool,
+    first_receive_logged: bool,
 }
 
 impl SocketEntry {
     fn new(socket: HostSocket) -> Self {
-        Self { socket, nonblocking: false, accepted: VecDeque::new() }
+        Self {
+            socket,
+            nonblocking: false,
+            accepted: VecDeque::new(),
+            first_send_logged: false,
+            first_receive_logged: false,
+        }
     }
 
     fn update(&mut self) {
@@ -269,7 +277,7 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
             let address = if address_length > 0 {
                 parse_address(&read_static(system, buffer, 1, address_length.min(28))).ok()
             } else { None };
-            let result = send_data(system.services.soc.sockets.get_mut(&id), &payload, address);
+            let result = send_data(system.services.soc.sockets.get_mut(&id), &payload, address, system.config.network_provider);
             buffer.reply(&mut system.memory, command, &[result as u32]);
         }
         // Close(fd)
@@ -657,29 +665,75 @@ fn errno(error: &io::Error) -> i32 {
     }
 }
 
-fn send_data(entry: Option<&mut SocketEntry>, payload: &[u8], address: Option<SocketAddr>) -> i32 {
+fn send_data(
+    entry: Option<&mut SocketEntry>,
+    payload: &[u8],
+    address: Option<SocketAddr>,
+    provider: NetworkProvider,
+) -> i32 {
     let Some(entry) = entry else { return -8 };
     entry.update();
+    let first_send_logged = &mut entry.first_send_logged;
     match &mut entry.socket {
         HostSocket::UdpUnbound => {
             match UdpSocket::bind("0.0.0.0:0") {
                 Ok(socket) => {
                     let _ = socket.set_nonblocking(true);
                     entry.socket = HostSocket::Udp { socket, peer: None };
-                    send_data(Some(entry), payload, address)
+                    send_data(Some(entry), payload, address, provider)
                 }
                 Err(error) => errno(&error),
             }
         }
         HostSocket::Udp { socket, peer } => {
             let destination = address.or(*peer);
-            let result = match destination {
-                Some(address) => socket.send_to(payload, address),
-                None => return -56,
-            };
-            result.map_or_else(|error| errno(&error), |sent| sent as i32)
+            let Some(destination) = destination else { return -56 };
+            let local = socket.local_addr().ok();
+            match socket.send_to(payload, destination) {
+                Ok(sent) => {
+                    if provider == NetworkProvider::Pretendo && !*first_send_logged {
+                        log::info!(
+                            "soc:U Pretendo first UDP send: {} bytes from {:?} to {}",
+                            sent,
+                            local,
+                            destination
+                        );
+                        *first_send_logged = true;
+                    }
+                    sent as i32
+                }
+                Err(error) => {
+                    let code = errno(&error);
+                    if provider == NetworkProvider::Pretendo {
+                        log::warn!("soc:U Pretendo UDP send to {destination} failed (guest errno {code}): {error}");
+                    }
+                    code
+                }
+            }
         }
-        HostSocket::Tcp(stream) => stream.write(payload).map_or_else(|error| errno(&error), |sent| sent as i32),
+        HostSocket::Tcp(stream) => {
+            let destination = stream.peer_addr().ok();
+            match stream.write(payload) {
+                Ok(sent) => {
+                    if provider == NetworkProvider::Pretendo && !*first_send_logged {
+                        log::info!(
+                            "soc:U Pretendo first TCP send: {} bytes to {:?}",
+                            sent,
+                            destination
+                        );
+                        *first_send_logged = true;
+                    }
+                    sent as i32
+                }
+                Err(error) => {
+                    let code = errno(&error);
+                    if provider == NetworkProvider::Pretendo {
+                        log::warn!("soc:U Pretendo TCP send to {destination:?} failed (guest errno {code}): {error}");
+                    }
+                    code
+                }
+            }
+        }
         HostSocket::TcpConnecting(_) => -6,
         HostSocket::TcpFailed(code) => *code,
         HostSocket::TcpListener(_) | HostSocket::TcpUnbound => -107,
@@ -738,16 +792,37 @@ fn receive(system: &mut System, buffer: &CommandBuffer, command: u16, id: u32, l
         None => Err(-8),
         Some(entry) => {
             entry.update();
+            let first_receive_logged = &mut entry.first_receive_logged;
+            let provider = system.config.network_provider;
             let blocking = !entry.nonblocking && flags & 4 == 0;
             let peek = flags & 2 != 0;
             let mut payload = vec![0; length];
             match &mut entry.socket {
                 HostSocket::Udp { socket, .. } => recv_udp(socket, &mut payload, peek, blocking)
-                    .map(|(size, address)| (size, Some(address)))
+                    .map(|(size, address)| {
+                        if provider == NetworkProvider::Pretendo && size > 0 && !*first_receive_logged {
+                            log::info!(
+                                "soc:U Pretendo first UDP receive: {} bytes from {}",
+                                size,
+                                address
+                            );
+                            *first_receive_logged = true;
+                        }
+                        (size, Some(address))
+                    })
                     .map_err(|error| errno(&error)),
                 HostSocket::Tcp(stream) => recv_tcp(stream, &mut payload, peek, blocking)
                     .map(|size| {
-                        let address = if address_length > 0 { stream.peer_addr().ok() } else { None };
+                        let peer = stream.peer_addr().ok();
+                        if provider == NetworkProvider::Pretendo && size > 0 && !*first_receive_logged {
+                            log::info!(
+                                "soc:U Pretendo first TCP receive: {} bytes from {:?}",
+                                size,
+                                peer
+                            );
+                            *first_receive_logged = true;
+                        }
+                        let address = if address_length > 0 { peer } else { None };
                         (size, address)
                     })
                     .map_err(|error| errno(&error)),
@@ -1260,7 +1335,7 @@ fn send_other(system: &mut System, buffer: &CommandBuffer, header: Header) {
             } else {
                 None
             };
-            send_data(system.services.soc.sockets.get_mut(&id), &payload, destination)
+            send_data(system.services.soc.sockets.get_mut(&id), &payload, destination, system.config.network_provider)
         }
         None => -38,
     };
@@ -1288,21 +1363,35 @@ fn receive_other(system: &mut System, buffer: &CommandBuffer, header: Header) {
     let result = match system.services.soc.sockets.get_mut(&id) {
         Some(entry) => {
             entry.update();
+            let first_receive_logged = &mut entry.first_receive_logged;
             let blocking = !entry.nonblocking && flags & 4 == 0;
             let peek = flags & 2 != 0;
             let mut bytes = vec![0; capacity];
             match &mut entry.socket {
                 HostSocket::Udp { socket, .. } => recv_udp(socket, &mut bytes, peek, blocking)
                     .map(|(size, address)| {
+                        if system.config.network_provider == NetworkProvider::Pretendo
+                            && size > 0 && !*first_receive_logged
+                        {
+                            log::info!("soc:U Pretendo first mapped UDP receive: {} bytes from {}", size, address);
+                            *first_receive_logged = true;
+                        }
                         bytes.truncate(size);
                         (bytes, address_bytes(address))
                     })
                     .map_err(|error| errno(&error)),
                 HostSocket::Tcp(stream) => recv_tcp(stream, &mut bytes, peek, blocking)
                     .map(|size| {
+                        let peer = stream.peer_addr().ok();
+                        if system.config.network_provider == NetworkProvider::Pretendo
+                            && size > 0 && !*first_receive_logged
+                        {
+                            log::info!("soc:U Pretendo first mapped TCP receive: {} bytes from {:?}", size, peer);
+                            *first_receive_logged = true;
+                        }
                         bytes.truncate(size);
                         let address = if address_length > 0 {
-                            stream.peer_addr().ok().map(address_bytes).unwrap_or_default()
+                            peer.map(address_bytes).unwrap_or_default()
                         } else {
                             Vec::new()
                         };
@@ -1598,7 +1687,7 @@ mod tests {
             socket,
             peer: Some(server_address),
         });
-        assert_eq!(send_data(Some(&mut entry), b"nex station", None), 11);
+        assert_eq!(send_data(Some(&mut entry), b"nex station", None, NetworkProvider::Off), 11);
         let mut received = [0u8; 32];
         let started = std::time::Instant::now();
         let server_size = loop {
