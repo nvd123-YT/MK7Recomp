@@ -2459,6 +2459,54 @@ mod tests {
     }
 
     #[test]
+    fn friends_initial_registration_uses_system_title_and_omits_existing_identity() {
+        let (system, _) = system_with_thread();
+        let device = NascDeviceConfig {
+            mac_address: "02:11:22:33:44:55".to_owned(),
+            bssid: "02:AA:BB:CC:DD:EE".to_owned(),
+            apinfo: "01:0000000000".to_owned(),
+            device_name: "MK7 Recomp".to_owned(),
+            serial_number: "CW123456789".to_owned(),
+            fpd_version: 0x0010,
+            romid_hex: None,
+        };
+        let certificate = vec![0x5A; 0x110];
+        let job = make_nasc_registration_job(&system, &device, &certificate, "ABCDEFGHIJKLMNOP").unwrap();
+        assert_eq!(job.game_id, FRIENDS_GAME_ID);
+        let fields = parse_nasc_form(&job.body).unwrap();
+        assert_eq!(fields.get("gameid").map(String::as_str), Some("00003200"));
+        assert_eq!(fields.get("titleid").map(String::as_str), Some("0004013000003202"));
+        assert_eq!(fields.get("gamecd").map(String::as_str), Some("----"));
+        assert_eq!(fields.get("gamever").map(String::as_str), Some("0014"));
+        assert_eq!(fields.get("servertype").map(String::as_str), Some("L1"));
+        assert_eq!(fields.get("passwd").map(String::as_str), Some("ABCDEFGHIJKLMNOP"));
+        assert_eq!(fields.get("action").map(String::as_str), Some("LOGIN"));
+        assert!(!fields.contains_key("userid"));
+        assert!(!fields.contains_key("uidhmac"));
+        assert_eq!(fields.get("fcdcert").map(String::len), Some(0x110));
+    }
+
+    #[test]
+    fn generated_friend_account_is_a_valid_fpac_record() {
+        let bytes = build_friend_account_file(
+            2,
+            0x1234_5678,
+            0x1122_3344_5566_7788,
+            "ABCDEFGHIJKLMNOP",
+            "AB12CD34",
+        ).unwrap();
+        assert_eq!(bytes.len(), 0x58);
+        let account = parse_friend_account(&bytes).unwrap();
+        assert_eq!(account.local_account_id, 2);
+        assert_eq!(account.principal_id, 0x1234_5678);
+        assert_eq!(account.local_friend_code, 0x1122_3344_5566_7788);
+        assert_eq!(account.password, "ABCDEFGHIJKLMNOP");
+        assert_eq!(account.uidhmac, "AB12CD34");
+        assert_eq!(account.nasc_environment, 1);
+        assert_eq!((account.server_type, account.server_type_number), (b'L', b'1'));
+    }
+
+    #[test]
     fn zero_nc_principal_id_is_valid_without_a_linked_nn_id() {
         let (mut system, _) = system_with_thread();
         assert_eq!(nc_principal_id_result(&system), Ok(0));
