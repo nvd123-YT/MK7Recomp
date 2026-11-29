@@ -2483,7 +2483,13 @@ mod tests {
         assert_eq!(fields.get("action").map(String::as_str), Some("LOGIN"));
         assert!(!fields.contains_key("userid"));
         assert!(!fields.contains_key("uidhmac"));
-        assert_eq!(fields.get("fcdcert").map(String::len), Some(0x110));
+        let encoded_certificate = job.body.split('&')
+            .find_map(|field| field.strip_prefix("fcdcert="))
+            .and_then(percent_decode)
+            .and_then(|value| String::from_utf8(value).ok())
+            .and_then(|value| nasc_base64_decode(&value))
+            .unwrap();
+        assert_eq!(encoded_certificate, certificate);
     }
 
     #[test]
