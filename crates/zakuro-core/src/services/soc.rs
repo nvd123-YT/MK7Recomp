@@ -780,7 +780,7 @@ fn send_to_multiple(
         };
         // Host UDP sockets are nonblocking, so SOCU's DONTWAIT flag needs no
         // extra translation here. MSG_PEEK/OOB do not apply to datagram sends.
-        result = send_data(Some(entry), payload, Some(destination), provider);
+        result = send_data(Some(&mut *entry), payload, Some(destination), provider);
         if result < 0 {
             return result;
         }
