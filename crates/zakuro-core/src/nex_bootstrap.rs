@@ -3,7 +3,7 @@
 //! can be tested without a real console identity or a live Pretendo account.
 
 use md5::{Digest, Md5};
-use sha1::Sha1;
+use sha1::{Digest as Sha1Digest, Sha1};
 
 // Mario Kart 7 uses this key on both its NEX authentication and secure endpoints.
 const ACCESS_KEY: &[u8] = b"6181dff1";
