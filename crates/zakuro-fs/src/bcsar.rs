@@ -341,8 +341,8 @@ pub(crate) mod tests {
         let (mut archive, wave_start) = wave_archive();
         assert!(silence(&mut archive));
         let wave = crate::bcwav::tests::wave();
-        assert_eq!(&archive[wave_start..wave_start + 0x4C], &wave[..0x4C]);
-        assert!(archive[wave_start + 0x4C..].iter().all(|&byte| byte == 0));
+        assert_eq!(&archive[wave_start..wave_start + 0x48], &wave[..0x48]);
+        assert!(archive[wave_start + 0x48..].iter().all(|&byte| byte == 0));
     }
 
     #[test]
