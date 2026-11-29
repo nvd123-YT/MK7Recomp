@@ -204,8 +204,9 @@ impl PiaStationConnectionInfo {
     }
 }
 
-/// Encode the accepted-connection request used by PIA 3.7–3.10.
-/// Versions 2 and 3 use the same field layout, but MK7 advertises version 3.
+/// Encode the accepted-connection request used by legacy PIA 3.3–3.10.
+/// Both documented Station versions share this field layout; the selected
+/// version is carried in the third byte.
 pub fn encode_pia_station_connection_request(
     connection_id: u8,
     version: PiaStationProtocolVersion,
@@ -213,9 +214,6 @@ pub fn encode_pia_station_connection_request(
     info: &PiaStationConnectionInfo,
     ack_id: u32,
 ) -> Result<Vec<u8>, String> {
-    if version != PiaStationProtocolVersion::V3 {
-        return Err("MK7 Station connection requests require PIA Station protocol version 3".to_owned());
-    }
     if connection_id < 2 {
         return Err("PIA Station connection ID must be between 2 and 255".to_owned());
     }
@@ -1018,6 +1016,14 @@ mod tests {
         assert_eq!(&response[36..72], &player);
         assert_eq!(&response[72..76], &0xAABB_CCDDu32.to_be_bytes());
         assert_eq!(encode_pia_station_ack(0x1020_3040), [5, 0, 0, 0, 0x10, 0x20, 0x30, 0x40]);
+        let v2_request = encode_pia_station_connection_request(
+            7,
+            PiaStationProtocolVersion::V2,
+            false,
+            &info,
+            0x0102_0304,
+        ).unwrap();
+        assert_eq!(&v2_request[..4], &[1, 7, 2, 0]);
         assert!(encode_pia_station_connection_request(1, PiaStationProtocolVersion::V2, false, &info, 1).is_err());
         assert!(encode_pia_player_info("this name is definitely too long", 1).is_err());
     }
