@@ -344,9 +344,12 @@ fn default_fpd_version() -> u16 { 0x0010 }
 struct NascJob {
     body: String,
     fpd_version: u16,
+    game_id: String,
 }
 
 const MK7_NEX_SERVER_ID: u32 = 0x0001_DB00;
+const FRIENDS_GAME_ID: &str = "00003200";
+const FRIENDS_SYSTEM_TITLE_ID: &str = "0004013000003202";
 const NASC_URL: &str = "https://nasc.pretendo.cc/ac";
 
 /// The NASC form uses custom base64: '+' -> '.', '/' -> '-', '=' -> '*'.
@@ -739,6 +742,209 @@ fn server_time_difference_ns(value: Option<&String>) -> u64 {
     encode_server_time_difference_ns(server_time, device_time)
 }
 
+
+/// Make the initial Friends-system NASC LOGIN request. Unlike a game-server
+/// login, this request supplies a locally generated password and deliberately
+/// omits userid/uidhmac so Pretendo creates a new NEX account.
+fn make_nasc_registration_job(
+    system: &System,
+    device: &NascDeviceConfig,
+    fcdcert: &[u8],
+    password: &str,
+) -> Result<NascJob, String> {
+    if !valid_nex_password(password) {
+        return Err("generated NEX password did not meet Pretendo's 16-character requirements".to_owned());
+    }
+    let normalize_mac = |value: &str| value.replace(':', "").replace('-', "").to_ascii_lowercase();
+    let mac = normalize_mac(&device.mac_address);
+    let bssid = normalize_mac(&device.bssid);
+    if mac.len() != 12 || bssid.len() != 12
+        || !mac.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !bssid.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err("sysdata/nasc.json must contain valid 12-hex-digit mac_address and bssid values".to_owned());
+    }
+    let apinfo = device.apinfo.as_bytes();
+    if apinfo.len() != 13
+        || apinfo[2] != b':'
+        || !apinfo[..2].iter().chain(apinfo[3..].iter()).all(u8::is_ascii_hexdigit)
+    {
+        return Err("sysdata/nasc.json apinfo must have the format AA:BBBBBBBBBB (for example 01:0000000000)".to_owned());
+    }
+    if device.device_name.is_empty() || device.serial_number.is_empty() {
+        return Err("sysdata/nasc.json is missing device_name or serial_number".to_owned());
+    }
+    if fcdcert.len() != 0x110 {
+        return Err(format!("LocalFriendCodeSeed_B must be exactly 0x110 bytes (got 0x{:X})", fcdcert.len()));
+    }
+
+    let fields: Vec<(String, Vec<u8>)> = vec![
+        ("gameid".into(), FRIENDS_GAME_ID.as_bytes().to_vec()),
+        ("sdkver".into(), nasc_sdk_version().to_vec()),
+        ("titleid".into(), FRIENDS_SYSTEM_TITLE_ID.as_bytes().to_vec()),
+        ("gamecd".into(), b"----".to_vec()),
+        ("gamever".into(), b"0014".to_vec()),
+        ("mediatype".into(), b"0".to_vec()),
+        ("makercd".into(), b"00".to_vec()),
+        ("unitcd".into(), nasc_unit_code().to_vec()),
+        ("macadr".into(), mac.into_bytes()),
+        ("bssid".into(), bssid.into_bytes()),
+        ("apinfo".into(), device.apinfo.as_bytes().to_vec()),
+        ("fcdcert".into(), fcdcert.to_vec()),
+        ("devname".into(), nasc_device_name_bytes(&device.device_name)),
+        ("servertype".into(), b"L1".to_vec()),
+        ("fpdver".into(), format!("{:04X}", device.fpd_version).into_bytes()),
+        ("devtime".into(), chrono::Utc::now().format("%y%m%d%H%M%S").to_string().into_bytes()),
+        ("lang".into(), format!("{:02X}", system.config.language).into_bytes()),
+        ("region".into(), format!("{:02X}", system.config.region).into_bytes()),
+        ("csnum".into(), device.serial_number.as_bytes().to_vec()),
+        ("passwd".into(), password.as_bytes().to_vec()),
+        ("action".into(), b"LOGIN".to_vec()),
+    ];
+    Ok(NascJob {
+        body: nasc_form_body(&fields),
+        fpd_version: device.fpd_version,
+        game_id: FRIENDS_GAME_ID.to_owned(),
+    })
+}
+
+fn generate_nex_password() -> Result<String, String> {
+    const ALPHABET: &[u8] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'()*+,-./:;<=>?@[]^_`{|}~";
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random)
+        .map_err(|error| format!("could not generate a new Pretendo NEX password: {error}"))?;
+    let password = random.iter()
+        .map(|byte| ALPHABET[usize::from(*byte) % ALPHABET.len()] as char)
+        .collect::<String>();
+    if !valid_nex_password(&password) {
+        return Err("generated NEX password contains an unsupported character".to_owned());
+    }
+    Ok(password)
+}
+
+/// Return the unused local account slot without clobbering an existing account.
+fn new_local_account_id(account_path: &std::path::Path) -> Result<u32, String> {
+    match std::fs::read(account_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(1),
+        Err(error) => Err(format!("could not inspect the local Friends account file: {error}")),
+        Ok(bytes) => {
+            let account = parse_friend_account(&bytes)
+                .ok_or_else(|| "the existing Friends account file is invalid; refusing to overwrite it".to_owned())?;
+            if account.principal_id != 0 || !account.password.is_empty() || !account.uidhmac.is_empty() {
+                return Err("the existing Friends account file already contains account data; refusing to replace it".to_owned());
+            }
+            Ok(account.local_account_id.max(1))
+        }
+    }
+}
+
+/// Build the on-disk FPAC record consumed by FRD's account and NASC requests.
+fn build_friend_account_file(
+    local_account_id: u32,
+    principal_id: u32,
+    friend_code: u64,
+    password: &str,
+    uidhmac: &str,
+) -> Result<Vec<u8>, String> {
+    if principal_id == 0 || !valid_nex_password(password) || uidhmac.len() != 8 || !uidhmac.is_ascii() {
+        return Err("Pretendo returned invalid new Friends account credentials".to_owned());
+    }
+    let mut bytes = vec![0u8; 0x58];
+    bytes[..4].copy_from_slice(b"FPAC");
+    bytes[4..8].copy_from_slice(&0x2010_1021u32.to_le_bytes());
+    bytes[0x10..0x14].copy_from_slice(&local_account_id.max(1).to_le_bytes());
+    bytes[0x14..0x18].copy_from_slice(&principal_id.to_le_bytes());
+    bytes[0x18..0x20].copy_from_slice(&friend_code.to_le_bytes());
+    for (index, unit) in password.encode_utf16().enumerate() {
+        let offset = 0x20 + index * 2;
+        if offset + 2 > 0x42 { return Err("NEX password does not fit the Friends account record".to_owned()); }
+        bytes[offset..offset + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    for (index, unit) in uidhmac.encode_utf16().enumerate() {
+        let offset = 0x42 + index * 2;
+        if offset + 2 > 0x54 { return Err("UID-HMAC does not fit the Friends account record".to_owned()); }
+        bytes[offset..offset + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    // Pretendo's 3DS test environment and normal Friends service type.
+    bytes[0x54] = 1;
+    bytes[0x55] = b'L';
+    bytes[0x56] = b'1';
+    Ok(bytes)
+}
+
+fn start_friend_account_registration(
+    system: &System,
+    event: ObjectId,
+) -> Result<PendingNasc<()>, String> {
+    require_pretendo_provider(system)?;
+    let data_dir = system.config.data_dir.as_ref()
+        .ok_or_else(|| "application data directory is unavailable".to_owned())?;
+    let device: NascDeviceConfig = serde_json::from_slice(
+        &std::fs::read(data_dir.join("sysdata/nasc.json"))
+            .map_err(|error| format!("could not read sysdata/nasc.json: {error}"))?
+    ).map_err(|error| format!("sysdata/nasc.json is invalid: {error}"))?;
+    let fcdcert = std::fs::read(data_dir.join("sysdata/LocalFriendCodeSeed_B"))
+        .map_err(|error| format!("could not read sysdata/LocalFriendCodeSeed_B: {error}"))?;
+    let account_path = friend_account_path(system);
+    let local_account_id = new_local_account_id(&account_path)?;
+    let password = generate_nex_password()?;
+    let job = make_nasc_registration_job(system, &device, &fcdcert, &password)?;
+
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let result = (|| {
+            let (status, fields) = perform_nasc_http(job)?;
+            let response = parse_game_auth(&fields, status);
+            if response.nasc_result != 1 {
+                return Err(format!(
+                    "Pretendo Friends NASC registration failed: returncd {} ({}), HTTP {}",
+                    response.nasc_result,
+                    nasc_result_description(response.nasc_result),
+                    response.http_status
+                ));
+            }
+            let locator = fields.get("locator")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "Friends NASC registration response omitted locator".to_owned())?;
+            let token = fields.get("token")
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "Friends NASC registration response omitted NEX token".to_owned())?;
+
+            let (principal_id, uidhmac) = crate::nex_session::register_new_friend_account(
+                locator,
+                token,
+                0,
+                Duration::from_secs(20),
+            )?;
+            let friend_code = crate::nex_bootstrap::local_friend_code_from_pid(principal_id);
+            let account_bytes = build_friend_account_file(
+                local_account_id,
+                principal_id,
+                friend_code,
+                &password,
+                &uidhmac,
+            )?;
+            let parent = account_path.parent()
+                .ok_or_else(|| "Friends account path has no parent directory".to_owned())?;
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("could not create the Friends save directory: {error}"))?;
+            let mut file = std::fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&account_path)
+                .map_err(|error| format!("Pretendo created PID {principal_id}, but the local Friends account file could not be created: {error}"))?;
+            file.write_all(&account_bytes)
+                .map_err(|error| format!("Pretendo created PID {principal_id}, but the local Friends account could not be saved: {error}"))?;
+            file.sync_all()
+                .map_err(|error| format!("Pretendo created PID {principal_id}, but the local Friends account could not be synced: {error}"))?;
+            Ok(())
+        })();
+        let _ = send.send(result);
+    });
+    Ok(PendingNasc { receiver: receive, event })
+}
+
 fn make_nasc_job(
     system: &System,
     account: &FriendAccount,
@@ -825,6 +1031,7 @@ fn make_nasc_job(
     Ok(NascJob {
         body: nasc_form_body(&fields),
         fpd_version: device.fpd_version,
+        game_id: format!("{MK7_NEX_SERVER_ID:08X}"),
     })
 }
 
@@ -840,9 +1047,11 @@ fn perform_nasc_http(job: NascJob) -> Result<(u32, BTreeMap<String, String>), St
     let user_agent = reqwest::header::HeaderValue::try_from(user_agent.as_str())
         .map_err(|error| format!("invalid NASC user-agent header: {error}"))?;
     let mut headers = reqwest::header::HeaderMap::new();
+    let game_id_header = reqwest::header::HeaderValue::try_from(job.game_id.as_str())
+        .map_err(|error| format!("invalid NASC game ID header: {error}"))?;
     headers.insert(
         reqwest::header::HeaderName::from_static("x-gameid"),
-        reqwest::header::HeaderValue::from_static("0001DB00"),
+        game_id_header,
     );
     headers.insert(reqwest::header::USER_AGENT, user_agent);
     // The documented 3DS NASC request carries the Content-Type header twice.
