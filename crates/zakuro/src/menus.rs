@@ -1265,7 +1265,7 @@ fn mute_music(ui: &mut egui::Ui, value: &mut bool) {
 
 fn mute_sound_effects(ui: &mut egui::Ui, value: &mut bool) {
     ui.checkbox(value, "Mute sound effects, keep music")
-        .on_hover_text("Mute wave samples in the game's sound archives while leaving streamed music playing. Takes effect the next time the game starts.");
+        .on_hover_text("Mute wave samples in the game's BCSAR/BCGRP sound archives while leaving streamed music playing. Takes effect the next time the game starts.");
 }
 
 fn interpolation(ui: &mut egui::Ui, value: &mut bool) {
