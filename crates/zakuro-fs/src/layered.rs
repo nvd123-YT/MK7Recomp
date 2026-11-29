@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::romfs::RomFs;
 use crate::romfs_build::{self, Dir, File};
-use crate::{patch, FsError};
+use crate::{bcstm, patch, FsError};
 
 /// what a mod changed in the RomFS.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -18,12 +18,21 @@ pub struct Changes {
     pub added: usize,
     pub patched: usize,
     pub removed: usize,
+    /// music streams played silent.
+    pub silenced: usize,
 }
 
 impl Changes {
     pub fn any(&self) -> bool {
-        self.replaced + self.added + self.patched + self.removed > 0
+        self.replaced + self.added + self.patched + self.removed + self.silenced > 0
     }
+}
+
+/// what to change in a game's files besides a mod's.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Options {
+    /// play every music stream silent, keeping the sound effects.
+    pub mute_music: bool,
 }
 
 /// where some of the layered image's bytes come from.
@@ -34,6 +43,9 @@ enum Source {
     Host(PathBuf),
     /// a patched file, kept whole.
     Memory(Vec<u8>),
+    /// the ROM image, from this offset, with these stretches of it, from
+    /// the file's start, read as zeros: a game's stream played silent.
+    Zeroed(u64, Vec<(u64, u64)>),
 }
 
 /// a stretch of the layered image after the metadata.
@@ -64,16 +76,27 @@ impl Layered {
     /// romfs, a RomFS in image, with the mod in dir over it. None when the
     /// mod changes nothing in it.
     pub fn new(romfs: &RomFs, image: &[u8], dir: &Path) -> Result<Option<Layered>, FsError> {
+        Layered::with(romfs, image, Some(dir), Options::default())
+    }
+
+    /// romfs, a RomFS in image, with the mod in dir over it when there is
+    /// one, and what options ask changed. None when nothing changes.
+    pub fn with(romfs: &RomFs, image: &[u8], dir: Option<&Path>, options: Options) -> Result<Option<Layered>, FsError> {
         let mut tree = Tree::read(romfs)?;
         let content = tree.content();
         let mut changes = Changes::default();
-        let files = dir.join("romfs");
-        if files.is_dir() {
-            tree.lay(&files, content, &mut changes)?;
+        if let Some(dir) = dir {
+            let files = dir.join("romfs");
+            if files.is_dir() {
+                tree.lay(&files, content, &mut changes)?;
+            }
+            let patches = dir.join("romfs_ext");
+            if patches.is_dir() {
+                tree.patch(&patches, content, (romfs, image), &mut changes)?;
+            }
         }
-        let patches = dir.join("romfs_ext");
-        if patches.is_dir() {
-            tree.patch(&patches, content, (romfs, image), &mut changes)?;
+        if options.mute_music {
+            tree.silence_streams((romfs, image), &mut changes);
         }
         if !changes.any() {
             return Ok(None);
@@ -126,6 +149,19 @@ impl Layered {
                 }
                 Source::Memory(data) => dest.copy_from_slice(&data[within as usize..within as usize + dest.len()]),
                 Source::Host(path) => read_host(path, within, dest),
+                Source::Zeroed(at, zeroed) => {
+                    let start = (at + within) as usize;
+                    if let Some(bytes) = image.get(start..start + dest.len()) {
+                        dest.copy_from_slice(bytes);
+                    }
+                    let (from, to) = (within, within + dest.len() as u64);
+                    for &(zero_from, zero_to) in zeroed {
+                        let (a, b) = (zero_from.max(from), zero_to.min(to));
+                        if a < b {
+                            dest[(a - from) as usize..(b - from) as usize].fill(0);
+                        }
+                    }
+                }
             }
         }
         count
@@ -162,7 +198,7 @@ impl Layered {
         let piece = self.pieces.iter().find(|piece| piece.start == start && piece.size == size)?;
         let mut bytes = vec![0; size as usize];
         match &piece.source {
-            Source::Image(_) => return None,
+            Source::Image(_) | Source::Zeroed(..) => return None,
             Source::Memory(data) => bytes.copy_from_slice(data),
             Source::Host(path) => read_host(path, 0, &mut bytes),
         }
@@ -311,6 +347,36 @@ impl Tree {
         Ok(())
     }
 
+    /// every stream still in the tree played silent, the game's own read
+    /// from the ROM with their samples as zeros, and a mod's silenced in
+    /// memory, so music a mod put in is quiet too.
+    fn silence_streams(&mut self, (romfs, image): (&RomFs, &[u8]), changes: &mut Changes) {
+        let data_start = romfs.base + romfs.header.file_data_offset as u64;
+        let in_tree: Vec<usize> = self.dirs.iter().flat_map(|dir| dir.files.iter().copied()).collect();
+        for leaf in in_tree {
+            if !bcstm::is_stream(&self.leaves[leaf].name) {
+                continue;
+            }
+            let silenced = match (&self.leaves[leaf].modded, self.leaves[leaf].game) {
+                (None, Some(at)) => {
+                    let start = data_start + at;
+                    let header_end = (start as usize).saturating_add(bcstm::HEADER_BYTES.min(self.leaves[leaf].size as usize));
+                    let ranges = image.get(start as usize..header_end).and_then(|header| bcstm::silent_ranges(header, self.leaves[leaf].size));
+                    ranges.map(|ranges| Source::Zeroed(start, ranges))
+                }
+                (Some(_), _) => self.data(leaf, (romfs, image)).ok().and_then(|mut data| bcstm::silence(&mut data).then_some(Source::Memory(data))),
+                (None, None) => None,
+            };
+            match silenced {
+                Some(source) => {
+                    self.leaves[leaf].modded = Some(source);
+                    changes.silenced += 1;
+                }
+                None => log::warn!("mute music: {} doesn't read as a stream, it plays as it is", self.leaves[leaf].name),
+            }
+        }
+    }
+
     /// a leaf's bytes as they are now, a patch goes over what romfs/ put
     /// there when it put something.
     fn data(&self, leaf: usize, (romfs, image): (&RomFs, &[u8])) -> Result<Vec<u8>, FsError> {
@@ -318,6 +384,13 @@ impl Tree {
         match (&leaf.modded, leaf.game) {
             (Some(Source::Host(path)), _) => Ok(std::fs::read(path)?),
             (Some(Source::Memory(data)), _) => Ok(data.clone()),
+            (Some(Source::Zeroed(at, zeroed)), _) => {
+                let mut data = image.get(*at as usize..(*at + leaf.size) as usize).ok_or(FsError::BadRomFs("a file runs past the end of the image"))?.to_vec();
+                for &(from, to) in zeroed {
+                    data[from as usize..to as usize].fill(0);
+                }
+                Ok(data)
+            }
             (_, Some(at)) => {
                 let start = (romfs.base + romfs.header.file_data_offset as u64 + at) as usize;
                 let bytes = image.get(start..start + leaf.size as usize);
@@ -467,7 +540,7 @@ mod tests {
         put(&mods, "romfs_ext/Data/unused.bin.stub", b"");
 
         let layered = Layered::new(&romfs, &image, &mods).unwrap().expect("the mod changes the RomFS");
-        assert_eq!(layered.changes, Changes { replaced: 1, added: 2, patched: 1, removed: 1 });
+        assert_eq!(layered.changes, Changes { replaced: 1, added: 2, patched: 1, removed: 1, silenced: 0 });
         let layered_image = whole(&layered, &image);
         assert_eq!(file(&layered_image, "Data/model.bin").unwrap(), b"a new, bigger model");
         assert_eq!(file(&layered_image, "Data/extra.bin").unwrap(), b"extra");
@@ -571,5 +644,53 @@ mod tests {
         std::fs::create_dir_all(mods.join("romfs")).unwrap();
         assert!(Layered::new(&romfs, &image, &mods).unwrap().is_none());
         std::fs::remove_dir_all(mods).unwrap();
+    }
+
+    #[test]
+    fn muting_music_silences_streams_and_keeps_everything_else() {
+        let stream = crate::bcstm::tests::stream();
+        let image = game(&[("Sound/ctr_dash.bcsar", b"sound effects"), ("Sound/stream/STRM_C_MARIO.bcstm", &stream), ("Data/text.bin", b"hello")]);
+        let romfs = RomFs::parse_level3(&image, 0).unwrap();
+        let layered = Layered::with(&romfs, &image, None, Options { mute_music: true }).unwrap().unwrap();
+        assert_eq!(layered.changes, Changes { silenced: 1, ..Changes::default() });
+        let out = whole(&layered, &image);
+        assert_eq!(file(&out, "Sound/ctr_dash.bcsar").unwrap(), b"sound effects");
+        assert_eq!(file(&out, "Data/text.bin").unwrap(), b"hello");
+        let mut silent = stream.clone();
+        assert!(crate::bcstm::silence(&mut silent));
+        assert_eq!(file(&out, "Sound/stream/STRM_C_MARIO.bcstm").unwrap(), silent);
+
+        // read in small pieces the way a game streams it, it is the same
+        let mut pieces = Vec::new();
+        let mut chunk = [0u8; 7];
+        let mut at = 0;
+        while at < layered.len() {
+            let read = layered.read(&image, at, &mut chunk);
+            pieces.extend_from_slice(&chunk[..read]);
+            at += read as u64;
+        }
+        assert_eq!(pieces, out);
+    }
+
+    #[test]
+    fn without_muting_or_a_mod_nothing_is_layered() {
+        let stream = crate::bcstm::tests::stream();
+        let image = game(&[("Sound/stream/a.bcstm", &stream)]);
+        let romfs = RomFs::parse_level3(&image, 0).unwrap();
+        assert!(Layered::with(&romfs, &image, None, Options::default()).unwrap().is_none());
+    }
+
+    #[test]
+    fn music_a_mod_puts_in_is_muted_too() {
+        let stream = crate::bcstm::tests::stream();
+        let image = game(&[("Sound/stream/a.bcstm", b"not even a stream")]);
+        let romfs = RomFs::parse_level3(&image, 0).unwrap();
+        let mods = folder("mute-mod");
+        put(&mods, "romfs/Sound/stream/a.bcstm", &stream);
+        let layered = Layered::with(&romfs, &image, Some(&mods), Options { mute_music: true }).unwrap().unwrap();
+        assert_eq!(layered.changes, Changes { replaced: 1, silenced: 1, ..Changes::default() });
+        let mut silent = stream.clone();
+        crate::bcstm::silence(&mut silent);
+        assert_eq!(file(&whole(&layered, &image), "Sound/stream/a.bcstm").unwrap(), silent);
     }
 }

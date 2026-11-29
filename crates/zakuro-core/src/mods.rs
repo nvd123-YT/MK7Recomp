@@ -117,43 +117,47 @@ fn decompressed(bytes: Vec<u8>, title: &Title) -> Vec<u8> {
     lz77::decompress(&bytes).unwrap_or(bytes)
 }
 
-/// lays the title's mods over it, saying in the log what they changed.
-pub fn lay(title: &mut Title, data_dir: Option<&Path>) {
-    let Some(data_dir) = data_dir else {
-        return;
-    };
-    let dir = dir(data_dir, title.program_id());
-    if !dir.is_dir() {
+/// lays the title's mods over it, when data_dir is given and the title has
+/// a mods folder there, and plays its music silent when mute_music asks,
+/// saying in the log what changed.
+pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool) {
+    let dir = data_dir.map(|data_dir| dir(data_dir, title.program_id())).filter(|dir| dir.is_dir());
+    if dir.is_none() && !mute_music {
         return;
     }
-    if let Some((_, exheader)) = exheader(title, data_dir) {
-        log::info!("mods: the game's exheader is {}", dir.join(EXHEADER).display());
-        title.exheader = exheader;
+    if let (Some(data_dir), Some(dir)) = (data_dir, dir.as_deref()) {
+        if let Some((_, exheader)) = exheader(title, data_dir) {
+            log::info!("mods: the game's exheader is {}", dir.join(EXHEADER).display());
+            title.exheader = exheader;
+        }
     }
-    match title.lay_mods(&dir) {
+    let options = zakuro_fs::layered::Options { mute_music };
+    let from = dir.as_deref().map_or_else(|| "the game's own files".to_owned(), |dir| dir.display().to_string());
+    match title.lay(dir.as_deref(), options) {
         Ok(Some(changes)) => log::info!(
-            "mods from {}: {} files replaced, {} added, {} patched, {} removed",
-            dir.display(),
+            "mods from {from}: {} files replaced, {} added, {} patched, {} removed, {} music streams muted",
             changes.replaced,
             changes.added,
             changes.patched,
-            changes.removed
+            changes.removed,
+            changes.silenced
         ),
-        Ok(None) => log::info!("mods: {} changes nothing in the game's files", dir.display()),
-        Err(error) => log::warn!("mods: {} can't be laid over the game: {error}", dir.display()),
+        Ok(None) => log::info!("mods: {from} changes nothing in the game's files"),
+        Err(error) => log::warn!("mods: {from} can't be laid over the game: {error}"),
     }
     // and over the update's files, which a game reads besides its own
     if let Some(update) = title.update_mut() {
-        match update.title.lay_mods(&dir) {
+        match update.title.lay(dir.as_deref(), options) {
             Ok(Some(changes)) => log::info!(
-                "mods over the update's files: {} replaced, {} added, {} patched, {} removed",
+                "mods over the update's files: {} replaced, {} added, {} patched, {} removed, {} music streams muted",
                 changes.replaced,
                 changes.added,
                 changes.patched,
-                changes.removed
+                changes.removed,
+                changes.silenced
             ),
             Ok(None) => {}
-            Err(error) => log::warn!("mods: {} can't be laid over the update: {error}", dir.display()),
+            Err(error) => log::warn!("mods: {from} can't be laid over the update: {error}"),
         }
     }
 }

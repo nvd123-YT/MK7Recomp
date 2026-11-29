@@ -86,6 +86,8 @@ pub struct Config {
     pub gpu_vertex_shaders: Option<bool>,
     /// apply code patches and RomFS overlays from a game's mods folder.
     pub mods_enabled: bool,
+    /// play the game's music streams silent, keeping its sound effects.
+    pub mute_music: bool,
     /// load Luma/Citra 3GX plugins at game startup.
     pub plugins_3gx_enabled: bool,
     /// draw the pictures of the texture pack in the title's mods folder in
@@ -143,6 +145,7 @@ impl Default for Config {
             hardware_renderer: false,
             gpu_vertex_shaders: None,
             mods_enabled: true,
+            mute_music: false,
             plugins_3gx_enabled: true,
             texture_packs: true,
             update: None,

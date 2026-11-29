@@ -826,6 +826,7 @@ impl App {
             hardware_renderer: self.options.hardware_rasterizer.unwrap_or(settings.hardware_rasterizer),
             gpu_vertex_shaders: settings.vertex_shading.gpu_override(),
             mods_enabled: settings.mods_enabled,
+            mute_music: settings.mute_music,
             plugins_3gx_enabled: settings.plugins_3gx_enabled,
             texture_packs: settings.texture_packs,
             interpolate: settings.frame_interpolation,

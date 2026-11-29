@@ -919,6 +919,7 @@ impl Menus {
                 ui.heading("Sound");
                 ui.add(egui::Slider::new(&mut settings.volume, 0.0..=1.0).text("Volume").show_value(false));
                 ui.checkbox(&mut settings.mute, "Mute");
+                mute_music(ui, &mut settings.mute_music);
 
                 ui.separator();
                 ui.heading("Interface");
@@ -1093,7 +1094,10 @@ impl Menus {
                 own(ui, &mut game.language, &general.language, language);
                 own(ui, &mut game.recompiled, &general.recompiled, code);
                 ui.separator();
-                ui.label(RichText::new("Where the 3D is drawn, vertex shading, its resolution, texture packs, the language and what runs the code change the next time the game starts, or with Reset.").weak());
+                ui.heading("Sound");
+                own(ui, &mut game.mute_music, &general.mute_music, mute_music);
+                ui.separator();
+                ui.label(RichText::new("Where the 3D is drawn, vertex shading, its resolution, texture packs, muting the music, the language and what runs the code change the next time the game starts, or with Reset.").weak());
                 if ui.add_enabled(game != GameSettings::default(), egui::Button::new("Follow the general settings in everything")).clicked() {
                     game = GameSettings::default();
                 }
@@ -1250,6 +1254,11 @@ fn resolution(ui: &mut egui::Ui, value: &mut u32) {
 fn texture_packs(ui: &mut egui::Ui, value: &mut bool) {
     ui.checkbox(value, "Texture packs")
         .on_hover_text("Draw a game's texture pack, made for Citra or Azahar, put in the textures folder of the game's mods folder.");
+}
+
+fn mute_music(ui: &mut egui::Ui, value: &mut bool) {
+    ui.checkbox(value, "Mute music, keep sound effects")
+        .on_hover_text("Play the game's music streams silent while engines, items and every other sound effect stay. Takes effect the next time the game starts.");
 }
 
 fn interpolation(ui: &mut egui::Ui, value: &mut bool) {
