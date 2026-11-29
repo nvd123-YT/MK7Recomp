@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::romfs::RomFs;
 use crate::romfs_build::{self, Dir, File};
-use crate::{bcstm, patch, FsError};
+use crate::{bcsar, bcstm, bcwav, patch, FsError};
 
 /// what a mod changed in the RomFS.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +33,8 @@ impl Changes {
 pub struct Options {
     /// play every music stream silent, keeping the sound effects.
     pub mute_music: bool,
+    /// silence wave samples in sound archives, keeping streamed music.
+    pub mute_sound_effects: bool,
 }
 
 /// where some of the layered image's bytes come from.
@@ -97,6 +99,9 @@ impl Layered {
         }
         if options.mute_music {
             tree.silence_streams((romfs, image), &mut changes);
+        }
+        if options.mute_sound_effects {
+            tree.silence_sound_effects((romfs, image), &mut changes);
         }
         if !changes.any() {
             return Ok(None);
@@ -377,6 +382,44 @@ impl Tree {
         }
     }
 
+    /// mutes BCWAV samples in standalone waves, BCWAR files and BCSAR
+    /// archives. The archive's sizes and metadata stay intact, and streamed
+    /// BCSTM files are left alone.
+    fn silence_sound_effects(&mut self, (romfs, image): (&RomFs, &[u8]), changes: &mut Changes) {
+        let data_start = romfs.base + romfs.header.file_data_offset as u64;
+        let in_tree: Vec<usize> = self.dirs.iter().flat_map(|dir| dir.files.iter().copied()).collect();
+        for leaf in in_tree {
+            let name = self.leaves[leaf].name.clone();
+            if !bcwav::is_wave(&name) && !bcsar::is_archive(&name) {
+                continue;
+            }
+            let silenced = match (&self.leaves[leaf].modded, self.leaves[leaf].game) {
+                (None, Some(at)) => {
+                    let start = data_start + at;
+                    let end = start.saturating_add(self.leaves[leaf].size);
+                    image.get(start as usize..end as usize).and_then(|data| {
+                        sound_effect_ranges(&name, data).map(|ranges| Source::Zeroed(start, ranges))
+                    })
+                }
+                (Some(_), _) => self.data(leaf, (romfs, image)).ok().and_then(|mut data| {
+                    let ranges = sound_effect_ranges(&name, &data)?;
+                    for &(from, to) in &ranges {
+                        data[from as usize..to as usize].fill(0);
+                    }
+                    Some(Source::Memory(data))
+                }),
+                (None, None) => None,
+            };
+            match silenced {
+                Some(source) => {
+                    self.leaves[leaf].modded = Some(source);
+                    changes.silenced += 1;
+                }
+                None => log::debug!("mute sound effects: {} has no supported embedded wave samples", name),
+            }
+        }
+    }
+
     /// a leaf's bytes as they are now, a patch goes over what romfs/ put
     /// there when it put something.
     fn data(&self, leaf: usize, (romfs, image): (&RomFs, &[u8])) -> Result<Vec<u8>, FsError> {
@@ -429,6 +472,16 @@ impl Tree {
         let mut pieces = vec![game];
         pieces.extend(modded.into_iter().map(|piece| Piece { start: base + piece.start, ..piece }));
         Layered { meta, pieces, size: base + end, changes }
+    }
+}
+
+fn sound_effect_ranges(name: &str, data: &[u8]) -> Option<Vec<(u64, u64)>> {
+    if bcwav::is_wave(name) {
+        bcwav::silent_ranges(data)
+    } else if bcsar::is_archive(name) {
+        bcsar::silent_ranges(data)
+    } else {
+        None
     }
 }
 
@@ -651,7 +704,7 @@ mod tests {
         let stream = crate::bcstm::tests::stream();
         let image = game(&[("Sound/ctr_dash.bcsar", b"sound effects"), ("Sound/stream/STRM_C_MARIO.bcstm", &stream), ("Data/text.bin", b"hello")]);
         let romfs = RomFs::parse_level3(&image, 0).unwrap();
-        let layered = Layered::with(&romfs, &image, None, Options { mute_music: true }).unwrap().unwrap();
+        let layered = Layered::with(&romfs, &image, None, Options { mute_music: true, ..Options::default() }).unwrap().unwrap();
         assert_eq!(layered.changes, Changes { silenced: 1, ..Changes::default() });
         let out = whole(&layered, &image);
         assert_eq!(file(&out, "Sound/ctr_dash.bcsar").unwrap(), b"sound effects");
@@ -663,6 +716,32 @@ mod tests {
         // read in small pieces the way a game streams it, it is the same
         let mut pieces = Vec::new();
         let mut chunk = [0u8; 7];
+        let mut at = 0;
+        while at < layered.len() {
+            let read = layered.read(&image, at, &mut chunk);
+            pieces.extend_from_slice(&chunk[..read]);
+            at += read as u64;
+        }
+        assert_eq!(pieces, out);
+    }
+
+    #[test]
+    fn muting_sound_effects_silences_embedded_waves_and_keeps_music() {
+        let archive = crate::bcsar::tests::archive();
+        let stream = crate::bcstm::tests::stream();
+        let image = game(&[("Sound/ctr_dash.bcsar", &archive), ("Sound/stream/bgm.bcstm", &stream)]);
+        let romfs = RomFs::parse_level3(&image, 0).unwrap();
+        let layered = Layered::with(&romfs, &image, None, Options { mute_sound_effects: true, ..Options::default() }).unwrap().unwrap();
+        assert_eq!(layered.changes.silenced, 1);
+        let out = whole(&layered, &image);
+        let mut silent_archive = archive.clone();
+        assert!(crate::bcsar::silence(&mut silent_archive));
+        assert_eq!(file(&out, "Sound/ctr_dash.bcsar").unwrap(), silent_archive);
+        assert_eq!(file(&out, "Sound/stream/bgm.bcstm").unwrap(), stream);
+
+        // Small reads must expose the same, zeroed bytes as one full read.
+        let mut pieces = Vec::new();
+        let mut chunk = [0u8; 11];
         let mut at = 0;
         while at < layered.len() {
             let read = layered.read(&image, at, &mut chunk);
@@ -687,7 +766,7 @@ mod tests {
         let romfs = RomFs::parse_level3(&image, 0).unwrap();
         let mods = folder("mute-mod");
         put(&mods, "romfs/Sound/stream/a.bcstm", &stream);
-        let layered = Layered::with(&romfs, &image, Some(&mods), Options { mute_music: true }).unwrap().unwrap();
+        let layered = Layered::with(&romfs, &image, Some(&mods), Options { mute_music: true, ..Options::default() }).unwrap().unwrap();
         assert_eq!(layered.changes, Changes { replaced: 1, silenced: 1, ..Changes::default() });
         let mut silent = stream.clone();
         crate::bcstm::silence(&mut silent);
