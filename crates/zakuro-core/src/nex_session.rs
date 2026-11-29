@@ -1337,7 +1337,6 @@ mod tests {
         let locator = format!("127.0.0.1:{}", auth_address.port());
         let mut online = connect(
             &locator,
-            "AB12CD34",
             password,
             principal_id,
             0x1122_3344_5566_7788,
