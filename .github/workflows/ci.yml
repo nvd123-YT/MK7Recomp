@@ -2,7 +2,7 @@
 name: Mario Kart 7 Recompiled CI
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-pretendo-network-v10
+  group: ${{ github.workflow }}-${{ github.ref }}-pretendo-network-v11
   cancel-in-progress: true
 
 on:
