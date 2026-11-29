@@ -1112,16 +1112,6 @@ mod tests {
 
     #[test]
     fn game_stream_uses_the_default_cdml_payload_key() {
-        let station = Station {
-            address: "127.0.0.1".to_owned(),
-            port: 1234,
-            stream_id: 1,
-            stream_type: STREAM_TYPE_GAME,
-            principal_id: 42,
-            rv_connection_id: 77,
-            raw_url: String::new(),
-            connection_id: 77,
-        };
         let (mut outgoing, mut incoming) = new_payload_ciphers(&[]).unwrap();
         let encrypted = outgoing.apply(b"MK7 PIA peer data");
         assert_eq!(incoming.apply(&encrypted), b"MK7 PIA peer data");
