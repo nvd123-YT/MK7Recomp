@@ -192,12 +192,12 @@ fn pem_block(label: &str, der: &[u8]) -> Vec<u8> {
         });
     }
 
-    let mut pem = format!("-----BEGIN {label}-----\\n").into_bytes();
+    let mut pem = format!("-----BEGIN {label}-----\n").into_bytes();
     for line in base64.chunks(64) {
         pem.extend_from_slice(line);
-        pem.push(b'\\n');
+        pem.push(b'\n');
     }
-    pem.extend_from_slice(format!("-----END {label}-----\\n").as_bytes());
+    pem.extend_from_slice(format!("-----END {label}-----\n").as_bytes());
     pem
 }
 
@@ -225,7 +225,7 @@ mod tests {
     #[test]
     fn rustls_identity_parses_the_embedded_certificate_and_pkcs1_key() {
         let pem = client_identity_pem();
-        assert!(pem.starts_with(b"-----BEGIN CERTIFICATE-----\\n"));
+        assert!(pem.starts_with(b"-----BEGIN CERTIFICATE-----\n"));
         assert!(pem.windows(b"-----BEGIN RSA PRIVATE KEY-----".len())
             .any(|window| window == b"-----BEGIN RSA PRIVATE KEY-----"));
         reqwest::Identity::from_pem(&pem)
