@@ -834,6 +834,8 @@ fn perform_nasc_http(job: NascJob) -> Result<(u32, BTreeMap<String, String>), St
             "--request", "POST",
             "--header", "X-GameId: 0001DB00",
             "--header", user_agent.as_str(),
+            // The documented 3DS NASC wire request includes this header twice.
+            "--header", "Content-Type: application/x-www-form-urlencoded",
             "--header", "Content-Type: application/x-www-form-urlencoded",
             "--cert-type", "DER",
             "--key-type", "DER",
