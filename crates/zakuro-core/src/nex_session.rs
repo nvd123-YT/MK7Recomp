@@ -1200,17 +1200,21 @@ mod tests {
             // PIA probes use the registered Game socket. Send the host's
             // simultaneous probe to the joiner's registered public StationURL.
             let local_station = crate::nex_bootstrap::parse_station_url(&nat_own).unwrap();
+            let peer_station = crate::nex_bootstrap::parse_station_url(&nat_target).unwrap();
+            assert_eq!(peer_station.principal_id, 77);
+            assert_eq!(peer_station.connection_id, 88);
+            assert_eq!(peer_station.rv_connection_id, 77);
             let joiner_game_address = SocketAddrV4::new(local_station.address.parse().unwrap(), local_station.port);
             let mut peer_bytes = [0u8; 65_535];
             let host_probe_time = 0x1122_3344_5566_7788u64;
             let host_probe = crate::game_peer::encode_pia_nat_datagram(
                 crate::game_peer::PiaNatProbeData {
-                    service_variable_id: 99, // Joiner's RVCID, the probe recipient.
+                    service_variable_id: local_station.rv_connection_id,
                     probe_type: 0,
                     system_time: host_probe_time,
                     variable_id: None,
                 },
-                false, 77, 42, 1, 0,
+                false, peer_station.principal_id, local_station.principal_id, 1, 0,
             ).unwrap();
             game_peer_server.send_to(&host_probe, joiner_game_address).unwrap();
             let mut saw_joiner_request = false;
@@ -1220,23 +1224,27 @@ mod tests {
                 assert_eq!(probe_peer, SocketAddr::V4(joiner_game_address));
                 let datagram = crate::game_peer::decode_pia_nat_datagram(&peer_bytes[..probe_len], false).unwrap();
                 let probe = datagram.probe;
-                assert_eq!(datagram.source_pid, 42);
-                assert_eq!(datagram.destination_pid, 77);
-                if probe.service_variable_id == local_station.rv_connection_id && probe.probe_type == 0 {
+                assert_eq!(datagram.source_pid, local_station.principal_id);
+                assert_eq!(datagram.destination_pid, peer_station.principal_id);
+                if probe.service_variable_id == peer_station.rv_connection_id && probe.probe_type == 0 {
                     saw_joiner_request = true;
-                    // A reply travels from the host PID to the joining
-                    // client's PID and is addressed to the client's RVCID.
+                    // The joiner's request targets the host RVCID. The host
+                    // reply travels back to the joiner PID and its RVCID.
                     let reply = crate::game_peer::encode_pia_nat_datagram(
                         crate::game_peer::PiaNatProbeData {
-                            service_variable_id: 99, // Joiner's RVCID, the reply recipient.
+                            service_variable_id: local_station.rv_connection_id,
                             probe_type: 1,
                             system_time: probe.system_time,
                             variable_id: None,
                         },
-                        false, 77, 42, 2, datagram.source_timer,
+                        false,
+                        peer_station.principal_id,
+                        local_station.principal_id,
+                        2,
+                        datagram.source_timer,
                     ).unwrap();
                     game_peer_server.send_to(&reply, joiner_game_address).unwrap();
-                } else if probe.service_variable_id == 77
+                } else if probe.service_variable_id == peer_station.rv_connection_id
                     && probe.probe_type == 1 && probe.system_time == host_probe_time
                 {
                     saw_joiner_reply = true;
