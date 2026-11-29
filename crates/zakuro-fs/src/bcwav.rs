@@ -4,6 +4,8 @@
 const DATA: u16 = 0x7001;
 
 /// the sample bytes in the DATA block, relative to the start of this file.
+/// CWAV has two references in its fixed header: INFO at 0x14 and DATA at
+/// 0x1C. The DATA reference's size includes its eight-byte section header.
 pub fn silent_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
     if data.get(..4)? != b"CWAV" {
         return None;
@@ -14,36 +16,27 @@ pub fn silent_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
         _ => return None,
     };
     let u16_at = |at: usize| -> Option<u16> {
-        let bytes: [u8; 2] = data.get(at..at + 2)?.try_into().ok()?;
+        let bytes: [u8; 2] = data.get(at..at.checked_add(2)?)?.try_into().ok()?;
         Some(if little { u16::from_le_bytes(bytes) } else { u16::from_be_bytes(bytes) })
     };
     let u32_at = |at: usize| -> Option<u32> {
-        let bytes: [u8; 4] = data.get(at..at + 4)?.try_into().ok()?;
+        let bytes: [u8; 4] = data.get(at..at.checked_add(4)?)?.try_into().ok()?;
         Some(if little { u32::from_le_bytes(bytes) } else { u32::from_be_bytes(bytes) })
     };
 
     let declared = u32_at(0x0C)? as u64;
     let size = if declared == 0 { data.len() as u64 } else { declared.min(data.len() as u64) };
-    let blocks = u16_at(0x10)? as usize;
-    let mut ranges = Vec::new();
-    for block in 0..blocks.min(16) {
-        let at = 0x14 + block * 12;
-        let kind = u16_at(at)?;
-        if kind != DATA {
-            continue;
-        }
-        let offset = u32_at(at + 4)? as u64;
-        let length = u32_at(at + 8)? as u64;
-        if length < 8 {
-            continue;
-        }
-        let start = offset.saturating_add(8).min(size);
-        let end = offset.saturating_add(length).min(size);
-        if start < end {
-            ranges.push((start, end));
-        }
+    if u16_at(0x1C)? != DATA {
+        return None;
     }
-    (!ranges.is_empty()).then_some(ranges)
+    let offset = u32_at(0x20)? as u64;
+    let length = u32_at(0x24)? as u64;
+    if length < 8 {
+        return None;
+    }
+    let start = offset.saturating_add(8).min(size);
+    let end = offset.saturating_add(length).min(size);
+    (start < end).then_some(vec![(start, end)])
 }
 
 /// whether a file is a wave asset by its extension.
@@ -65,17 +58,17 @@ pub fn silence(data: &mut [u8]) -> bool {
 pub(crate) mod tests {
     use super::*;
 
-    /// A tiny little-endian wave with an INFO block and a DATA block.
+    /// A tiny little-endian wave with INFO and DATA references in its header.
     pub(crate) fn wave() -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(b"CWAV");
         out.extend_from_slice(&0xFFFEu16.to_le_bytes());
-        out.extend_from_slice(&0x2Cu16.to_le_bytes());
+        out.extend_from_slice(&0x28u16.to_le_bytes());
         out.extend_from_slice(&0x0100_0000u32.to_le_bytes());
-        out.extend_from_slice(&0u32.to_le_bytes());
-        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // file size, set below
+        out.extend_from_slice(&2u16.to_le_bytes()); // section/reference count
         out.extend_from_slice(&0u16.to_le_bytes());
-        for (kind, offset, size) in [(0x7000u16, 0x2Cu32, 0x18u32), (DATA, 0x44, 0x20)] {
+        for (kind, offset, size) in [(0x7000u16, 0x28u32, 0x18u32), (DATA, 0x40, 0x20)] {
             out.extend_from_slice(&kind.to_le_bytes());
             out.extend_from_slice(&0u16.to_le_bytes());
             out.extend_from_slice(&offset.to_le_bytes());
@@ -83,10 +76,10 @@ pub(crate) mod tests {
         }
         out.extend_from_slice(b"INFO");
         out.extend_from_slice(&0x18u32.to_le_bytes());
-        out.resize(0x44, 0x33);
+        out.resize(0x40, 0x33);
         out.extend_from_slice(b"DATA");
         out.extend_from_slice(&0x20u32.to_le_bytes());
-        out.resize(0x64, 0x55);
+        out.resize(0x60, 0x55);
         let size = out.len() as u32;
         out[0x0C..0x10].copy_from_slice(&size.to_le_bytes());
         out
@@ -97,10 +90,10 @@ pub(crate) mod tests {
         let mut data = wave();
         let original = data.clone();
         let ranges = silent_ranges(&data).unwrap();
-        assert_eq!(ranges, vec![(0x4C, 0x64)]);
+        assert_eq!(ranges, vec![(0x48, 0x60)]);
         assert!(silence(&mut data));
-        assert_eq!(&data[..0x4C], &original[..0x4C]);
-        assert!(data[0x4C..].iter().all(|&byte| byte == 0));
+        assert_eq!(&data[..0x48], &original[..0x48]);
+        assert!(data[0x48..].iter().all(|&byte| byte == 0));
         assert_eq!(data.len(), original.len());
     }
 
@@ -112,7 +105,7 @@ pub(crate) mod tests {
         assert_eq!(other, original);
 
         let mut truncated = wave();
-        truncated.truncate(0x4A);
+        truncated.truncate(0x46);
         let original = truncated.clone();
         assert!(!silence(&mut truncated));
         assert_eq!(truncated, original);
