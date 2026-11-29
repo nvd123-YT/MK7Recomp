@@ -2,6 +2,7 @@
 //! partitions, ExeFS, RomFS and the BLZ compression the CTR SDK applies to
 //! .code.
 
+pub mod bcstm;
 pub mod cia;
 pub mod dlp;
 pub mod exefs;
@@ -315,10 +316,16 @@ impl Title {
     /// lays the mod in dir over the RomFS. what it changed, when it changed
     /// anything.
     pub fn lay_mods(&mut self, dir: &Path) -> Result<Option<layered::Changes>, FsError> {
+        self.lay(Some(dir), layered::Options::default())
+    }
+
+    /// lays the mod in dir, when there is one, over the RomFS, and makes the
+    /// changes options ask for. what changed, when anything did.
+    pub fn lay(&mut self, dir: Option<&Path>, options: layered::Options) -> Result<Option<layered::Changes>, FsError> {
         let Some(romfs) = &self.romfs else {
             return Ok(None);
         };
-        let layered = layered::Layered::new(romfs, self.image.data(), dir)?;
+        let layered = layered::Layered::with(romfs, self.image.data(), dir, options)?;
         let changes = layered.as_ref().map(|layered| layered.changes);
         self.layered = layered.map(std::sync::Arc::new);
         Ok(changes)

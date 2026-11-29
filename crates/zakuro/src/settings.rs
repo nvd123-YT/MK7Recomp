@@ -606,6 +606,7 @@ pub struct GameSettings {
     pub resolution: Option<u32>,
     pub texture_packs: Option<bool>,
     pub frame_interpolation: Option<bool>,
+    pub mute_music: Option<bool>,
     pub scale: Option<u32>,
     #[serde(deserialize_with = "or_default")]
     pub layout: Option<Screens>,
@@ -650,6 +651,10 @@ pub struct Settings {
     pub resolution: u32,
     /// apply code patches and RomFS overlays from game mods folders.
     pub mods_enabled: bool,
+    /// play a game's music streams silent, keeping its sound effects, from
+    /// the next time it starts.
+    #[serde(default)]
+    pub mute_music: bool,
     /// load Luma/Citra 3GX plugins at game startup.
     pub plugins_3gx_enabled: bool,
     /// draw the texture packs put in games' mods folders.
@@ -727,6 +732,7 @@ impl Default for Settings {
             vertex_shading: VertexShading::Auto,
             resolution: 2,
             mods_enabled: true,
+            mute_music: false,
             plugins_3gx_enabled: false,
             texture_packs: true,
             frame_interpolation: false,
@@ -782,6 +788,7 @@ impl GameSettings {
         settings.resolution = self.resolution.unwrap_or(settings.resolution);
         settings.texture_packs = self.texture_packs.unwrap_or(settings.texture_packs);
         settings.frame_interpolation = self.frame_interpolation.unwrap_or(settings.frame_interpolation);
+        settings.mute_music = self.mute_music.unwrap_or(settings.mute_music);
         settings.scale = self.scale.unwrap_or(settings.scale);
         settings.layout = self.layout.unwrap_or(settings.layout);
         settings.orientation = self.orientation.unwrap_or(settings.orientation);
