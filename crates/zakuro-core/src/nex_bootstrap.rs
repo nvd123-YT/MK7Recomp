@@ -532,10 +532,15 @@ pub fn decode_matchmake_auto_response(data: &[u8]) -> Result<MatchmakeAutoResult
         let _attribute = read_u32(&object_data, &mut object_cursor)?;
     }
     let open_participation = take(&object_data, &mut object_cursor, 1)?[0];
-    if open_participation > 1 {
-        return Err("MatchmakeSession OpenParticipation is not a boolean".to_owned());
+    if open_participation != 1 {
+        return Err("MK7 AutoMatchmake returned a session that is not open for participation".to_owned());
     }
-    let _matchmake_system_type = read_u32(&object_data, &mut object_cursor)?;
+    let matchmake_system_type = read_u32(&object_data, &mut object_cursor)?;
+    if matchmake_system_type != 1 {
+        return Err(format!(
+            "MK7 AutoMatchmake returned system type {matchmake_system_type}; expected Anybody (1)"
+        ));
+    }
     let application_buffer_length = read_u32(&object_data, &mut object_cursor)? as usize;
     if application_buffer_length > 512 {
         return Err("MatchmakeSession ApplicationBuffer exceeds the server limit".to_owned());
