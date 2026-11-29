@@ -70,6 +70,13 @@ fn parse_friend_account(bytes: &[u8]) -> Option<FriendAccount> {
     })
 }
 
+/// Pretendo stores 16-character NEX passwords and its repair endpoint
+/// accepts printable ASCII 0x21..0x5B and 0x5D..0x7D (excluding backslash).
+fn valid_nex_password(password: &str) -> bool {
+    password.len() == 16
+        && password.bytes().all(|byte| (0x21..=0x5B).contains(&byte) || (0x5D..=0x7D).contains(&byte))
+}
+
 fn friend_account_path(system: &System) -> PathBuf {
     system.services.fs.user_dir
         .join("nand/system-save/0000000000010032/2/account")
@@ -86,9 +93,13 @@ fn load_friend_account(system: &System) -> Option<FriendAccount> {
         }
     };
     match parse_friend_account(&bytes) {
-        Some(account) if account.principal_id != 0 && !account.password.is_empty() => Some(account),
+        Some(account) if account.principal_id != 0 && valid_nex_password(&account.password) => Some(account),
+        Some(account) if account.principal_id == 0 => {
+            log::warn!("frd:u Friends account file has no PrincipalID: {}", path.display());
+            None
+        }
         Some(_) => {
-            log::warn!("frd:u Friends account file has no principal ID or NEX password: {}", path.display());
+            log::warn!("frd:u Friends account file does not contain a valid 16-character Pretendo NEX password: {}", path.display());
             None
         }
         None => {
@@ -1688,6 +1699,15 @@ mod tests {
         let parsed = parse_nasc_form(&body).unwrap();
         assert_eq!(parsed.get("returncd").map(String::as_str), Some("001"));
         assert_eq!(parsed.get("token").map(String::as_str), Some(token.as_str()));
+    }
+
+    #[test]
+    fn pretendo_nex_password_matches_the_server_repair_format() {
+        assert!(valid_nex_password("ABCDEFGHIJKLMNOP"));
+        assert!(!valid_nex_password("ABCDEFGHIJKLMNO"));
+        assert!(!valid_nex_password("ABCDEFGHIJKLMNO\\"));
+        assert!(!valid_nex_password("ABCDEFGHIJKLMNO~"));
+        assert!(!valid_nex_password("ABC DEF GHIJKLMN"));
     }
 
     #[test]
