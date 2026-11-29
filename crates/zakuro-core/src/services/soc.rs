@@ -996,14 +996,14 @@ fn encode_hostent(name: &str, addresses: &[Ipv4Addr]) -> Vec<u8> {
     const HOSTNAME_OFFSET: usize = 0x08;
     const ADDRESS_LIST_OFFSET: usize = 0x1908;
     const ADDRESS_STRIDE: usize = 16;
-    const MAX_ADDRESSES: usize = 24;
+    // libctru's gethostbyname() explicitly caps the SOCU address list at 16.
+    const MAX_ADDRESSES: usize = 16;
 
     let mut data = vec![0; HOSTENT_SIZE];
     let count = addresses.len().min(MAX_ADDRESSES);
-    data[0..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
-    data[2..4].copy_from_slice(&4u16.to_le_bytes()); // IPv4 address length
-    data[4..6].copy_from_slice(&(count as u16).to_le_bytes());
-    data[6..8].copy_from_slice(&0u16.to_le_bytes()); // no aliases
+    // This is the SOCU hostent IPC layout, not the public struct hostent:
+    // +0x00..+0x04 reserved, +0x04 u32 result count, +0x08 hostname[256].
+    data[4..8].copy_from_slice(&(count as u32).to_le_bytes());
 
     let hostname = name.as_bytes();
     let host_length = hostname.len().min(255);
@@ -1593,31 +1593,31 @@ mod tests {
     }
 
     #[test]
-    fn hostent_buffer_matches_libctru_16_bit_header_and_ipv4_offsets() {
+    fn hostent_buffer_matches_libctru_socu_offsets_and_ipv4_records() {
         let (error, data) = host_by_name("127.0.0.1");
         assert_eq!(error, 0);
         assert_eq!(data.len(), 0x1A88);
-        assert_eq!(u16::from_le_bytes(data[0..2].try_into().unwrap()), AF_INET as u16);
-        assert_eq!(u16::from_le_bytes(data[2..4].try_into().unwrap()), 4);
-        assert_eq!(u16::from_le_bytes(data[4..6].try_into().unwrap()), 1);
-        assert_eq!(u16::from_le_bytes(data[6..8].try_into().unwrap()), 0);
+        assert!(data[0..4].iter().all(|byte| *byte == 0));
+        assert_eq!(u32::from_le_bytes(data[4..8].try_into().unwrap()), 1);
         assert_eq!(&data[8..17], b"127.0.0.1");
         assert_eq!(data[17], 0);
         assert_eq!(&data[0x1908..0x190C], &[127, 0, 0, 1]);
     }
 
     #[test]
-    fn hostent_address_list_uses_16_byte_rows_and_caps_at_24_ipv4_entries() {
+    fn hostent_address_list_uses_16_byte_rows_and_caps_at_16_ipv4_entries() {
         let addresses = (1..=26)
             .map(|last| Ipv4Addr::new(192, 0, 2, last))
             .collect::<Vec<_>>();
         let data = encode_hostent("nex.example", &addresses);
-        assert_eq!(u16::from_le_bytes(data[4..6].try_into().unwrap()), 24);
-        for index in 0..24 {
+        assert_eq!(u32::from_le_bytes(data[4..8].try_into().unwrap()), 16);
+        for index in 0..16 {
             let offset = 0x1908 + index * 16;
             assert_eq!(&data[offset..offset + 4], &addresses[index].octets());
             assert!(data[offset + 4..offset + 16].iter().all(|byte| *byte == 0));
         }
+        // Entries after the 16 addresses exposed by libctru stay unused.
+        assert!(data[0x1908 + 16 * 16..].iter().all(|byte| *byte == 0));
     }
 
     #[test]
