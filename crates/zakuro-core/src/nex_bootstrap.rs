@@ -508,6 +508,44 @@ pub fn decode_matchmake_auto_response(data: &[u8]) -> Result<MatchmakeAutoResult
     let gathering_id = read_u32(&object_data, &mut object_cursor)?;
     let owner_pid = read_u32(&object_data, &mut object_cursor)?;
     let host_pid = read_u32(&object_data, &mut object_cursor)?;
+    let _minimum_participants = read_u16(&object_data, &mut object_cursor)?;
+    let _maximum_participants = read_u16(&object_data, &mut object_cursor)?;
+    let _participation_policy = read_u32(&object_data, &mut object_cursor)?;
+    let _policy_argument = read_u32(&object_data, &mut object_cursor)?;
+    let _flags = read_u32(&object_data, &mut object_cursor)?;
+    let _state = read_u32(&object_data, &mut object_cursor)?;
+    let description = decode_nex_string(&object_data, &mut object_cursor)?;
+    if description.len() > 256 {
+        return Err("matchmaking session description exceeds the server limit".to_owned());
+    }
+
+    // The MK7 server uses MatchmakeSession's NEX 2.4.3 fields. Fields added
+    // in NEX 3.0+ (SessionKey and later extensions) are not present here.
+    let _game_mode = read_u32(&object_data, &mut object_cursor)?;
+    let attribute_count = read_u32(&object_data, &mut object_cursor)? as usize;
+    if attribute_count != 6 {
+        return Err(format!(
+            "MK7 MatchmakeSession returned {attribute_count} attributes; expected 6"
+        ));
+    }
+    for _ in 0..attribute_count {
+        let _attribute = read_u32(&object_data, &mut object_cursor)?;
+    }
+    let open_participation = take(&object_data, &mut object_cursor, 1)?[0];
+    if open_participation > 1 {
+        return Err("MatchmakeSession OpenParticipation is not a boolean".to_owned());
+    }
+    let _matchmake_system_type = read_u32(&object_data, &mut object_cursor)?;
+    let application_buffer_length = read_u32(&object_data, &mut object_cursor)? as usize;
+    if application_buffer_length > 512 {
+        return Err("MatchmakeSession ApplicationBuffer exceeds the server limit".to_owned());
+    }
+    let _application_buffer = take(&object_data, &mut object_cursor, application_buffer_length)?;
+    let _participation_count = read_u32(&object_data, &mut object_cursor)?;
+    if object_cursor != object_data.len() {
+        return Err("MK7 MatchmakeSession contained unexpected trailing bytes".to_owned());
+    }
+
     Ok(MatchmakeAutoResult {
         object_id,
         gathering_id,
@@ -1468,13 +1506,24 @@ mod tests {
     }
 
     #[test]
-    fn mk7_auto_matchmaking_response_extracts_gathering_id() {
+    fn mk7_auto_matchmaking_response_extracts_a_complete_243_matchmake_session() {
         let mut response = Vec::new();
         encode_nex_string("MatchmakeSession", &mut response);
         let mut object = Vec::new();
         object.extend_from_slice(&1234u32.to_le_bytes());
         object.extend_from_slice(&42u32.to_le_bytes());
         object.extend_from_slice(&77u32.to_le_bytes());
+        object.extend_from_slice(&2u16.to_le_bytes());
+        object.extend_from_slice(&8u16.to_le_bytes());
+        for value in [0u32, 0, 0, 0] { object.extend_from_slice(&value.to_le_bytes()); }
+        encode_nex_string("", &mut object);
+        object.extend_from_slice(&0u32.to_le_bytes()); // GameMode
+        object.extend_from_slice(&6u32.to_le_bytes()); // Attributes
+        for _ in 0..6 { object.extend_from_slice(&0u32.to_le_bytes()); }
+        object.push(1); // OpenParticipation
+        object.extend_from_slice(&1u32.to_le_bytes()); // Anybody
+        encode_buffer(&[], &mut object); // ApplicationBuffer
+        object.extend_from_slice(&1u32.to_le_bytes()); // ParticipationCount
         response.extend_from_slice(&((object.len() + 4) as u32).to_le_bytes());
         encode_buffer(&object, &mut response);
         let decoded = decode_matchmake_auto_response(&response).unwrap();
@@ -1484,6 +1533,19 @@ mod tests {
         assert_eq!(decoded.host_pid, 77);
         assert_eq!(decoded.object_data, object);
         response.push(0);
+        assert!(decode_matchmake_auto_response(&response).is_err());
+    }
+
+    #[test]
+    fn mk7_auto_matchmaking_response_rejects_a_base_gathering_holder() {
+        let mut response = Vec::new();
+        encode_nex_string("Gathering", &mut response);
+        let mut object = Vec::new();
+        object.extend_from_slice(&1234u32.to_le_bytes());
+        object.extend_from_slice(&42u32.to_le_bytes());
+        object.extend_from_slice(&77u32.to_le_bytes());
+        response.extend_from_slice(&((object.len() + 4) as u32).to_le_bytes());
+        encode_buffer(&object, &mut response);
         assert!(decode_matchmake_auto_response(&response).is_err());
     }
 
