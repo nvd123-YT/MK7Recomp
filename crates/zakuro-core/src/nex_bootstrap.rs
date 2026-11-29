@@ -1143,7 +1143,8 @@ pub fn decode_nintendo_create_account_response(body: &[u8]) -> Result<(u32, Stri
 /// of the little-endian PID, then prefixes that checksum nibble to the PID.
 pub fn local_friend_code_from_pid(principal_id: u32) -> u64 {
     let digest = Sha1::digest(principal_id.to_le_bytes());
-    (u64::from(digest[0] >> 1) << 32) | u64::from(principal_id)
+    let hex = format!("{:x}{principal_id:x}", digest[0] >> 1);
+    u64::from_str_radix(&hex, 16).unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -1209,7 +1210,10 @@ mod tests {
     fn local_friend_code_matches_pretendo_sha1_checksum_layout() {
         let pid = 1234567890u32;
         let hash = Sha1::digest(pid.to_le_bytes());
-        let expected = (u64::from(hash[0] >> 1) << 32) | u64::from(pid);
+        let expected = u64::from_str_radix(
+            &format!("{:x}{pid:x}", hash[0] >> 1),
+            16,
+        ).unwrap();
         assert_eq!(local_friend_code_from_pid(pid), expected);
     }
 
