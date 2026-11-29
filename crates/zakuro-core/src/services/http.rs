@@ -6,7 +6,7 @@
 //! subset needed for ordinary GET/POST flows.
 
 use std::collections::BTreeMap;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -778,14 +778,18 @@ fn perform_request(request: RequestToRun) -> Result<HttpResponse, String> {
     };
     if body.len() > MAX_BODY { return Err("HTTP request body exceeds 16 MiB".to_owned()); }
 
-    // The shared 3DS ClCertA identity is embedded and materialized only
-    // while this HTTPS request runs. It is not a per-user key and needs no
-    // manual import from the player.
-    let client_certificate = if request.use_client_certificate {
-        Some(crate::services::ctr_common::TemporaryClientCertificate::create()?)
-    } else {
-        None
-    };
+    // Schannel's stock Windows curl build does not accept the split DER
+    // certificate/key pair used by the old implementation. Use the shared
+    // in-memory Rustls identity for every guest mTLS request on every OS.
+    if request.use_client_certificate {
+        return perform_request_with_rustls(
+            &request.url,
+            method,
+            &request.headers,
+            &body,
+            content_type.as_deref(),
+        );
+    }
 
     let directory = std::env::temp_dir().join(format!("mk7recomp-http-{}-{id}", std::process::id()));
     std::fs::create_dir_all(&directory).map_err(|error| format!("could not create HTTP temp directory: {error}"))?;
@@ -811,19 +815,12 @@ fn perform_request(request: RequestToRun) -> Result<HttpResponse, String> {
                 command.arg("--header").arg(format!("Content-Type: {content_type}"));
             }
         }
-        if let Some(credentials) = client_certificate.as_ref() {
-            command.args(["--cert-type", "DER", "--key-type", "DER"]);
-            command.arg("--cert").arg(credentials.certificate_path());
-            command.arg("--key").arg(credentials.private_key_path());
-        }
         if method == "POST" || method == "PUT" {
             command.arg("--data-binary").arg("@-").stdin(Stdio::piped());
         } else {
             command.stdin(Stdio::null());
         }
-        if !request.use_client_certificate {
-            command.args(["--location", "--proto-redir", "=https"]);
-        }
+        command.args(["--location", "--proto-redir", "=https"]);
         command.arg(&request.url).stdout(Stdio::piped()).stderr(Stdio::piped());
 
         let mut child = command.spawn().map_err(|error| format!("could not start curl: {error}"))?;
@@ -851,6 +848,87 @@ fn perform_request(request: RequestToRun) -> Result<HttpResponse, String> {
 
     let _ = std::fs::remove_dir_all(&directory);
     result
+}
+
+fn perform_request_with_rustls(
+    url: &str,
+    method: &str,
+    request_headers: &[(String, String)],
+    body: &[u8],
+    content_type: Option<&str>,
+) -> Result<HttpResponse, String> {
+    let pem = crate::services::ctr_common::client_identity_pem();
+    let identity = reqwest::Identity::from_pem(&pem)
+        .map_err(|error| format!("could not initialize the built-in 3DS HTTP client identity: {error}"))?;
+    let mut headers = reqwest::header::HeaderMap::new();
+    for (name, value) in request_headers {
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| format!("invalid guest HTTP header name: {error}"))?;
+        let value = reqwest::header::HeaderValue::from_bytes(value.as_bytes())
+            .map_err(|error| format!("invalid guest HTTP header value: {error}"))?;
+        headers.append(name, value);
+    }
+    if let Some(content_type) = content_type {
+        if !request_headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
+            let value = reqwest::header::HeaderValue::from_str(content_type)
+                .map_err(|error| format!("invalid generated HTTP Content-Type: {error}"))?;
+            headers.insert(reqwest::header::CONTENT_TYPE, value);
+        }
+    }
+
+    let client = reqwest::blocking::Client::builder()
+        .identity(identity)
+        .http1_only()
+        .connect_timeout(Duration::from_secs(12))
+        .timeout(Duration::from_secs(35))
+        // The old mTLS path deliberately did not follow redirects: do not
+        // forward the console's client certificate to another hostname.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("could not create guest mTLS HTTP client: {error}"))?;
+    let method = reqwest::Method::from_bytes(method.as_bytes())
+        .map_err(|error| format!("invalid guest HTTP method: {error}"))?;
+    let mut request = client.request(method.clone(), url).headers(headers);
+    if method == reqwest::Method::POST || method == reqwest::Method::PUT {
+        request = request.body(body.to_vec());
+    }
+
+    let response = request.send()
+        .map_err(|error| format!("guest mTLS HTTP request failed: {error}"))?;
+    let status = u32::from(response.status().as_u16());
+    let version = match response.version() {
+        reqwest::Version::HTTP_09 => "HTTP/0.9",
+        reqwest::Version::HTTP_10 => "HTTP/1.0",
+        reqwest::Version::HTTP_11 => "HTTP/1.1",
+        reqwest::Version::HTTP_2 => "HTTP/2",
+        reqwest::Version::HTTP_3 => "HTTP/3",
+        _ => "HTTP/1.1",
+    }.to_owned();
+    let reason = response.status().canonical_reason().unwrap_or("Response").to_owned();
+    let mut response_headers = BTreeMap::new();
+    for (name, value) in response.headers() {
+        response_headers.insert(
+            name.as_str().to_owned(),
+            value.to_str().unwrap_or_default().to_owned(),
+        );
+    }
+    if response.content_length().is_some_and(|length| length > MAX_BODY as u64) {
+        return Err("HTTP response body exceeds 16 MiB".to_owned());
+    }
+    let mut limited = response.take(MAX_BODY as u64 + 1);
+    let mut response_body = Vec::new();
+    limited.read_to_end(&mut response_body)
+        .map_err(|error| format!("could not read guest mTLS HTTP response: {error}"))?;
+    if response_body.len() > MAX_BODY {
+        return Err("HTTP response body exceeds 16 MiB".to_owned());
+    }
+    Ok(HttpResponse {
+        status,
+        version,
+        reason,
+        headers: response_headers,
+        body: response_body,
+    })
 }
 
 fn parse_response_headers(raw: &str) -> (String, String, BTreeMap<String, String>) {
