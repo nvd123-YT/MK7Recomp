@@ -1,6 +1,6 @@
 # MK7Recomp Network: account-only online design
 
-Status: local NAND extraction code and client-side Pretendo NASC plumbing are present, but CI, real-NAND import, real Pretendo authentication and race flow are not yet validated. There is no MK7Recomp-hosted NEX service, and online races are not currently confirmed playable.
+Status: first-time Pretendo Friends/NEX account bootstrap and game-side NASC login plumbing are implemented, but clean-NAND registration against the live service, real Pretendo game authentication, matchmaking, and an actual two-client race are not yet validated. There is no MK7Recomp-hosted NEX service, and online races are not currently confirmed playable.
 
 ## Product requirement
 
@@ -15,7 +15,7 @@ The approved user-facing requirement is one NAND backup, not an entire manually 
 
 The NAND import is optional for offline play and only used when the player enables legacy Pretendo connectivity. The device identity must be the user's own signed seed and matching serial from the same backup. A per-install virtual network-adapter address may be generated and persisted where needed; it must never replace or modify the signed seed or serial. It must not be rotated to evade a ban.
 
-A PNID is not a prerequisite for most 3DS game servers; the game-facing NEX account is separate. The importer should preserve an existing Friends/NEX account from the NAND. Where the Friends system has no NEX account yet, account creation should be handled by the supported NASC initial-registration flow rather than asking the player to create or edit account files by hand. **Current implementation limit:** the game-side NASC LOGIN sends the imported decimal PrincipalID and UID-HMAC, so Pretendo must already have a NEXAccount for that PID. Pretendo's account server has a separate registration branch, but it only runs when `action=LOGIN`, the request `titleid` is the Friends system title `0004013000003202`, and `passwd` is present while both `userid` and `uidhmac` are omitted. The current FRD `Login` HLE does not make that system-title registration request; its game-level `RequestGameAuthentication` uses the loaded game's title ID and existing PID/HMAC instead. The registration response also contains a login token/locator but no PID or UID-HMAC, so the emulator still needs the Friends/NEX account bootstrap step that obtains and persists the server-assigned identity before game authentication can proceed. The optional UID-HMAC repair endpoint is different: it looks up an existing account by PID and exact 16-character NEX password and only regenerates its HMAC; it cannot create a missing account.
+A PNID is not a prerequisite for most 3DS game servers; the game-facing NEX account is separate. The importer preserves an existing Friends/NEX account when present. For a clean or unregistered NAND, FRD `Login` now performs Pretendo's Friends-system NASC initial-registration request (`gameid=00003200`, title `0004013000003202`, generated 16-character password, and no `userid`/`uidhmac`), then uses the returned NEX token to log in to the Friends service as its public guest account and call `AccountManagement::NintendoCreateAccount`. That RPC supplies the server-assigned PID and eight-character PID-HMAC. The emulator derives the matching local friend code and writes a normal `FPAC` record; it refuses to replace a non-empty existing account. This bootstrap is now implemented, but a live clean-NAND signup has not yet been confirmed end-to-end. The later game-level `RequestGameAuthentication` continues to use the actual MK7 title ID and the newly stored PID/HMAC. The optional UID-HMAC repair endpoint remains separate and only repairs an existing account.
 
 ## Two separate network ecosystems
 
@@ -132,7 +132,7 @@ Pretendo's public Mario Kart 7 server is a useful protocol reference and is AGPL
 - [ ] Confirm that Pretendo accepts the generated stable virtual adapter MAC; the real 3DS Wi-Fi MAC is not present in the ordinary NAND image.
 - [ ] Validate NASC LOGIN and SVCLOC with a real imported device record, including UID-HMAC requirements and cartridge ROM ID handling.
 - [ ] Complete the end-to-end NEX secure-server session, matchmaking, room creation/join, NAT/peer path, and two-client race validation.
-- [ ] Preserve or initialize local Friends/NEX account state for clean NANDs without an existing account, using only the supported Pretendo registration protocol.
+- [x] Preserve existing local Friends/NEX accounts and implement clean-NAND account creation through Pretendo's Friends NASC and guest NEX registration protocol.
 - [ ] Add an opt-in MK7Recomp Network provider and launcher setup flow, then implement and deploy its independent account/NEX/game-server backend.
 - [ ] Implement the identity challenge/response and account bootstrap service.
 - [ ] Implement or integrate an independently hosted MK7 NEX authentication and secure server.
