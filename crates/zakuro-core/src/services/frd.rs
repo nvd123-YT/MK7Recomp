@@ -1329,6 +1329,8 @@ pub struct FrdState {
     #[serde(default)]
     server_time_difference_ns: u64,
     #[serde(skip)]
+    pending_registration: Option<PendingNasc<()>>,
+    #[serde(skip)]
     pending_game: Option<PendingNasc<GameAuthenticationData>>,
     #[serde(skip)]
     pending_service: Option<PendingNasc<ServiceLocatorData>>,
@@ -1352,6 +1354,30 @@ pub struct FrdState {
 /// Polls asynchronous NASC work on the emulation thread and signals the
 /// original guest completion events when responses are ready.
 pub fn poll(system: &mut System) {
+    let registration_ready = system.services.frd.pending_registration.as_ref().and_then(|pending| {
+        match pending.receiver.try_recv() {
+            Ok(result) => Some((pending.event, result)),
+            Err(mpsc::TryRecvError::Disconnected) => Some((pending.event, Err("Friends registration worker stopped".to_owned()))),
+            Err(mpsc::TryRecvError::Empty) => None,
+        }
+    });
+    if let Some((event, result)) = registration_ready {
+        system.services.frd.pending_registration = None;
+        match result {
+            Ok(()) => {
+                system.services.frd.logged_in = true;
+                system.services.frd.last_response_result = 0;
+                log::info!("frd:u first-time Pretendo NEX account registration completed");
+            }
+            Err(error) => {
+                system.services.frd.logged_in = false;
+                system.services.frd.last_response_result = errors::NOT_CONNECTED.0;
+                log::warn!("frd:u first-time Pretendo NEX account registration failed: {error}");
+            }
+        }
+        system.kernel.signal_event(event);
+    }
+
     let game_ready = system.services.frd.pending_game.as_ref().and_then(|pending| {
         match pending.receiver.try_recv() {
             Ok(result) => Some((pending.event, result)),
@@ -1461,9 +1487,9 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
             let logged_in = system.services.frd.logged_in && system.config.network_provider == NetworkProvider::Pretendo;
             buffer.reply(&mut system.memory, command, &[u32::from(logged_in)]);
         }
-        // Login(event) initializes the local Friends session only after a
-        // real imported FRD account is available. Game-server authentication
-        // still happens separately through RequestGameAuthentication/NASC.
+        // Login(event) initializes the Friends session. If this NAND has no
+        // NEX account yet, bootstrap one through Pretendo's Friends NASC and
+        // guest NEX account-creation flow, then persist it as a normal FPAC.
         0x0003 => {
             let descriptor = buffer.get(&mut system.memory, header.normal_params() + 1);
             let event_handle = match Descriptor::parse(descriptor) {
@@ -1475,15 +1501,28 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
                 Err("Pretendo networking is disabled".to_owned())
             } else if event.is_none() {
                 Err("FRD Login requires a valid completion event handle".to_owned())
-            } else {
+            } else if system.services.frd.pending_registration.is_some() {
+                Err("a first-time Pretendo Friends account registration is already running".to_owned())
+            } else if load_friend_account(system).is_some() {
                 repair_uidhmac_if_enabled(system).and_then(|()| {
                     let account = load_friend_account(system)
-                        .ok_or_else(|| "no valid imported Friends account is available".to_owned())?;
+                        .ok_or_else(|| "the existing Friends account could not be loaded after UID-HMAC repair".to_owned())?;
                     if account.uidhmac.len() != 8 {
-                        return Err("the imported Friends account has no valid eight-character UID-HMAC; enable UID-HMAC repair or import a repaired account".to_owned());
+                        return Err("the existing Friends account has no valid eight-character UID-HMAC; enable UID-HMAC repair or import a repaired account".to_owned());
                     }
                     Ok(())
                 })
+            } else {
+                match start_friend_account_registration(system, event.unwrap()) {
+                    Ok(pending) => {
+                        system.services.frd.logged_in = false;
+                        system.services.frd.pending_registration = Some(pending);
+                        system.services.frd.last_response_result = 0;
+                        buffer.reply(&mut system.memory, command, &[]);
+                        return true;
+                    }
+                    Err(error) => Err(error),
+                }
             };
             match login_result {
                 Ok(()) => {
