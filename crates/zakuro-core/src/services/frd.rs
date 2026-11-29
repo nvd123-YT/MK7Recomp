@@ -882,6 +882,34 @@ fn parse_return_code(fields: &BTreeMap<String, String>) -> u32 {
     fields.get("returncd").and_then(|value| value.parse::<u32>().ok()).unwrap_or(u32::MAX)
 }
 
+/// Human-readable NASC diagnostics. This deliberately describes result codes
+/// only; request passwords, tokens, certificates and HMACs are never logged.
+fn nasc_result_description(code: u32) -> &'static str {
+    match code {
+        1 => "success",
+        7 => "service locator success",
+        101 => "server under maintenance",
+        102 => "NEX account missing or device/account banned",
+        107 => "invalid product code",
+        109 => "invalid request parameters",
+        110 => "game server unavailable",
+        112 => "invalid service type",
+        119 => "invalid FPD version",
+        120 => "invalid title version",
+        121 => "invalid signed device certificate",
+        122 => "unknown PID or invalid UID-HMAC",
+        123 => "banned cartridge ROM ID",
+        125 => "invalid game/server ID",
+        127 => "invalid service key hash",
+        150 => "device serial does not match the registered seed",
+        151 => "NEX account registration failed",
+        152 => "title and game-server IDs do not match",
+        153 => "legacy UID-HMAC must be repaired",
+        u32::MAX => "missing or malformed NASC response",
+        _ => "unrecognized NASC result code",
+    }
+}
+
 fn parse_game_auth(fields: &BTreeMap<String, String>, status: u32) -> GameAuthenticationData {
     let mut data = GameAuthenticationData {
         nasc_result: parse_return_code(fields),
@@ -1115,6 +1143,16 @@ pub fn poll(system: &mut System) {
         system.services.frd.pending_game = None;
         match result {
             Ok(data) => {
+                if data.nasc_result == 1 {
+                    log::info!("frd:u Pretendo NASC LOGIN accepted (HTTP {})", data.http_status);
+                } else {
+                    log::warn!(
+                        "frd:u Pretendo NASC LOGIN rejected: returncd {} ({}), HTTP {}",
+                        data.nasc_result,
+                        nasc_result_description(data.nasc_result),
+                        data.http_status
+                    );
+                }
                 system.services.frd.last_response_result = frd_result_from_nasc(1, data.nasc_result);
                 system.services.frd.server_time_difference_ns = data.server_time_difference_ns;
                 system.services.frd.game_authentication = Some(data);
@@ -1142,6 +1180,16 @@ pub fn poll(system: &mut System) {
         system.services.frd.pending_service = None;
         match result {
             Ok(data) => {
+                if data.nasc_result == 7 {
+                    log::info!("frd:u Pretendo NASC SVCLOC accepted (HTTP {})", data.http_status);
+                } else {
+                    log::warn!(
+                        "frd:u Pretendo NASC SVCLOC rejected: returncd {} ({}), HTTP {}",
+                        data.nasc_result,
+                        nasc_result_description(data.nasc_result),
+                        data.http_status
+                    );
+                }
                 system.services.frd.last_response_result = frd_result_from_nasc(7, data.nasc_result);
                 system.services.frd.server_time_difference_ns = data.server_time_difference_ns;
                 system.services.frd.service_locator = Some(data);
@@ -1855,6 +1903,17 @@ mod tests {
         const PRESENCE_SIZE: usize = 6 * 4 + 20;
         const GAME_MODE_DESCRIPTION_SIZE: usize = 128 * 2;
         assert_eq!(PRESENCE_SIZE + GAME_MODE_DESCRIPTION_SIZE, 0x12C);
+    }
+
+    #[test]
+    fn nasc_diagnostic_codes_identify_account_device_and_game_rejections() {
+        assert!(nasc_result_description(102).contains("NEX account"));
+        assert!(nasc_result_description(121).contains("certificate"));
+        assert!(nasc_result_description(122).contains("UID-HMAC"));
+        assert!(nasc_result_description(123).contains("ROM ID"));
+        assert!(nasc_result_description(125).contains("game/server ID"));
+        assert!(nasc_result_description(153).contains("legacy UID-HMAC"));
+        assert_eq!(nasc_result_description(1), "success");
     }
 
     #[test]
