@@ -429,7 +429,7 @@ pub struct MatchmakeAutoResult {
 /// Encode MatchmakeExtension::AutoMatchmakeWithSearchCriteriaPostpone.
 ///
 /// The request has a list of search criteria, an AnyObjectHolder containing
-/// an empty Gathering, then a user-visible matchmaking message.
+/// a valid public MatchmakeSession template, then a user-visible message.
 pub fn encode_matchmake_auto_request(
     criteria: &MatchmakeSearchCriteria,
     message: &str,
