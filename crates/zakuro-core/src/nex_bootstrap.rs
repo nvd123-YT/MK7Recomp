@@ -3,10 +3,13 @@
 //! can be tested without a real console identity or a live Pretendo account.
 
 use md5::{Digest, Md5};
+use sha1::Sha1;
 
 // Mario Kart 7 uses this key on both its NEX authentication and secure endpoints.
 const ACCESS_KEY: &[u8] = b"6181dff1";
 pub const MK7_PRUDP_ACCESS_KEY: &[u8] = ACCESS_KEY;
+/// Access key used by Pretendo's legacy 3DS Friends authentication and secure endpoints.
+pub const FRIENDS_PRUDP_ACCESS_KEY: &[u8] = b"ridfebb9";
 /// Standard Rendez-Vous stream used by the 3DS NEX authentication endpoint.
 pub const STREAM_TYPE_RV: u8 = 2;
 /// Game-data stream used for peer-to-peer race traffic.
@@ -17,7 +20,7 @@ const TYPE_SYN: u8 = 0;
 const TYPE_CONNECT: u8 = 1;
 const TYPE_DATA: u8 = 2;
 const TYPE_DISCONNECT: u8 = 3;
-const LEGACY_ACCESS_KEY: &[u8] = b"ridfebb9";
+const LEGACY_ACCESS_KEY: &[u8] = FRIENDS_PRUDP_ACCESS_KEY;
 const FLAG_ACK: u8 = 1;
 const FLAG_RELIABLE: u8 = 2;
 const FLAG_NEED_ACK: u8 = 4;
@@ -1068,8 +1071,147 @@ fn take<'a>(data: &'a [u8], cursor: &mut usize, length: usize) -> Result<&'a [u8
     Ok(result)
 }
 
+
+/// Encode the legacy TicketGranting::Login request used by the Friends guest account.
+pub fn encode_ticket_granting_login_body(username: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    encode_nex_string(username, &mut body);
+    body
+}
+
+/// Encode SecureConnection::Register with one local Game-stream StationURL.
+pub fn encode_secure_register_request(station_url: &str) -> Result<Vec<u8>, String> {
+    let station = parse_station_url(station_url)?;
+    if station.stream_type != STREAM_TYPE_GAME {
+        return Err("Friends account registration requires a Game-stream StationURL".to_owned());
+    }
+    let mut body = Vec::new();
+    body.extend_from_slice(&1u32.to_le_bytes());
+    encode_nex_string(station_url, &mut body);
+    Ok(body)
+}
+
+/// Decode the QResult, connection ID and public StationURL returned by Register.
+pub fn decode_secure_register_response(body: &[u8]) -> Result<(u32, String), String> {
+    let mut cursor = 0usize;
+    let result = read_u32(body, &mut cursor)?;
+    if result & 0x8000_0000 != 0 {
+        return Err(format!("SecureConnection::Register failed with result 0x{result:08X}"));
+    }
+    let connection_id = read_u32(body, &mut cursor)?;
+    if connection_id == 0 {
+        return Err("SecureConnection::Register returned a zero connection ID".to_owned());
+    }
+    let public_url = decode_nex_string(body, &mut cursor)?;
+    if cursor != body.len() {
+        return Err("SecureConnection::Register response contained unexpected trailing bytes".to_owned());
+    }
+    Ok((connection_id, public_url))
+}
+
+/// Encode AccountManagement::NintendoCreateAccount for a 3DS NEX registration token.
+pub fn encode_nintendo_create_account_request(local_friend_code: u64, nex_token: &str) -> Vec<u8> {
+    let mut body = Vec::new();
+    encode_nex_string("", &mut body); // strPrincipalName (unused by Friends)
+    encode_nex_string("", &mut body); // strKey (unused by Friends)
+    body.extend_from_slice(&0u32.to_le_bytes()); // uiGroups
+    encode_nex_string("", &mut body); // strEmail (unused by Friends)
+    body.extend_from_slice(&encode_account_extra_info_for_user(local_friend_code, nex_token));
+    body
+}
+
+/// Decode NintendoCreateAccount's PrincipalID and eight-character PID-HMAC.
+pub fn decode_nintendo_create_account_response(body: &[u8]) -> Result<(u32, String), String> {
+    let mut cursor = 0usize;
+    let principal_id = read_u32(body, &mut cursor)?;
+    let uidhmac = decode_nex_string(body, &mut cursor)?;
+    if cursor != body.len() {
+        return Err("NintendoCreateAccount response contained unexpected trailing bytes".to_owned());
+    }
+    if principal_id == 0 {
+        return Err("NintendoCreateAccount returned a zero PrincipalID".to_owned());
+    }
+    if uidhmac.len() != 8 || !uidhmac.is_ascii() {
+        return Err("NintendoCreateAccount returned a malformed eight-character PID-HMAC".to_owned());
+    }
+    Ok((principal_id, uidhmac))
+}
+
+/// Calculate the 3DS local friend code from the NEX PrincipalID.
+///
+/// Pretendo's Friends database derives the checksum from the first SHA-1 byte
+/// of the little-endian PID, then prefixes that checksum nibble to the PID.
+pub fn local_friend_code_from_pid(principal_id: u32) -> u64 {
+    let digest = Sha1::digest(principal_id.to_le_bytes());
+    (u64::from(digest[0] >> 1) << 32) | u64::from(principal_id)
+}
+
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn friends_guest_ticket_granting_login_body_is_username_only() {
+        let body = encode_ticket_granting_login_body("guest");
+        let mut cursor = 0usize;
+        assert_eq!(decode_nex_string(&body, &mut cursor).unwrap(), "guest");
+        assert_eq!(cursor, body.len());
+    }
+
+    #[test]
+    fn friends_secure_register_uses_a_single_game_station() {
+        let url = "prudp:/address=192.168.1.20;port=5000;sid=1;stream=9;PID=100;CID=1;natm=0;natf=0;type=1";
+        let body = encode_secure_register_request(url).unwrap();
+        let mut cursor = 0usize;
+        assert_eq!(read_u32(&body, &mut cursor).unwrap(), 1);
+        assert_eq!(decode_nex_string(&body, &mut cursor).unwrap(), url);
+        assert_eq!(cursor, body.len());
+        let mut response = Vec::new();
+        response.extend_from_slice(&0u32.to_le_bytes());
+        response.extend_from_slice(&7u32.to_le_bytes());
+        encode_nex_string("prudp:/address=203.0.113.4;port=5000;sid=1;stream=9;PID=100;CID=7;RVCID=7;type=3", &mut response);
+        assert_eq!(decode_secure_register_response(&response).unwrap().0, 7);
+    }
+
+    #[test]
+    fn friends_nintendo_create_account_request_has_expected_arguments_and_holder() {
+        let body = encode_nintendo_create_account_request(123456789, "friends-token");
+        let mut cursor = 0usize;
+        assert_eq!(decode_nex_string(&body, &mut cursor).unwrap(), "");
+        assert_eq!(decode_nex_string(&body, &mut cursor).unwrap(), "");
+        assert_eq!(read_u32(&body, &mut cursor).unwrap(), 0);
+        assert_eq!(decode_nex_string(&body, &mut cursor).unwrap(), "");
+        assert_eq!(decode_nex_string(&body, &mut cursor).unwrap(), "AccountExtraInfo");
+        let holder_length = read_u32(&body, &mut cursor).unwrap() as usize;
+        let holder = take(&body, &mut cursor, holder_length).unwrap();
+        let mut holder_cursor = 0usize;
+        let fields_length = read_u32(holder, &mut holder_cursor).unwrap() as usize;
+        let fields = take(holder, &mut holder_cursor, fields_length).unwrap();
+        assert_eq!(cursor, body.len());
+        assert_eq!(read_u64(fields, &mut 0usize).unwrap(), 123456789);
+        let mut fields_cursor = 12usize;
+        assert_eq!(decode_nex_string(fields, &mut fields_cursor).unwrap(), "friends-token");
+        assert_eq!(fields_cursor, fields.len());
+    }
+
+    #[test]
+    fn friends_nintendo_create_account_response_returns_pid_and_uidhmac() {
+        let mut body = Vec::new();
+        body.extend_from_slice(&123456789u32.to_le_bytes());
+        encode_nex_string("A1b2C3d4", &mut body);
+        assert_eq!(
+            decode_nintendo_create_account_response(&body).unwrap(),
+            (123456789, "A1b2C3d4".to_owned())
+        );
+    }
+
+    #[test]
+    fn local_friend_code_matches_pretendo_sha1_checksum_layout() {
+        let pid = 1234567890u32;
+        let hash = Sha1::digest(pid.to_le_bytes());
+        let expected = (u64::from(hash[0] >> 1) << 32) | u64::from(pid);
+        assert_eq!(local_friend_code_from_pid(pid), expected);
+    }
+
     use super::*;
 
     #[test]
