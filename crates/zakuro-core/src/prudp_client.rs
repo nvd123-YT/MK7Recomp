@@ -48,6 +48,8 @@ pub struct PrudpSession {
     pub next_reliable_packet_id: u16,
     /// Server-initiated RMC requests received while a client request was in flight.
     pub(crate) pending_server_pushes: Vec<Vec<u8>>,
+    /// Server-specific PRUDP access key (MK7 or the Friends bootstrap server).
+    access_key: Vec<u8>,
 }
 
 /// Calculate the PRUDP v0 connection signature for an IPv4 socket address.
@@ -77,6 +79,23 @@ pub fn establish_session(
     connect_payload: &[u8],
     timeout: Duration,
 ) -> Result<PrudpSession, String> {
+    establish_session_with_access_key(
+        socket, server, stream_type, source_port, destination_port,
+        connect_payload, MK7_PRUDP_ACCESS_KEY, timeout,
+    )
+}
+
+/// Establish a PRUDP session using a specific server's access key.
+pub fn establish_session_with_access_key(
+    socket: &UdpSocket,
+    server: SocketAddrV4,
+    stream_type: u8,
+    source_port: u8,
+    destination_port: u8,
+    connect_payload: &[u8],
+    access_key: &[u8],
+    timeout: Duration,
+) -> Result<PrudpSession, String> {
     if connect_payload.len() > u16::MAX as usize {
         return Err("PRUDP CONNECT payload exceeds the v0 size limit".to_owned());
     }
@@ -98,6 +117,7 @@ pub fn establish_session(
         source_port,
         destination_port,
         connect_payload,
+        access_key,
     );
     let restore = socket.set_read_timeout(previous_timeout);
 
@@ -117,6 +137,7 @@ fn establish_session_inner(
     source_port: u8,
     destination_port: u8,
     connect_payload: &[u8],
+    access_key: &[u8],
 ) -> Result<PrudpSession, String> {
     let mut random_session_id = [0u8; 1];
     getrandom::fill(&mut random_session_id)
@@ -138,7 +159,7 @@ fn establish_session_inner(
         payload: Vec::new(),
     };
     let mut peer_session_id = None;
-    let syn_ack = send_and_receive(socket, server, &syn, TYPE_SYN, 0, &[], &mut peer_session_id)?;
+    let syn_ack = send_and_receive(socket, server, &syn, TYPE_SYN, 0, &[], access_key, &mut peer_session_id)?;
 
     if syn_ack.flags & (FLAG_ACK | FLAG_HAS_SIZE) != (FLAG_ACK | FLAG_HAS_SIZE)
         || syn_ack.session_id != 0
@@ -172,6 +193,7 @@ fn establish_session_inner(
         TYPE_CONNECT,
         client_session_id,
         &[],
+        access_key,
         &mut peer_session_id,
     )?;
 
@@ -196,6 +218,7 @@ fn establish_session_inner(
         destination_port,
         next_reliable_packet_id: 2,
         pending_server_pushes: Vec::new(),
+        access_key: access_key.to_vec(),
     })
 }
 
@@ -242,18 +265,18 @@ impl PrudpSession {
                 session_id: self.client_session_id, packet_id, fragment_id: 0,
                 signature: [0; 4], connection_signature: [0; 4], payload: encrypted,
             };
-            let encoded = encode_prudp_v0(&request, MK7_PRUDP_ACCESS_KEY, session_key);
+            let encoded = encode_prudp_v0(&request, &self.access_key, session_key);
             for _ in 0..MAX_HANDSHAKE_ATTEMPTS {
                 socket.send_to(&encoded, server).map_err(|e| format!("could not send server-push response: {e}"))?;
                 loop {
-                    let Some(mut packet) = receive_from_server(socket, server, session_key)? else { break; };
+                    let Some(mut packet) = receive_from_server_with_access_key(socket, server, session_key, &self.access_key)? else { break; };
                     if packet.packet_type != TYPE_DATA { continue; }
                     validate_session_packet(&packet, self.server_session_id, self.source_type, self.source_port, self.destination_port)?;
                     if packet.flags & FLAG_ACK != 0 && packet.packet_id == packet_id { return Ok(()); }
                     if packet.flags & FLAG_ACK == 0 {
                         if packet.flags & FLAG_NEED_ACK != 0 {
                             let ack = make_data_ack(&packet, self.source_type, self.source_port, self.destination_type, self.destination_port);
-                            socket.send_to(&encode_prudp_v0(&ack, MK7_PRUDP_ACCESS_KEY, session_key), server)
+                            socket.send_to(&encode_prudp_v0(&ack, &self.access_key, session_key), server)
                                 .map_err(|e| format!("could not acknowledge concurrent server data: {e}"))?;
                         }
                         let clear = incoming_cipher.apply(&packet.payload);
@@ -302,6 +325,7 @@ impl PrudpSession {
             session_key,
             outgoing_cipher,
             incoming_cipher,
+            &self.access_key,
         );
         let restore = socket.set_read_timeout(previous_timeout);
 
@@ -349,6 +373,7 @@ impl PrudpSession {
         session_key: &[u8],
         outgoing_cipher: &mut Rc4,
         incoming_cipher: &mut Rc4,
+        access_key: &[u8],
     ) -> Result<Vec<u8>, String> {
         let fragments = if message.is_empty() {
             vec![&message[..]]
@@ -384,7 +409,7 @@ impl PrudpSession {
                 connection_signature: [0; 4],
                 payload: encrypted,
             };
-            let encoded = encode_prudp_v0(&request, MK7_PRUDP_ACCESS_KEY, session_key);
+            let encoded = encode_prudp_v0(&request, access_key, session_key);
             let mut acknowledged = false;
 
             for _ in 0..MAX_HANDSHAKE_ATTEMPTS {
@@ -393,7 +418,7 @@ impl PrudpSession {
                     .map_err(|error| format!("could not send reliable PRUDP DATA: {error}"))?;
 
                 loop {
-                    let Some(packet) = receive_from_server(socket, server, session_key)? else {
+                    let Some(packet) = receive_from_server_with_access_key(socket, server, session_key, access_key)? else {
                         break;
                     };
                     if packet.packet_type != TYPE_DATA {
@@ -430,7 +455,7 @@ impl PrudpSession {
                                 payload: Vec::new(),
                             };
                             socket
-                                .send_to(&encode_prudp_v0(&acknowledgement, MK7_PRUDP_ACCESS_KEY, session_key), server)
+                                .send_to(&encode_prudp_v0(&acknowledgement, access_key, session_key), server)
                                 .map_err(|error| format!("could not acknowledge simultaneous peer DATA: {error}"))?;
                             packet.flags &= !FLAG_NEED_ACK;
                         }
@@ -460,7 +485,7 @@ impl PrudpSession {
         loop {
             let (mut packet, already_decrypted) = match pending_response.pop_front() {
                 Some(packet) => (packet, true),
-                None => (receive_from_server(socket, server, session_key)?
+                None => (receive_from_server_with_access_key(socket, server, session_key, access_key)?
                     .ok_or_else(|| "timed out waiting for the NEX RMC response".to_owned())?, false),
             };
             if packet.packet_type != TYPE_DATA {
@@ -493,7 +518,7 @@ impl PrudpSession {
                     payload: Vec::new(),
                 };
                 socket
-                    .send_to(&encode_prudp_v0(&ack, MK7_PRUDP_ACCESS_KEY, session_key), server)
+                    .send_to(&encode_prudp_v0(&ack, access_key, session_key), server)
                     .map_err(|error| format!("could not acknowledge server PRUDP DATA: {error}"))?;
             }
 
@@ -556,6 +581,16 @@ pub(crate) fn receive_from_server(
     server: SocketAddrV4,
     session_key: &[u8],
 ) -> Result<Option<PrudpPacket>, String> {
+    receive_from_server_with_access_key(socket, server, session_key, MK7_PRUDP_ACCESS_KEY)
+}
+
+/// Receive and decode one packet using the selected server's access key.
+pub(crate) fn receive_from_server_with_access_key(
+    socket: &UdpSocket,
+    server: SocketAddrV4,
+    session_key: &[u8],
+    access_key: &[u8],
+) -> Result<Option<PrudpPacket>, String> {
     let expected_peer = SocketAddr::V4(server);
     let mut response = [0u8; 65_535];
     loop {
@@ -566,7 +601,7 @@ pub(crate) fn receive_from_server(
                 }
                 let packet = decode_prudp_v0(
                     &response[..length],
-                    MK7_PRUDP_ACCESS_KEY,
+                    access_key,
                     session_key,
                 )
                 .map_err(|error| format!("could not decode PRUDP DATA packet: {error}"))?;
@@ -594,9 +629,10 @@ fn send_and_receive(
     expected_type: u8,
     expected_session_id: u8,
     session_key: &[u8],
+    access_key: &[u8],
     peer_session_id: &mut Option<u8>,
 ) -> Result<PrudpPacket, String> {
-    let encoded = encode_prudp_v0(request, MK7_PRUDP_ACCESS_KEY, session_key);
+    let encoded = encode_prudp_v0(request, access_key, session_key);
     let expected_peer = SocketAddr::V4(server);
     let mut response = [0u8; 65_535];
 
@@ -614,7 +650,7 @@ fn send_and_receive(
 
                     let packet = decode_prudp_v0(
                         &response[..length],
-                        MK7_PRUDP_ACCESS_KEY,
+                        access_key,
                         session_key,
                     )
                     .map_err(|error| format!("could not decode PRUDP handshake response: {error}"))?;
