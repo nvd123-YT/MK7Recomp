@@ -1,4 +1,4 @@
-//! Sound samples embedded in NintendoWare BCSAR/BCWAR archives.
+//! Sound samples embedded in NintendoWare BCSAR, BCGRP and BCWAR archives.
 //!
 //! The archive tables are followed only for internal file entries and the
 //! CWAR INFO/FILE tables. Unknown entries and formats are left untouched.
@@ -61,7 +61,7 @@ pub fn silence(data: &mut [u8]) -> bool {
     true
 }
 
-/// Whether an archive is a BCSAR or a standalone BCWAR file by extension.
+/// Whether a sound archive, group or wave archive has a supported extension.
 pub fn is_archive(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     name.ends_with(".bcsar") || name.ends_with(".bcwar") || name.ends_with(".bcgrp")
