@@ -734,8 +734,8 @@ fn make_nasc_job(
     device: &NascDeviceConfig,
     fcdcert: &[u8],
     action: &str,
-    sdk_major: u8,
-    sdk_minor: u8,
+    _sdk_major: u8,
+    _sdk_minor: u8,
     extra: &[(&str, Vec<u8>)],
 ) -> Result<NascJob, String> {
     let title = system.title.as_ref().ok_or_else(|| "no game title is loaded for NASC".to_owned())?;
