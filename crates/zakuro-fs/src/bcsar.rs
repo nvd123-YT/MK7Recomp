@@ -34,10 +34,13 @@ fn endian(data: &[u8]) -> Option<bool> {
 /// the locations of embedded BCWAV sample data, relative to the archive.
 /// Streams and sequence files are deliberately not touched.
 pub fn silent_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
-    let ranges = match data.get(..4)? {
-        b"CSAR" => bcsar_ranges(data)?,
-        b"CWAR" => wave_archive_ranges(data)?,
-        _ => return None,
+    let magic = data.get(..4)?;
+    let ranges = if magic == b"CSAR" {
+        bcsar_ranges(data)?
+    } else if magic == b"CWAR" {
+        wave_archive_ranges(data)?
+    } else {
+        return None;
     };
     (!ranges.is_empty()).then_some(ranges)
 }
@@ -137,18 +140,15 @@ fn bcsar_ranges(data: &[u8]) -> Option<Vec<(u64, u64)>> {
         let start = file_base.checked_add(file_offset)?;
         let end = start.checked_add(file_size)?;
         let subfile = archive.get(start..end)?;
-        match subfile.get(..4)? {
-            b"CWAV" => {
-                if let Some(inner) = crate::bcwav::silent_ranges(subfile) {
-                    ranges.extend(inner.into_iter().map(|(a, b)| (start as u64 + a, start as u64 + b)));
-                }
+        let magic = subfile.get(..4)?;
+        if magic == b"CWAV" {
+            if let Some(inner) = crate::bcwav::silent_ranges(subfile) {
+                ranges.extend(inner.into_iter().map(|(a, b)| (start as u64 + a, start as u64 + b)));
             }
-            b"CWAR" => {
-                if let Some(inner) = wave_archive_ranges(subfile) {
-                    ranges.extend(inner.into_iter().map(|(a, b)| (start as u64 + a, start as u64 + b)));
-                }
+        } else if magic == b"CWAR" {
+            if let Some(inner) = wave_archive_ranges(subfile) {
+                ranges.extend(inner.into_iter().map(|(a, b)| (start as u64 + a, start as u64 + b)));
             }
-            _ => {}
         }
     }
     Some(ranges)
@@ -232,7 +232,8 @@ pub(crate) mod tests {
         out[4..6].copy_from_slice(&0xFFFEu16.to_le_bytes());
         out[6..8].copy_from_slice(&(header_size as u16).to_le_bytes());
         out[8..12].copy_from_slice(&0x0100_0000u32.to_le_bytes());
-        out[12..16].copy_from_slice(&(out.len() as u32).to_le_bytes());
+        let archive_len = out.len() as u32;
+        out[12..16].copy_from_slice(&archive_len.to_le_bytes());
         out[16..20].copy_from_slice(&2u32.to_le_bytes());
         for (index, (kind, offset, size)) in [
             (BCWAR_INFO, info_start as u32, info_size as u32),
@@ -252,7 +253,8 @@ pub(crate) mod tests {
         out[info_start + 20..info_start + 24].copy_from_slice(&(wave.len() as u32).to_le_bytes());
 
         out[file_start..file_start + 4].copy_from_slice(b"FILE");
-        out[file_start + 4..file_start + 8].copy_from_slice(&((out.len() - file_start) as u32).to_le_bytes());
+        let file_section_len = (out.len() - file_start) as u32;
+        out[file_start + 4..file_start + 8].copy_from_slice(&file_section_len.to_le_bytes());
         out[wave_start..wave_start + wave.len()].copy_from_slice(&wave);
         (out, wave_start)
     }
