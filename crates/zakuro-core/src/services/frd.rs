@@ -4,6 +4,8 @@
 //! offline reply.
 
 use std::collections::BTreeMap;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use chrono::{Datelike, Timelike};
 use std::path::PathBuf;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
