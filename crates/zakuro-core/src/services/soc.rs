@@ -1429,18 +1429,20 @@ fn receive_other(system: &mut System, buffer: &CommandBuffer, header: Header) {
         Ok((bytes, address)) => {
             system.memory.write_bytes(pointer, &bytes);
             let address = &address[..address.len().min(address_length)];
+            // recvfrom_other returns only the POSIX byte count; unlike
+            // recvfrom, it has no separate total-received response word.
             reply_static_mapped(
                 system,
                 buffer,
                 command,
-                &[bytes.len() as u32, bytes.len() as u32],
+                &[bytes.len() as u32],
                 address,
                 descriptor,
                 pointer,
             );
         }
         Err(code) => {
-            reply_static_mapped(system, buffer, command, &[code as u32, 0], &[], descriptor, pointer);
+            reply_static_mapped(system, buffer, command, &[code as u32], &[], descriptor, pointer);
         }
     }
 }
@@ -1450,7 +1452,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn recvfrom_other_reply_has_errno_and_received_length_words() {
+    fn recvfrom_other_reply_contains_only_status_and_posix_byte_count() {
         let (mut system, buffer) = crate::services::tests::system_with_thread();
         let command = 0x0007;
         let descriptor = (0x30 << 4) | 0xC;
@@ -1461,7 +1463,7 @@ mod tests {
             &mut system,
             &buffer,
             command,
-            &[5, 5],
+            &[5],
             &address,
             descriptor,
             mapped_pointer,
@@ -1469,15 +1471,16 @@ mod tests {
 
         assert_eq!(
             buffer.get(&mut system.memory, 0),
-            Header::new(command, 3, 4).0
+            Header::new(command, 2, 4).0
         );
         assert_eq!(buffer.get(&mut system.memory, 1), 0);
         assert_eq!(buffer.get(&mut system.memory, 2), 5);
-        assert_eq!(buffer.get(&mut system.memory, 3), 5);
+        assert_eq!(buffer.get(&mut system.memory, 5), descriptor);
+        assert_eq!(buffer.get(&mut system.memory, 6), mapped_pointer);
     }
 
     #[test]
-    fn recvfrom_other_error_reply_keeps_zero_received_length() {
+    fn recvfrom_other_error_reply_contains_only_negative_posix_result() {
         let (mut system, buffer) = crate::services::tests::system_with_thread();
         let command = 0x0007;
         let descriptor = (0x30 << 4) | 0xC;
@@ -1487,7 +1490,7 @@ mod tests {
             &mut system,
             &buffer,
             command,
-            &[(-11i32) as u32, 0],
+            &[(-11i32) as u32],
             &[],
             descriptor,
             mapped_pointer,
@@ -1495,11 +1498,12 @@ mod tests {
 
         assert_eq!(
             buffer.get(&mut system.memory, 0),
-            Header::new(command, 3, 4).0
+            Header::new(command, 2, 4).0
         );
         assert_eq!(buffer.get(&mut system.memory, 1), 0);
         assert_eq!(buffer.get(&mut system.memory, 2), (-11i32) as u32);
-        assert_eq!(buffer.get(&mut system.memory, 3), 0);
+        assert_eq!(buffer.get(&mut system.memory, 5), descriptor);
+        assert_eq!(buffer.get(&mut system.memory, 6), mapped_pointer);
     }
 
     #[test]
