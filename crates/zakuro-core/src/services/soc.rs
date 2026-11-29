@@ -1607,6 +1607,9 @@ mod tests {
         assert_eq!(u16::from_le_bytes(data[2..4].try_into().unwrap()), 4);
         assert_eq!(u16::from_le_bytes(data[4..6].try_into().unwrap()), 1);
         assert_eq!(u16::from_le_bytes(data[6..8].try_into().unwrap()), 0);
+        // libctru reads this field as u32 at +4; Citra models it as
+        // addr_count:u16 followed by alias_count:u16. Both decode to one.
+        assert_eq!(u32::from_le_bytes(data[4..8].try_into().unwrap()), 1);
         assert_eq!(&data[8..17], b"127.0.0.1");
         assert_eq!(data[17], 0);
         assert_eq!(&data[0x1908..0x190C], &[127, 0, 0, 1]);
@@ -1619,6 +1622,8 @@ mod tests {
             .collect::<Vec<_>>();
         let data = encode_hostent("nex.example", &addresses);
         assert_eq!(u16::from_le_bytes(data[4..6].try_into().unwrap()), 24);
+        assert_eq!(u16::from_le_bytes(data[6..8].try_into().unwrap()), 0);
+        assert_eq!(u32::from_le_bytes(data[4..8].try_into().unwrap()), 24);
         for index in 0..24 {
             let offset = 0x1908 + index * 16;
             assert_eq!(&data[offset..offset + 4], &addresses[index].octets());
