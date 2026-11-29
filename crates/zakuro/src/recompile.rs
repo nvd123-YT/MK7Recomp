@@ -434,7 +434,7 @@ mod tests {
         write(&mods.join("code.bin"), &[0xAA; 12]);
         let laid = || {
             let mut title = zakuro_fs::Title::load(&rom).unwrap();
-            zakuro_core::mods::lay(&mut title, Some(&data_dir), false);
+            zakuro_core::mods::lay(&mut title, Some(&data_dir), false, false);
             title.exheader.text.size
         };
         assert_eq!(laid(), 12);
