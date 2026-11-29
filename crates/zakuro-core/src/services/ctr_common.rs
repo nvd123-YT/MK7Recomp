@@ -169,81 +169,45 @@ pub const CTR_COMMON_1_KEY_DER: &[u8] = &[
 ];
 
 
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
 
-/// Ephemeral files for curl's DER client-certificate interface. The shared
-/// key is not console-specific, but still gets owner-only permissions and is
-/// deleted as soon as the HTTP request has completed.
-pub struct TemporaryClientCertificate {
-    certificate: PathBuf,
-    private_key: PathBuf,
+/// Encode the bundled ClCertA objects directly as PEM for the in-process
+/// Rustls client. The certificate and shared RSA PKCS#1 key never touch disk.
+fn pem_block(label: &str, der: &[u8]) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut base64 = Vec::with_capacity(der.len().div_ceil(3) * 4);
+    for chunk in der.chunks(3) {
+        let first = chunk[0];
+        let second = chunk.get(1).copied();
+        let third = chunk.get(2).copied();
+        base64.push(ALPHABET[(first >> 2) as usize]);
+        base64.push(ALPHABET[(((first & 0x03) << 4) | (second.unwrap_or(0) >> 4)) as usize]);
+        base64.push(match second {
+            Some(value) => ALPHABET[(((value & 0x0f) << 2) | (third.unwrap_or(0) >> 6)) as usize],
+            None => b'=',
+        });
+        base64.push(match third {
+            Some(value) => ALPHABET[(value & 0x3f) as usize],
+            None => b'=',
+        });
+    }
+
+    let mut pem = format!("-----BEGIN {label}-----\\n").into_bytes();
+    for line in base64.chunks(64) {
+        pem.extend_from_slice(line);
+        pem.push(b'\\n');
+    }
+    pem.extend_from_slice(format!("-----END {label}-----\\n").as_bytes());
+    pem
 }
 
-impl TemporaryClientCertificate {
-    pub fn create() -> Result<Self, String> {
-        let certificate = write_private_temp_der("cert", CTR_COMMON_1_CERT_DER)?;
-        let private_key = match write_private_temp_der("key", CTR_COMMON_1_KEY_DER) {
-            Ok(path) => path,
-            Err(error) => {
-                let _ = fs::remove_file(&certificate);
-                return Err(error);
-            }
-        };
-        Ok(Self { certificate, private_key })
-    }
-
-    pub fn certificate_path(&self) -> &Path {
-        &self.certificate
-    }
-
-    pub fn private_key_path(&self) -> &Path {
-        &self.private_key
-    }
-}
-
-impl Drop for TemporaryClientCertificate {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.certificate);
-        let _ = fs::remove_file(&self.private_key);
-    }
-}
-
-fn write_private_temp_der(label: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    for _ in 0..8 {
-        let mut random = [0u8; 16];
-        getrandom::fill(&mut random)
-            .map_err(|error| format!("could not generate a temporary certificate name: {error}"))?;
-        let suffix = random.iter().map(|byte| format!("{byte:02x}")).collect::<String>();
-        let path = std::env::temp_dir().join(format!(
-            "mk7recomp-ctr-common-1-{}-{label}-{suffix}.der",
-            std::process::id()
-        ));
-
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-
-        match options.open(&path) {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(bytes) {
-                    let _ = fs::remove_file(&path);
-                    return Err(format!("could not write the temporary NASC credential: {error}"));
-                }
-                return Ok(path);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => {
-                return Err(format!("could not create a temporary NASC credential: {error}"));
-            }
-        }
-    }
-    Err("could not allocate a unique temporary NASC credential path".to_owned())
+/// Return a PEM identity accepted by reqwest's Rustls backend. The DER key
+/// embedded here is a PKCS#1 RSA private key, so it uses the RSA PRIVATE KEY
+/// PEM label rather than the PKCS#8 PRIVATE KEY label.
+pub fn client_identity_pem() -> Vec<u8> {
+    let mut pem = pem_block("CERTIFICATE", CTR_COMMON_1_CERT_DER);
+    pem.extend_from_slice(&pem_block("RSA PRIVATE KEY", CTR_COMMON_1_KEY_DER));
+    pem
 }
 
 #[cfg(test)]
@@ -259,21 +223,12 @@ mod tests {
     }
 
     #[test]
-    fn temporary_credentials_are_owner_only_on_unix_and_removed_on_drop() {
-        let (certificate, private_key) = {
-            let files = TemporaryClientCertificate::create().unwrap();
-            let cert_path = files.certificate_path().to_owned();
-            let key_path = files.private_key_path().to_owned();
-            assert_eq!(fs::read(&cert_path).unwrap(), CTR_COMMON_1_CERT_DER);
-            assert_eq!(fs::read(&key_path).unwrap(), CTR_COMMON_1_KEY_DER);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                assert_eq!(fs::metadata(&key_path).unwrap().permissions().mode() & 0o777, 0o600);
-            }
-            (cert_path, key_path)
-        };
-        assert!(!certificate.exists());
-        assert!(!private_key.exists());
+    fn rustls_identity_parses_the_embedded_certificate_and_pkcs1_key() {
+        let pem = client_identity_pem();
+        assert!(pem.starts_with(b"-----BEGIN CERTIFICATE-----\\n"));
+        assert!(pem.windows(b"-----BEGIN RSA PRIVATE KEY-----".len())
+            .any(|window| window == b"-----BEGIN RSA PRIVATE KEY-----"));
+        reqwest::Identity::from_pem(&pem)
+            .expect("bundled DER certificate and RSA private key must parse as PEM identity");
     }
 }
