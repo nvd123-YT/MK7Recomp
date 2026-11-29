@@ -841,6 +841,8 @@ fn perform_nasc_http(job: NascJob) -> Result<(u32, BTreeMap<String, String>), St
 
     let client = reqwest::blocking::Client::builder()
         .identity(identity)
+        // Match the original 3DS NASC HTTP/1.1 exchange exactly.
+        .http1_only()
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(25))
         .redirect(reqwest::redirect::Policy::none())
