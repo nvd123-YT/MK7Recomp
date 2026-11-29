@@ -307,7 +307,7 @@ pub(crate) mod tests {
         let mut out = vec![0; wave_start + wave.len()];
 
         out[0..4].copy_from_slice(b"CWAR");
-        out[4..6].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        out[4..6].copy_from_slice(&0xFEFFu16.to_le_bytes());
         out[6..8].copy_from_slice(&(header_size as u16).to_le_bytes());
         out[8..12].copy_from_slice(&0x0100_0000u32.to_le_bytes());
         let archive_len = out.len() as u32;
@@ -355,7 +355,7 @@ pub(crate) mod tests {
         let mut out = vec![0u8; total_size];
 
         out[0..4].copy_from_slice(b"CSAR");
-        out[4..6].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        out[4..6].copy_from_slice(&0xFEFFu16.to_le_bytes());
         out[6..8].copy_from_slice(&(header_size as u16).to_le_bytes());
         out[8..12].copy_from_slice(&0x0100_0000u32.to_le_bytes());
         out[12..16].copy_from_slice(&(total_size as u32).to_le_bytes());
@@ -413,7 +413,7 @@ pub(crate) mod tests {
         let mut out = vec![0u8; total_size];
 
         out[0..4].copy_from_slice(b"CGRP");
-        out[4..6].copy_from_slice(&0xFFFEu16.to_le_bytes());
+        out[4..6].copy_from_slice(&0xFEFFu16.to_le_bytes());
         out[6..8].copy_from_slice(&(header_size as u16).to_le_bytes());
         out[8..12].copy_from_slice(&0x0100_0000u32.to_le_bytes());
         out[12..16].copy_from_slice(&(total_size as u32).to_le_bytes());
