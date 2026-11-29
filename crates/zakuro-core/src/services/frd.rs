@@ -805,7 +805,7 @@ fn make_nasc_registration_job(
 
 fn generate_nex_password() -> Result<String, String> {
     const ALPHABET: &[u8] =
-        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'()*+,-./:;<=>?@[]^_`{|}~";
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!#$%&'()*+,-./:;<=>?@[]^_`{|}";
     let mut random = [0u8; 16];
     getrandom::fill(&mut random)
         .map_err(|error| format!("could not generate a new Pretendo NEX password: {error}"))?;
@@ -868,6 +868,43 @@ fn build_friend_account_file(
     Ok(bytes)
 }
 
+
+/// Save a new FPAC record while refusing to replace an account that appeared
+/// or changed while the online registration request was in flight.
+fn persist_new_friend_account(
+    account_path: &std::path::Path,
+    expected_local_account_id: u32,
+    bytes: &[u8],
+) -> Result<(), String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    match std::fs::read(account_path) {
+        Ok(existing) => {
+            let account = parse_friend_account(&existing)
+                .ok_or_else(|| "the Friends account file changed during registration; refusing to overwrite it".to_owned())?;
+            if account.principal_id != 0
+                || !account.password.is_empty()
+                || !account.uidhmac.is_empty()
+                || account.local_account_id.max(1) != expected_local_account_id
+            {
+                return Err("the Friends account file changed during registration; refusing to overwrite it".to_owned());
+            }
+            options.truncate(true);
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            options.create_new(true);
+        }
+        Err(error) => return Err(format!("could not recheck the Friends account before saving: {error}")),
+    }
+    let mut file = options.open(account_path)
+        .map_err(|error| format!("Pretendo created an account, but its local FPAC file could not be opened: {error}"))?;
+    file.write_all(bytes)
+        .map_err(|error| format!("Pretendo created an account, but its local FPAC file could not be saved: {error}"))?;
+    file.sync_all()
+        .map_err(|error| format!("Pretendo created an account, but its local FPAC file could not be synced: {error}"))?;
+    Ok(())
+}
+
 fn start_friend_account_registration(
     system: &System,
     event: ObjectId,
@@ -924,15 +961,8 @@ fn start_friend_account_registration(
                 .ok_or_else(|| "Friends account path has no parent directory".to_owned())?;
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("could not create the Friends save directory: {error}"))?;
-            let mut file = std::fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&account_path)
-                .map_err(|error| format!("Pretendo created PID {principal_id}, but the local Friends account file could not be created: {error}"))?;
-            file.write_all(&account_bytes)
+            persist_new_friend_account(&account_path, local_account_id, &account_bytes)
                 .map_err(|error| format!("Pretendo created PID {principal_id}, but the local Friends account could not be saved: {error}"))?;
-            file.sync_all()
-                .map_err(|error| format!("Pretendo created PID {principal_id}, but the local Friends account could not be synced: {error}"))?;
             Ok(())
         })();
         let _ = send.send(result);
@@ -2429,14 +2459,11 @@ mod tests {
     }
 
     #[test]
-    fn zero_nc_principal_id_is_rejected_only_when_pretendo_is_enabled() {
+    fn zero_nc_principal_id_is_valid_without_a_linked_nn_id() {
         let (mut system, _) = system_with_thread();
         assert_eq!(nc_principal_id_result(&system), Ok(0));
         system.config.network_provider = NetworkProvider::Pretendo;
-        assert_eq!(
-            nc_principal_id_result(&system),
-            Err(errors::NOT_CONNECTED.0)
-        );
+        assert_eq!(nc_principal_id_result(&system), Ok(0));
     }
 
     #[test]
