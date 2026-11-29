@@ -1079,6 +1079,18 @@ mod tests {
     }
 
     #[test]
+    fn kerberos_key_matches_the_pretendo_nex_reference_vector() {
+        let key = derive_kerberos_key(100, b"MMQea3n!fsik");
+        assert_eq!(
+            key,
+            [
+                0x9e, 0xf3, 0x18, 0xf0, 0xa1, 0x70, 0xfb, 0x46,
+                0xaa, 0xb5, 0x95, 0xbf, 0x96, 0x44, 0xf9, 0xe1,
+            ]
+        );
+    }
+
+    #[test]
     fn rmc_request_has_a_length_prefix_and_request_flag() {
         let request = encode_rmc_request(0x19, 0x1b, 7, &[1, 2, 3]);
         assert_eq!(u32::from_le_bytes(request[..4].try_into().unwrap()), (request.len() - 4) as u32);
