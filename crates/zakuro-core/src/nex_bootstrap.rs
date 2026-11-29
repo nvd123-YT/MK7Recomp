@@ -1187,7 +1187,8 @@ mod tests {
         let fields_length = read_u32(holder, &mut holder_cursor).unwrap() as usize;
         let fields = take(holder, &mut holder_cursor, fields_length).unwrap();
         assert_eq!(cursor, body.len());
-        assert_eq!(read_u64(fields, &mut 0usize).unwrap(), 123456789);
+        let mut lfc_cursor = 0usize;
+        assert_eq!(read_u64(fields, &mut lfc_cursor).unwrap(), 123456789);
         let mut fields_cursor = 12usize;
         assert_eq!(decode_nex_string(fields, &mut fields_cursor).unwrap(), "friends-token");
         assert_eq!(fields_cursor, fields.len());
