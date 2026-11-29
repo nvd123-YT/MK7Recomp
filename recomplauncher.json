@@ -786,7 +786,7 @@
       "id": "network_provider",
       "label": "Legacy Pretendo routing",
       "group": "Online",
-      "help": "Legacy Pretendo routing. Import your own NAND.zip using the game's Import NAND action. Full Friends account extraction requires the matching same-console nand.fat16.xorpad in that ZIP; a plain NAND dump imports device identity only. Local extraction is implemented but not yet validated against a real dump or Pretendo login. This does not mean races are ready.",
+      "help": "Legacy Pretendo routing. Import your own NAND.zip using the game's Import NAND action. Full Friends account extraction requires the matching same-console nand.fat16.xorpad in that ZIP; a plain NAND dump imports device identity only. The imported PID and 16-character password must already belong to a Pretendo NEX account with a valid UID-HMAC. UID-HMAC repair only updates an existing account; it does not create one. Real NAND login and two-client races remain unvalidated.",
       "choices": [
         {
           "label": "Off",
@@ -809,7 +809,7 @@
       "id": "auto_repair_uidhmac",
       "label": "Repair UID-HMAC automatically",
       "group": "Online",
-      "help": "Legacy Pretendo-only option. Use only when the imported Friends account's eight-character UID-HMAC is missing or rejected. Opt-in: sends its PrincipalID and NEX password to api.pretendo.cc over HTTPS to request a replacement HMAC. This modifies the local account record after preserving a backup. Off by default.",
+      "help": "Legacy Pretendo-only option. Use only when the imported Friends account's eight-character UID-HMAC is missing or rejected. Opt-in: sends its PrincipalID and 16-character NEX password to api.pretendo.cc over HTTPS. Pretendo must already have the matching NEX account; this endpoint only regenerates its UID-HMAC and does not create an account. The local record is backed up before it is modified. Off by default.",
       "choices": [
         {
           "label": "Off (use imported HMAC)",
