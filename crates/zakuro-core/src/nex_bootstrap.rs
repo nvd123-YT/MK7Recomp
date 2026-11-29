@@ -766,13 +766,17 @@ pub fn encode_account_extra_info_for_user(local_friend_code: u64, token: &str) -
 }
 
 /// Encode the TicketGranting::LoginEx parameters for a 3DS account.
+///
+/// Pretendo's MK7 authentication server resolves the LoginEx username through
+/// AccountDetailsByUsername, which expects the decimal PrincipalID. UID-HMAC is
+/// sent to NASC LOGIN for device/account validation; it is not the NEX username.
 pub fn encode_ticket_granting_login_ex_body(
-    username: &str,
+    principal_id: u32,
     local_friend_code: u64,
     nex_token: &str,
 ) -> Vec<u8> {
     let mut body = Vec::new();
-    encode_nex_string(username, &mut body);
+    encode_nex_string(&principal_id.to_string(), &mut body);
     body.extend_from_slice(&encode_account_extra_info_for_user(local_friend_code, nex_token));
     body
 }
@@ -1299,10 +1303,10 @@ mod tests {
     }
 
     #[test]
-    fn ticket_granting_login_ex_body_encodes_account_extra_info() {
-        let body = encode_ticket_granting_login_ex_body("AB12CD34", 0x1122, "service-token");
+    fn ticket_granting_login_ex_uses_decimal_pid_not_uidhmac_as_username() {
+        let body = encode_ticket_granting_login_ex_body(12345678, 0x1122, "service-token");
         let mut cursor = 0usize;
-        assert_eq!(decode_nex_string(&body, &mut cursor).unwrap(), "AB12CD34");
+        assert_eq!(decode_nex_string(&body, &mut cursor).unwrap(), "12345678");
         let data_holder = &body[cursor..];
         let mut holder_cursor = 0usize;
         assert_eq!(decode_nex_string(data_holder, &mut holder_cursor).unwrap(), "AccountExtraInfo");
