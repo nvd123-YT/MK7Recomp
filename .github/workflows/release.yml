@@ -103,15 +103,16 @@ jobs:
     if: ${{ needs.build.result == 'success' && inputs.publish && startsWith(inputs.tag, 'v') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          path: dist
-          merge-multiple: true
-
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.build_ref || github.ref }}
           fetch-depth: 0
+
+      # Checkout with clean=true removes untracked files, so download artifacts after checkout.
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Point the release tag at the successfully built commit
         env:
