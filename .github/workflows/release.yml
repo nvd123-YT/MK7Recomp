@@ -141,14 +141,22 @@ jobs:
 
           The macOS app is not notarized. On first launch, allow it in System Settings > Privacy & Security > Open Anyway.
           NOTES
+          mapfile -d "" -t release_files < <(find dist -type f -print0)
+          if [ "${#release_files[@]}" -eq 0 ]; then
+            echo "No release files were downloaded; contents of dist:"
+            find dist -maxdepth 4 -print || true
+            exit 1
+          fi
+          printf "Uploading %s release files:\\n" "${#release_files[@]}"
+          printf " - %s\\n" "${release_files[@]}"
           release_id="$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)"
           if [ -n "$release_id" ]; then
-            gh release upload "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --clobber
+            gh release upload "$TAG" "${release_files[@]}" --repo "$GITHUB_REPOSITORY" --clobber
             gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$release_id" \
               -F "name=Mario Kart 7 Recompiled $TAG" \
               -F "body=@notes.md" \
               -F "draft=false" \
               -F "prerelease=false"
           else
-            gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "Mario Kart 7 Recompiled $TAG" --notes-file notes.md --generate-notes
+            gh release create "$TAG" "${release_files[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --title "Mario Kart 7 Recompiled $TAG" --notes-file notes.md --generate-notes
           fi
