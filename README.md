@@ -167,7 +167,7 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 
 - **CI** runs on pushes and pull requests. It builds and tests the Rust workspace on Windows, macOS, and Linux. It also keeps a Windows executable as a temporary Actions artifact. Main-branch pushes run this CI without launching duplicate package builds.
 - **macOS Test Build** runs for pull requests or when started manually from Actions. The normal CI matrix already builds and tests the macOS target on main pushes.
-- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter an existing tag such as `v1.0.7`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
+- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter the release tag (for example `v1.0.7`), leave `build_ref` as `main`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
 - For a non-publishing branch test, enter the branch name (such as `main`) in `tag` and set `publish` to `false`.
 
 ### Creating version 1.0.7 on GitHub
@@ -175,7 +175,7 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 1. Open the repository and select **Releases → Draft a new release**.
 2. In **Choose a tag**, type `v1.0.7`, then select **Create new tag: v1.0.7**.
 3. Set **Target** to `main` so the release tag points to the 1.0.7 implementation.
-4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the tag (`v1.0.7`), and set `publish` to `true`. The workflow builds all four packages and publishes the GitHub Release after every build succeeds.
+4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.0.7`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
 
 The Rust workspace version is `1.0.7`. The matching release tag is `v1.0.7`; leave all previous version tags unchanged.
 
