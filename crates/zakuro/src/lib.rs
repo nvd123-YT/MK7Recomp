@@ -827,6 +827,7 @@ impl App {
             gpu_vertex_shaders: settings.vertex_shading.gpu_override(),
             mods_enabled: settings.mods_enabled,
             mute_music: settings.mute_music,
+            mute_sound_effects: settings.mute_sound_effects,
             plugins_3gx_enabled: settings.plugins_3gx_enabled,
             texture_packs: settings.texture_packs,
             interpolate: settings.frame_interpolation,

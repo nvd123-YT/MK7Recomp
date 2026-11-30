@@ -66,11 +66,16 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     let mut title = Title::load(path)?;
     log::info!("loaded {}", title.describe());
     let updated = config.update.as_ref().is_some_and(|update| attach_update(&mut title, update));
-    if config.mods_enabled || config.mute_music {
+    if config.mods_enabled || config.mute_music || config.mute_sound_effects {
         if !config.mods_enabled {
-            log::info!("game mods are disabled; using the unmodified title files besides the muted music");
+            log::info!("game mods are disabled; using the unmodified title files besides the selected audio settings");
         }
-        crate::mods::lay(&mut title, config.data_dir.as_deref().filter(|_| config.mods_enabled), config.mute_music);
+        crate::mods::lay(
+            &mut title,
+            config.data_dir.as_deref().filter(|_| config.mods_enabled),
+            config.mute_music,
+            config.mute_sound_effects,
+        );
     } else {
         log::info!("game mods are disabled; using the unmodified title files");
     }

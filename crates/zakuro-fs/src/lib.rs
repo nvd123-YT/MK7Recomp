@@ -3,6 +3,8 @@
 //! .code.
 
 pub mod bcstm;
+pub mod bcsar;
+pub mod bcwav;
 pub mod cia;
 pub mod dlp;
 pub mod exefs;

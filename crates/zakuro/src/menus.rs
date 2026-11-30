@@ -920,6 +920,7 @@ impl Menus {
                 ui.add(egui::Slider::new(&mut settings.volume, 0.0..=1.0).text("Volume").show_value(false));
                 ui.checkbox(&mut settings.mute, "Mute");
                 mute_music(ui, &mut settings.mute_music);
+                mute_sound_effects(ui, &mut settings.mute_sound_effects);
 
                 ui.separator();
                 ui.heading("Interface");
@@ -1096,8 +1097,9 @@ impl Menus {
                 ui.separator();
                 ui.heading("Sound");
                 own(ui, &mut game.mute_music, &general.mute_music, mute_music);
+                own(ui, &mut game.mute_sound_effects, &general.mute_sound_effects, mute_sound_effects);
                 ui.separator();
-                ui.label(RichText::new("Where the 3D is drawn, vertex shading, its resolution, texture packs, muting the music, the language and what runs the code change the next time the game starts, or with Reset.").weak());
+                ui.label(RichText::new("Where the 3D is drawn, vertex shading, its resolution, texture packs, music and sound-effect muting, the language and what runs the code change the next time the game starts, or with Reset.").weak());
                 if ui.add_enabled(game != GameSettings::default(), egui::Button::new("Follow the general settings in everything")).clicked() {
                     game = GameSettings::default();
                 }
@@ -1259,6 +1261,11 @@ fn texture_packs(ui: &mut egui::Ui, value: &mut bool) {
 fn mute_music(ui: &mut egui::Ui, value: &mut bool) {
     ui.checkbox(value, "Mute music, keep sound effects")
         .on_hover_text("Play the game's music streams silent while engines, items and every other sound effect stay. Takes effect the next time the game starts.");
+}
+
+fn mute_sound_effects(ui: &mut egui::Ui, value: &mut bool) {
+    ui.checkbox(value, "Mute sound effects, keep music")
+        .on_hover_text("Mute wave samples in the game's BCSAR/BCGRP sound archives while leaving streamed music playing. Takes effect the next time the game starts.");
 }
 
 fn interpolation(ui: &mut egui::Ui, value: &mut bool) {
