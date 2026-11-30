@@ -5470,7 +5470,7 @@ dependencies = [
 
 [[package]]
 name = "zakuro"
-version = "1.0.6"
+version = "1.0.7"
 dependencies = [
  "ab_glyph",
  "cpal",

@@ -45,6 +45,10 @@ The desktop importer now contains a local extraction path for a single `NAND.zip
 
 Separately, the optional MK7Recomp Network service is planned to provide native account-only matchmaking without requiring Pretendo credentials. Initial per-install identity storage is implemented, but the independent account/NEX/matchmaking service and full two-client race path are not yet available. See [the network architecture and milestone tracker](docs/mk7recomp-network.md).
 
+## Version 1.0.7 changes
+
+- Adds independent audio options to mute music while keeping sound effects, or mute supported embedded BCWAV sound effects while keeping streamed BCSTM music. Both options are off by default.
+
 ## Version 1.0.6 changes
 
 - Adds timestamped backups of replaced save-state slots, automatically retaining the newest ten backups per slot.
@@ -154,7 +158,7 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 1.0.6 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 1.0.7 mario-kart-7-macos-arm64.zip
 ~~~
 
 For a normal user, the prebuilt packages on the Releases page are the easiest option.
@@ -163,17 +167,17 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 
 - **CI** runs on pushes and pull requests. It builds and tests the Rust workspace on Windows, macOS, and Linux. It also keeps a Windows executable as a temporary Actions artifact. Main-branch pushes run this CI without launching duplicate package builds.
 - **macOS Test Build** runs for pull requests or when started manually from Actions. The normal CI matrix already builds and tests the macOS target on main pushes.
-- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter an existing tag such as `v1.0.6`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
+- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter an existing tag such as `v1.0.7`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
 - For a non-publishing branch test, enter the branch name (such as `main`) in `tag` and set `publish` to `false`.
 
-### Creating version 1.0.6 on GitHub
+### Creating version 1.0.7 on GitHub
 
 1. Open the repository and select **Releases → Draft a new release**.
-2. In **Choose a tag**, type `v1.0.6`, then select **Create new tag: v1.0.6**.
-3. Set **Target** to `main` so the release tag points to the 1.0.6 implementation.
+2. In **Choose a tag**, type `v1.0.7`, then select **Create new tag: v1.0.7**.
+3. Set **Target** to `main` so the release tag points to the 1.0.7 implementation.
 4. Select **Save draft**. Creating the tag on the Releases page triggers the release build. The workflow will attach all four platform packages and publish the draft when they are ready.
 
-The Rust workspace version is `1.0.6`. The matching release tag is `v1.0.6`; leave all previous version tags unchanged.
+The Rust workspace version is `1.0.7`. The matching release tag is `v1.0.7`; leave all previous version tags unchanged.
 
 ## Attribution and legal notes
 
