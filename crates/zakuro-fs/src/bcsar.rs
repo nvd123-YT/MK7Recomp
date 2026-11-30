@@ -464,8 +464,10 @@ pub(crate) mod tests {
         let (mut archive, wave_start) = wave_archive();
         assert!(silence(&mut archive));
         let wave = crate::bcwav::tests::wave();
-        assert_eq!(&archive[wave_start..wave_start + 0x48], &wave[..0x48]);
-        assert!(archive[wave_start + 0x48..].iter().all(|&byte| byte == 0));
+        // Preserve the DATA section header (through 0x4B); only its sample
+        // payload beginning at 0x4C is zeroed.
+        assert_eq!(&archive[wave_start..wave_start + 0x4C], &wave[..0x4C]);
+        assert!(archive[wave_start + 0x4C..].iter().all(|&byte| byte == 0));
     }
 
     #[test]
@@ -478,7 +480,7 @@ pub(crate) mod tests {
         for (start, end) in ranges {
             assert!(group[start as usize..end as usize].iter().all(|&byte| byte == 0));
         }
-        assert_eq!(&group[..wave_start + 0x48], &original[..wave_start + 0x48]);
+        assert_eq!(&group[..wave_start + 0x4C], &original[..wave_start + 0x4C]);
         assert!(is_archive("sound effects.BCGRP"));
     }
 
