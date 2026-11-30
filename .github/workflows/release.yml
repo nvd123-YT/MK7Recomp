@@ -116,7 +116,9 @@ jobs:
       - name: Point the release tag at the successfully built commit
         env:
           TAG: ${{ inputs.tag }}
-        run: git push --force origin "$GITHUB_SHA:refs/tags/$TAG"
+        run: |
+          source_sha="$(git rev-parse HEAD)"
+          git push --force origin "$source_sha:refs/tags/$TAG"
 
       - name: Publish GitHub Release
         env:
