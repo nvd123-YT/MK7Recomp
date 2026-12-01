@@ -1,7 +1,7 @@
 ## Version 1.0.8 changes
 
 - Ignores unmapped controller buttons reported as `Unknown`. Wheels and HID devices with extra controls no longer reach gilrs's panic-on-Unknown button lookup.
-- Adds RecompLauncher known-good fingerprints for the published full-size USA, Europe, Japan, Korea and Taiwan cartridge images. The check is an exact CRC32/size match; CIA/CCI/CXI files without a published matching fingerprint are still checked by the game's own parser and preparation step, but are not labelled as a verified cartridge dump.
+- Adds ten RecompLauncher known-good fingerprints (base and revision images) from the [No-Intro decrypted Nintendo 3DS DAT mirrored by libretro](https://github.com/libretro/libretro-database/blob/master/metadat/no-intro/Nintendo%20-%20Nintendo%203DS.dat), covering USA, Europe, Japan, Korea and Taiwan. The check is an exact CRC32/size match. CIA/CCI/CXI files without a matching published fingerprint are still checked by the game's own parser and preparation step, but are not labelled as a verified cartridge dump.
 - Adds an in-app LayeredFS mod manager: install one mod from a ZIP archive or extracted folder, turn individual packages on/off, and remove packages without touching saves. Multiple enabled packages layer in stable order; the global **Game mods** switch remains the master switch, and 3GX loading stays off by default.
 - Keeps the existing save data and configuration paths unchanged.
 

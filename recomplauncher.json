@@ -290,7 +290,7 @@
     {
       "id": "open_mods",
       "label": "Open game mods folder",
-      "help": "Add Luma/Citra-style LayeredFS mods here, under the folder named for the game's 16-digit title ID. Use the Game mods setting to enable or disable code and RomFS overlays.",
+      "help": "Open the title-ID mods folder. For individual LayeredFS package installs, per-mod turn-on/turn-off, and removal, use the Mods manager in Mario Kart 7 Recompiled.",
       "open": "mods"
     },
     {

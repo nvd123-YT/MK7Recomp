@@ -51,6 +51,15 @@ fn has_mod_contents(root: &Path) -> bool {
         || find(root, EXHEADER).is_some()
 }
 
+/// Windows reserves these device names even when followed by a file extension.
+fn reserved_windows_folder(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches([' ', '.']).to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ["COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"]
+            .contains(&stem.as_str())
+}
+
 /// The names that are safe as one folder under mods/<title ID>.
 fn safe_folder_name(name: &str) -> Option<&str> {
     (!name.is_empty()
@@ -58,6 +67,7 @@ fn safe_folder_name(name: &str) -> Option<&str> {
         && name != ".."
         && !name.starts_with('.')
         && !name.ends_with(['.', ' '])
+        && !reserved_windows_folder(name)
         && name.chars().all(|ch| ch.is_alphanumeric() || " -_.()[]".contains(ch)))
         .then_some(name)
 }
@@ -234,7 +244,13 @@ pub fn install_managed_mod(data_dir: &Path, program_id: u64, source: &Path) -> R
     let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ")
         .trim_matches(|ch: char| ch == '.' || ch == ' ')
         .chars().take(60).collect::<String>();
-    let base = if clean.is_empty() { "Mario Kart 7 Mod".to_owned() } else { clean };
+    let base = if clean.is_empty() {
+        "Mario Kart 7 Mod".to_owned()
+    } else if reserved_windows_folder(&clean) {
+        format!("{clean} Mod")
+    } else {
+        clean
+    };
 
     let mut folder = base.clone();
     let mut suffix = 2u32;
@@ -483,6 +499,21 @@ mod tests {
 
 
 
+
+    #[test]
+    fn refuses_to_install_a_folder_from_inside_its_own_mod_directory() {
+        let data = temp("no-recursive-copy");
+        let id = 0x0004_0000_0003_0800;
+        let source = dir(&data, id).join("Existing Mod");
+        std::fs::create_dir_all(source.join("romfs/Data")).unwrap();
+        std::fs::write(source.join("romfs/Data/model.bin"), b"already installed").unwrap();
+
+        assert!(install_managed_mod(&data, id, &source).is_err());
+        assert_eq!(managed_mods(&data, id), Vec::<ManagedMod>::new());
+        assert!(!source.join(LAUNCHER_MANAGED).exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
     #[test]
     fn zip_mod_import_installs_only_a_real_layeredfs_root() {
         use std::io::Write;
@@ -531,6 +562,8 @@ mod tests {
 
         assert!(set_managed_mod_enabled(&data, id, "../outside", true).is_err());
         assert!(set_managed_mod_enabled(&data, id, "C:outside", true).is_err());
+        assert!(set_managed_mod_enabled(&data, id, "CON", true).is_err());
+        assert!(set_managed_mod_enabled(&data, id, "NUL.txt", true).is_err());
         std::fs::remove_dir_all(data).unwrap();
         std::fs::remove_dir_all(source).unwrap();
     }
