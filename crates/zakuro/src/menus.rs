@@ -132,6 +132,8 @@ pub struct Menus {
     pub game_settings: Option<(u64, String)>,
     /// the title whose LayeredFS packages are being managed in the library.
     pub mods_game: Option<(u64, String)>,
+    /// The current mod list, refreshed only after a change rather than every frame.
+    pub managed_mods: Vec<zakuro_core::mods::ManagedMod>,
     /// a managed package waiting for the player's remove confirmation.
     removing_mod: Option<(u64, String)>,
     /// the binding waiting for a key, by its place in Keys::all_mut.
@@ -855,6 +857,7 @@ impl Menus {
             });
         if !open {
             self.mods_game = None;
+            self.removing_mod = None;
         }
 
         if let Some((remove_id, folder)) = self.removing_mod.clone() {

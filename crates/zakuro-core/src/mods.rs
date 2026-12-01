@@ -206,8 +206,10 @@ fn layeredfs_roots(folder: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
 /// Remove one managed mod folder. The caller supplies its folder name, never an arbitrary path.
 pub fn remove_managed_mod(data_dir: &Path, program_id: u64, folder: &str) -> Result<(), String> {
     let path = managed_path(data_dir, program_id, folder).ok_or_else(|| "That mod folder name is invalid.".to_owned())?;
-    if !path.is_dir() || !path.join(LAUNCHER_MANAGED).is_file() {
-        return Err("That is not a mod installed by the in-app mod manager.".into());
+    if !path.is_dir()
+        || !(path.join(LAUNCHER_MANAGED).is_file() || path.join(LAUNCHER_ENABLED).is_file())
+    {
+        return Err("That is not a managed LayeredFS mod folder.".into());
     }
     std::fs::remove_dir_all(path).map_err(|error| error.to_string())
 }
@@ -553,6 +555,10 @@ mod tests {
         assert_eq!(active_dirs(&data, id), vec![title.clone(), first, second.clone()]);
 
         std::fs::remove_file(second.join(LAUNCHER_ENABLED)).unwrap();
+        assert_eq!(active_dirs(&data, id), vec![title.clone(), first.clone()]);
+
+        // Turning off the remaining independent package leaves only the legacy root.
+        std::fs::remove_file(first.join(LAUNCHER_ENABLED)).unwrap();
         assert_eq!(active_dirs(&data, id), vec![title]);
         std::fs::remove_dir_all(data).unwrap();
     }
