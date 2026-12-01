@@ -243,6 +243,23 @@
       {
         "path": "{home}/.local/share/mario-kart-7/luma/plugins"
       }
+    ],
+    "replays": [
+      {
+        "path": "{config}/mario-kart-7/replays",
+        "if": "{config}/mario-kart-7/replays"
+      },
+      {
+        "path": "{local}/mario-kart-7/replays",
+        "if": "{local}/mario-kart-7/replays"
+      },
+      {
+        "path": "{home}/Library/Application Support/mario-kart-7/replays",
+        "if": "{home}/Library/Application Support/mario-kart-7/replays"
+      },
+      {
+        "path": "{home}/.local/share/mario-kart-7/replays"
+      }
     ]
   },
   "actions": [
@@ -281,6 +298,12 @@
       "label": "Open 3GX plugins folder",
       "help": "Place title-specific .3gx plugins in the matching title-ID subfolder. 3GX plugins stay disabled by default; enable them separately in Compatibility settings.",
       "open": "plugins"
+    },
+    {
+      "id": "open_replays",
+      "label": "Open match recordings",
+      "help": "Your saved input recordings, including the latest replay, for Mario Kart 7.",
+      "open": "replays"
     }
   ],
   "settings": [
