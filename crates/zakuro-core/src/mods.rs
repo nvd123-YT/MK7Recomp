@@ -31,6 +31,14 @@ const EXHEADER: &str = "exheader.bin";
 
 /// The marker managed by RecompLauncher for one independently switchable mod.
 const LAUNCHER_ENABLED: &str = ".recomplauncher-enabled";
+const LAUNCHER_MANAGED: &str = ".recomp-managed-mod";
+
+/// A mod the built-in library UI can switch independently of other mods.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedMod {
+    pub folder: String,
+    pub enabled: bool,
+}
 
 fn has_entries(path: &Path) -> bool {
     std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
@@ -38,9 +46,242 @@ fn has_entries(path: &Path) -> bool {
 
 /// Whether one LayeredFS root contains files the runtime knows how to apply.
 fn has_mod_contents(root: &Path) -> bool {
-    ["romfs", "romfs_ext"].iter().any(|part| has_entries(&root.join(part)))
+    ["romfs", "romfs_ext", "exefs"].iter().any(|part| has_entries(&root.join(part)))
         || CODE.iter().any(|name| find(root, name).is_some())
-        || root.join(EXHEADER).is_file()
+        || find(root, EXHEADER).is_some()
+}
+
+/// The names that are safe as one folder under mods/<title ID>.
+fn safe_folder_name(name: &str) -> Option<&str> {
+    (!name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.starts_with('.')
+        && !name.contains(['/', '\\', '\0']))
+        .then_some(name)
+}
+
+fn managed_path(data_dir: &Path, program_id: u64, folder: &str) -> Option<PathBuf> {
+    let folder = safe_folder_name(folder)?;
+    Some(dir(data_dir, program_id).join(folder))
+}
+
+/// The independent LayeredFS packages known to the in-app mod manager.
+pub fn managed_mods(data_dir: &Path, program_id: u64) -> Vec<ManagedMod> {
+    let root = dir(data_dir, program_id);
+    let Ok(entries) = std::fs::read_dir(root) else { return Vec::new() };
+    let mut result: Vec<ManagedMod> = entries.flatten().filter_map(|entry| {
+        if !entry.file_type().ok()?.is_dir() {
+            return None;
+        }
+        let folder = entry.file_name().into_string().ok()?;
+        safe_folder_name(&folder)?;
+        let path = entry.path();
+        let managed = path.join(LAUNCHER_MANAGED).is_file() || path.join(LAUNCHER_ENABLED).is_file();
+        if !managed || !has_mod_contents(&path) {
+            return None;
+        }
+        Some(ManagedMod { enabled: path.join(LAUNCHER_ENABLED).is_file(), folder })
+    }).collect();
+    result.sort_by(|left, right| left.folder.to_lowercase().cmp(&right.folder.to_lowercase()));
+    result
+}
+
+/// Switch one managed package without deleting its files. It takes effect on the next game boot.
+pub fn set_managed_mod_enabled(data_dir: &Path, program_id: u64, folder: &str, enabled: bool) -> Result<(), String> {
+    let path = managed_path(data_dir, program_id, folder).ok_or_else(|| "That mod folder name is invalid.".to_owned())?;
+    if !path.is_dir() || !has_mod_contents(&path) {
+        return Err("That mod folder is missing or does not contain supported LayeredFS files.".into());
+    }
+    std::fs::write(path.join(LAUNCHER_MANAGED), b"managed").map_err(|error| error.to_string())?;
+    let marker = path.join(LAUNCHER_ENABLED);
+    if enabled {
+        let temporary = path.join(".recomplauncher-enabled.part");
+        std::fs::write(&temporary, b"enabled").map_err(|error| error.to_string())?;
+        std::fs::rename(&temporary, &marker).map_err(|error| {
+            let _ = std::fs::remove_file(&temporary);
+            error.to_string()
+        })?;
+    } else if marker.exists() {
+        std::fs::remove_file(marker).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+
+
+/// Install a ZIP containing exactly one LayeredFS package. Archives with several independent
+/// package roots are rejected instead of silently selecting the wrong region or variant.
+pub fn install_managed_mod_archive(data_dir: &Path, program_id: u64, archive_path: &Path) -> Result<String, String> {
+    let file = std::fs::File::open(archive_path)
+        .map_err(|error| format!("Could not open the ZIP archive: {error}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|error| format!("That file is not a readable ZIP archive: {error}"))?;
+    if archive.len() == 0 || archive.len() > 100_000 {
+        return Err("The ZIP must contain between 1 and 100,000 entries.".into());
+    }
+
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let unpacked = std::env::temp_dir().join(format!("mk7-mod-import-{}-{stamp}", std::process::id()));
+    std::fs::create_dir_all(&unpacked).map_err(|error| format!("Could not create a temporary extraction folder: {error}"))?;
+
+    let extract_result = (|| -> Result<(), String> {
+        let mut total_bytes = 0u64;
+        let mut file_count = 0usize;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index)
+                .map_err(|error| format!("Could not read ZIP entry {index}: {error}"))?;
+            let Some(relative) = entry.enclosed_name().map(Path::to_path_buf) else {
+                continue;
+            };
+            if relative.components().count() > 16 {
+                return Err("The ZIP contains a path nested too deeply.".into());
+            }
+            let target = unpacked.join(relative);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&target).map_err(|error| error.to_string())?;
+                continue;
+            }
+            if !entry.is_file() {
+                continue;
+            }
+            file_count += 1;
+            if file_count > 100_000 {
+                return Err("The ZIP contains too many files.".into());
+            }
+            total_bytes = total_bytes.saturating_add(entry.size());
+            if total_bytes > 8 * 1024 * 1024 * 1024 {
+                return Err("The ZIP expands to more than the 8 GiB install limit.".into());
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            let mut output = std::fs::File::create(&target).map_err(|error| error.to_string())?;
+            std::io::copy(&mut entry, &mut output).map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = extract_result {
+        let _ = std::fs::remove_dir_all(&unpacked);
+        return Err(error);
+    }
+
+    let mut roots = Vec::new();
+    layeredfs_roots(&unpacked, 0, &mut roots);
+    let result = if roots.len() == 1 {
+        install_managed_mod(data_dir, program_id, &roots[0])
+    } else if roots.is_empty() {
+        Err("This ZIP contains no supported LayeredFS package. It needs romfs/, romfs_ext/, exefs/, or a supported code patch. CTGP .chpack files and .3gx plugins use separate loaders.".into())
+    } else {
+        Err("This ZIP contains several mod folders. Extract it and install the specific mod folder you want.".into())
+    };
+    let _ = std::fs::remove_dir_all(&unpacked);
+    result
+}
+
+/// Find the outermost LayeredFS roots in an extracted archive, not nested romfs subfolders.
+fn layeredfs_roots(folder: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
+    if depth > 12 || roots.len() > 1 {
+        return;
+    }
+    if has_mod_contents(folder) {
+        roots.push(folder.to_path_buf());
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut children: Vec<PathBuf> = entries.flatten()
+        .filter_map(|entry| entry.file_type().ok().filter(|kind| kind.is_dir()).map(|_| entry.path()))
+        .collect();
+    children.sort();
+    for child in children {
+        layeredfs_roots(&child, depth + 1, roots);
+        if roots.len() > 1 {
+            return;
+        }
+    }
+}
+
+/// Remove one managed mod folder. The caller supplies its folder name, never an arbitrary path.
+pub fn remove_managed_mod(data_dir: &Path, program_id: u64, folder: &str) -> Result<(), String> {
+    let path = managed_path(data_dir, program_id, folder).ok_or_else(|| "That mod folder name is invalid.".to_owned())?;
+    if !path.is_dir() || !path.join(LAUNCHER_MANAGED).is_file() {
+        return Err("That is not a mod installed by the in-app mod manager.".into());
+    }
+    std::fs::remove_dir_all(path).map_err(|error| error.to_string())
+}
+
+/// Copy a selected LayeredFS folder into a fresh, independent managed package.
+pub fn install_managed_mod(data_dir: &Path, program_id: u64, source: &Path) -> Result<String, String> {
+    if !source.is_dir() || !has_mod_contents(source) {
+        return Err("Choose the extracted mod folder that contains romfs/, romfs_ext/, exefs/, or a supported code patch.".into());
+    }
+    let root = dir(data_dir, program_id);
+    std::fs::create_dir_all(&root).map_err(|error| format!("Could not create the mods folder: {error}"))?;
+
+    let raw_name = source.file_name().and_then(|name| name.to_str()).unwrap_or("Mario Kart 7 Mod");
+    let clean: String = raw_name.chars()
+        .map(|ch| if ch.is_alphanumeric() || " -_.()[]".contains(ch) { ch } else { ' ' })
+        .collect();
+    let clean = clean.split_whitespace().collect::<Vec<_>>().join(" ")
+        .trim_matches(|ch: char| ch == '.' || ch == ' ')
+        .chars().take(60).collect::<String>();
+    let base = if clean.is_empty() { "Mario Kart 7 Mod".to_owned() } else { clean };
+
+    let mut folder = base.clone();
+    let mut suffix = 2u32;
+    while root.join(&folder).exists() {
+        folder = format!("{base} ({suffix})");
+        suffix += 1;
+    }
+
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let stage = root.join(format!(".install-{}-{stamp}", std::process::id()));
+    let copy_result = (|| -> Result<(), String> {
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        copy_managed_dir(source, &stage, 0, &mut files, &mut bytes)?;
+        std::fs::write(stage.join(LAUNCHER_MANAGED), b"managed").map_err(|error| error.to_string())?;
+        std::fs::write(stage.join(LAUNCHER_ENABLED), b"enabled").map_err(|error| error.to_string())?;
+        std::fs::rename(&stage, root.join(&folder)).map_err(|error| error.to_string())?;
+        Ok(())
+    })();
+    if let Err(error) = copy_result {
+        let _ = std::fs::remove_dir_all(&stage);
+        return Err(error);
+    }
+    Ok(folder)
+}
+
+fn copy_managed_dir(from: &Path, to: &Path, depth: usize, files: &mut usize, bytes: &mut u64) -> Result<(), String> {
+    if depth > 16 {
+        return Err("The selected mod folder is nested too deeply.".into());
+    }
+    std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
+    let mut entries = std::fs::read_dir(from).map_err(|error| error.to_string())?
+        .collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        let source = entry.path();
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_managed_dir(&source, &target, depth + 1, files, bytes)?;
+        } else if kind.is_file() {
+            *files += 1;
+            if *files > 100_000 {
+                return Err("The selected mod contains too many files.".into());
+            }
+            let size = entry.metadata().map_err(|error| error.to_string())?.len();
+            *bytes = bytes.saturating_add(size);
+            if *bytes > 8 * 1024 * 1024 * 1024 {
+                return Err("The selected mod is larger than the 8 GiB install limit.".into());
+            }
+            std::fs::copy(&source, &target).map_err(|error| error.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 /// Active mod roots in stable order. The legacy title-ID root remains enabled; launcher-managed
@@ -81,7 +322,7 @@ pub fn present(data_dir: &Path, program_id: u64) -> bool {
 /// not. the code in the ExeFS is the game's own, so whether it is
 /// compressed stays as the game's exheader says.
 fn exheader_in(title: &Title, root: &Path) -> Option<(Vec<u8>, ExHeader)> {
-    let path = root.join(EXHEADER);
+    let path = find(root, EXHEADER)?;
     let mut bytes = std::fs::read(&path).ok()?;
     let Some(described) = bytes.get(..ExHeader::HASHED_SIZE) else {
         log::warn!("mods: {} is {} bytes, an exheader has {}", path.display(), bytes.len(), ExHeader::HASHED_SIZE);
@@ -176,7 +417,9 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool, mute_so
     }
     for root in roots.iter().rev() {
         if let Some((_, exheader)) = exheader_in(title, root) {
-            log::info!("mods: the game's exheader is {}", root.join(EXHEADER).display());
+            if let Some(path) = find(root, EXHEADER) {
+                log::info!("mods: the game's exheader is {}", path.display());
+            }
             title.exheader = exheader;
             break;
         }
@@ -225,6 +468,59 @@ mod tests {
         let _ = std::fs::remove_dir_all(&path);
         std::fs::create_dir_all(&path).unwrap();
         path
+    }
+
+
+
+    #[test]
+    fn zip_mod_import_installs_only_a_real_layeredfs_root() {
+        use std::io::Write;
+        let data = temp("zip-manager");
+        let archive_path = temp("zip-manager-source").join("sample.zip");
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("Sample Mod/romfs/Data/model.bin", options).unwrap();
+        archive.write_all(b"zip model").unwrap();
+        archive.finish().unwrap();
+
+        let id = 0x0004_0000_0003_0800;
+        let name = install_managed_mod_archive(&data, id, &archive_path).unwrap();
+        let path = dir(&data, id).join(&name);
+        assert!(path.join("romfs/Data/model.bin").is_file());
+        assert!(path.join(LAUNCHER_ENABLED).is_file());
+        assert_eq!(managed_mods(&data, id).len(), 1);
+
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn in_app_mod_manager_installs_toggles_lists_and_removes_a_layeredfs_package() {
+        let data = temp("manager");
+        let source = temp("manager-source");
+        std::fs::create_dir_all(source.join("romfs/Data")).unwrap();
+        std::fs::write(source.join("romfs/Data/model.bin"), b"custom model").unwrap();
+        let id = 0x0004_0000_0003_0800;
+
+        let name = install_managed_mod(&data, id, &source).unwrap();
+        let installed = managed_mods(&data, id);
+        assert_eq!(installed, vec![ManagedMod { folder: name.clone(), enabled: true }]);
+        assert!(active_dirs(&data, id).iter().any(|path| path.file_name().is_some_and(|part| part == name)));
+
+        set_managed_mod_enabled(&data, id, &name, false).unwrap();
+        assert_eq!(managed_mods(&data, id), vec![ManagedMod { folder: name.clone(), enabled: false }]);
+        assert!(!active_dirs(&data, id).iter().any(|path| path.file_name().is_some_and(|part| part == name)));
+        assert!(data.join("mods").join(format!("{id:016X}")).join(&name).join("romfs/Data/model.bin").is_file());
+
+        set_managed_mod_enabled(&data, id, &name, true).unwrap();
+        assert!(active_dirs(&data, id).iter().any(|path| path.file_name().is_some_and(|part| part == name)));
+        remove_managed_mod(&data, id, &name).unwrap();
+        assert!(managed_mods(&data, id).is_empty());
+
+        assert!(set_managed_mod_enabled(&data, id, "../outside", true).is_err());
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(source).unwrap();
     }
 
     #[test]

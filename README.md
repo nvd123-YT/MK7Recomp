@@ -2,10 +2,12 @@
 
 - Ignores unmapped controller buttons reported as `Unknown`. Wheels and HID devices with extra controls no longer reach gilrs's panic-on-Unknown button lookup.
 - Adds RecompLauncher known-good fingerprints for the published full-size USA, Europe, Japan, Korea and Taiwan cartridge images. The check is an exact CRC32/size match; CIA/CCI/CXI files without a published matching fingerprint are still checked by the game's own parser and preparation step, but are not labelled as a verified cartridge dump.
-- Adds runtime support for multiple launcher-managed LayeredFS packages, ordered overlays, and per-mod enable markers. Turning a mod off leaves its files installed; the global **Game mods** switch still disables all game mods, and 3GX loading stays off by default.
+- Adds an in-app LayeredFS mod manager: install one mod from a ZIP archive or extracted folder, turn individual packages on/off, and remove packages without touching saves. Multiple enabled packages layer in stable order; the global **Game mods** switch remains the master switch, and 3GX loading stays off by default.
 - Keeps the existing save data and configuration paths unchanged.
 
-**Mod-installation:** The MK7 runtime now supports multiple independently enabled LayeredFS packages under `mods/<title ID>/<mod folder>`. The companion [MarioKartCollection launcher fork](https://github.com/nvd123-YT/MarioKartCollection) is being extended with a dedicated LayeredFS installer and per-mod switches; use that fork once its `feature/mk7-layeredfs-mods` branch is merged. The installer accepts archives containing `romfs/`, `romfs_ext/`, `exefs/`, or supported code patch files. CTGP-7 `.chpack` files and `.3gx` plugins are separate formats and are not installed by this LayeredFS path.
+**Mod installation and switching:** Open Mario Kart 7 Recompiled directly to its game library, choose **Mods** on the Mario Kart 7 row, and use **Install ZIP archive…** or **Install extracted folder…**. The manager accepts one LayeredFS package containing `romfs/`, `romfs_ext/`, `exefs/`, or supported code patch files. Each package is stored separately under `mods/<title ID>/<mod folder>`; turn it on/off or remove it from that window. Changes apply on the next game start. Manual files placed directly in the title-ID folder remain supported and are not managed individually.
+
+The RecompLauncher profile keeps its **Open game mods folder** shortcut. Its current public manifest format does not expose a custom Nintendo 3DS LayeredFS installer or per-mod switches, so the in-app manager is the supported management UI in this repository. CTGP-7 `.chpack` downloads and `.3gx` plugins use separate installers and are not installed by this LayeredFS manager.
 
 # Mario Kart 7 Recompiled
 

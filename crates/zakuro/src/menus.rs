@@ -54,8 +54,18 @@ pub enum Action {
     /// download a compiler, then recompile these games of the library with
     /// it.
     DownloadCompiler(Vec<Wanted>),
-    /// show the mods folder of the game with this program id.
+    /// open the in-app mod manager for this title.
     Mods(u64),
+    /// open this title's LayeredFS mods folder in the file manager.
+    OpenModsFolder(u64),
+    /// import a selected, already-extracted LayeredFS folder.
+    InstallManagedMod(u64),
+    /// import a ZIP containing one LayeredFS package.
+    InstallManagedModArchive(u64),
+    /// switch one independent LayeredFS package.
+    ToggleManagedMod(u64, String, bool),
+    /// remove one package installed by the in-app mod manager.
+    RemoveManagedMod(u64, String),
     /// open the application's saves, logs and tools folder.
     OpenDataFolder,
     /// open this game's savedata archive folder.
@@ -120,6 +130,8 @@ pub struct Menus {
     pub settings_open: bool,
     /// the game whose own settings are open, its id and its name.
     pub game_settings: Option<(u64, String)>,
+    /// the title whose LayeredFS packages are being managed in the library.
+    pub mods_game: Option<(u64, String)>,
     /// the binding waiting for a key, by its place in Keys::all_mut.
     pub rebinding: Option<usize>,
     /// the controller binding waiting for a button, by its place in
@@ -425,7 +437,7 @@ impl Menus {
                                         }
                                     }
                                 }
-                                if ui.button("Mods").on_hover_text("Open the game's mods folder. Files put in its romfs folder replace the game's, the way Luma3DS and Citra take mods, and a texture pack made for Citra or Azahar goes in its textures folder.").clicked() {
+                                if ui.button("Mods").on_hover_text("Install extracted LayeredFS mods, switch each one on or off, or remove it.").clicked() {
                                     actions.push(Action::Mods(game.program_id));
                                 }
                                 if ui.button("Settings").on_hover_text("What this game has of its own, over the general settings.").clicked() {
@@ -778,6 +790,69 @@ impl Menus {
         self.multiplayer_open = open;
         if *settings != before {
             actions.push(Action::Settings);
+        }
+        actions
+    }
+
+
+    /// The in-app LayeredFS mod manager, available from each game's library row.
+    pub fn mods(&mut self, ctx: &egui::Context, installed: &[zakuro_core::mods::ManagedMod], globally_enabled: bool) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let Some((program_id, name)) = self.mods_game.clone() else { return actions };
+        let mut open = true;
+        egui::Window::new(format!("{name} Mods"))
+            .id(egui::Id::new(("mk7-layeredfs-mods", program_id)))
+            .open(&mut open)
+            .default_width(560.0)
+            .min_width(420.0)
+            .resizable(true)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Manage independent LayeredFS packages. Changes are applied the next time the game starts.").weak());
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Install ZIP archive…").clicked() {
+                        actions.push(Action::InstallManagedModArchive(program_id));
+                    }
+                    if ui.button("Install extracted folder…").clicked() {
+                        actions.push(Action::InstallManagedMod(program_id));
+                    }
+                    if ui.button("Open mods folder").clicked() {
+                        actions.push(Action::OpenModsFolder(program_id));
+                    }
+                });
+                if !globally_enabled {
+                    ui.colored_label(Color32::YELLOW, "Game mods are disabled in Settings; turning a package on will not apply it until the global switch is enabled.");
+                }
+                ui.separator();
+                if installed.is_empty() {
+                    ui.label(RichText::new("No launcher-managed LayeredFS mods installed yet.").weak());
+                    ui.label(RichText::new("Choose an extracted folder containing romfs/, romfs_ext/, exefs/, or a supported code patch.").weak().small());
+                }
+                for package in installed {
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(RichText::new(&package.folder).strong());
+                            ui.label(if package.enabled {
+                                RichText::new("Enabled").color(Color32::LIGHT_GREEN).small()
+                            } else {
+                                RichText::new("Disabled").weak().small()
+                            });
+                        });
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.button("Remove").on_hover_text("Remove only this mod's managed folder.").clicked() {
+                                actions.push(Action::RemoveManagedMod(program_id, package.folder.clone()));
+                            }
+                            if ui.button(if package.enabled { "Turn off" } else { "Turn on" }).clicked() {
+                                actions.push(Action::ToggleManagedMod(program_id, package.folder.clone(), !package.enabled));
+                            }
+                        });
+                    });
+                    ui.separator();
+                }
+                ui.label(RichText::new("Manual files placed directly in the title-ID mods folder remain active and are not listed here.").weak().small());
+            });
+        if !open {
+            self.mods_game = None;
         }
         actions
     }

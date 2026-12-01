@@ -1452,13 +1452,68 @@ impl App {
             Action::Recompile(games) => self.recompile(games, false),
             Action::DownloadCompiler(games) => self.recompile(games, true),
             Action::Mods(program_id) => {
+                if let Some(game) = self.library.games.iter().find(|game| game.program_id == program_id) {
+                    self.menus.mods_game = Some((program_id, game.name.clone()));
+                } else {
+                    self.menus.message = Some("That game is no longer in the library. Refresh the game list and try again.".into());
+                }
+            }
+            Action::OpenModsFolder(program_id) => {
                 if let Some(data_dir) = &self.data_dir {
                     let folder = zakuro_core::mods::dir(data_dir, program_id);
-                    let made = std::fs::create_dir_all(folder.join("romfs")).and_then(|()| std::fs::create_dir_all(folder.join("textures")));
-                    match made {
+                    match std::fs::create_dir_all(folder.join("romfs")).and_then(|()| std::fs::create_dir_all(folder.join("textures"))) {
                         Ok(()) => show_folder(&folder),
-                        Err(error) => self.menus.message = Some(format!("The mods folder can't be made: {error}")),
+                        Err(error) => self.menus.message = Some(format!("The mods folder can't be opened: {error}")),
                     }
+                } else {
+                    self.menus.message = Some("The application data folder isn't available on this system.".into());
+                }
+            }
+            Action::InstallManagedMod(program_id) => {
+                let selected = rfd::FileDialog::new()
+                    .set_title("Select an extracted Mario Kart 7 LayeredFS mod folder")
+                    .pick_folder();
+                if let Some(source) = selected {
+                    match &self.data_dir {
+                        Some(data_dir) => match zakuro_core::mods::install_managed_mod(data_dir, program_id, &source) {
+                            Ok(name) => self.menus.toast = Some((format!("Installed {name}. It will be applied next time the game starts."), Instant::now())),
+                            Err(error) => self.menus.message = Some(format!("The mod could not be installed: {error}")),
+                        },
+                        None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
+                    }
+                }
+            }
+            Action::InstallManagedModArchive(program_id) => {
+                let selected = rfd::FileDialog::new()
+                    .set_title("Select a Mario Kart 7 LayeredFS mod ZIP")
+                    .add_filter("LayeredFS mod archive", &["zip"])
+                    .pick_file();
+                if let Some(archive) = selected {
+                    match &self.data_dir {
+                        Some(data_dir) => match zakuro_core::mods::install_managed_mod_archive(data_dir, program_id, &archive) {
+                            Ok(name) => self.menus.toast = Some((format!("Installed {name}. It will be applied next time the game starts."), Instant::now())),
+                            Err(error) => self.menus.message = Some(format!("The mod archive could not be installed: {error}")),
+                        },
+                        None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
+                    }
+                }
+            }
+            Action::ToggleManagedMod(program_id, folder, enabled) => {
+                match &self.data_dir {
+                    Some(data_dir) => match zakuro_core::mods::set_managed_mod_enabled(data_dir, program_id, &folder, enabled) {
+                        Ok(()) => self.menus.toast = Some((format!("{} {folder}. The change applies next time the game starts.", if enabled { "Enabled" } else { "Disabled" }), Instant::now())),
+                        Err(error) => self.menus.message = Some(format!("The mod could not be switched: {error}")),
+                    },
+                    None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
+                }
+            }
+            Action::RemoveManagedMod(program_id, folder) => {
+                match &self.data_dir {
+                    Some(data_dir) => match zakuro_core::mods::remove_managed_mod(data_dir, program_id, &folder) {
+                        Ok(()) => self.menus.toast = Some((format!("Removed {folder}."), Instant::now())),
+                        Err(error) => self.menus.message = Some(format!("The mod could not be removed: {error}")),
+                    },
+                    None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                 }
             }
             Action::CancelRecompile(program_id) => {
@@ -2088,6 +2143,13 @@ impl App {
             game.system.cheats.iter().map(|cheat| (cheat.name.clone(), cheat.enabled, cheat.notes.join("\n"), cheat.builtin)).collect::<Vec<_>>()
         });
         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
+        let managed_mods = self.menus.mods_game.as_ref()
+            .and_then(|(id, _)| self.data_dir.as_deref().map(|data| zakuro_core::mods::managed_mods(data, *id)))
+            .unwrap_or_default();
+        let mods_globally_enabled = self.menus.mods_game.as_ref()
+            .map(|(id, _)| self.settings.for_game(Some(*id)).mods_enabled)
+            .unwrap_or(self.settings.mods_enabled);
+        let show_mod_manager = self.menus.mods_game.is_some();
         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
         let mut actions = Vec::new();
         let overlay = gui.frame(window, |ui| {
@@ -2103,6 +2165,9 @@ impl App {
             let own = program_id.is_some_and(|id| settings.has_own(id));
             actions.extend(menus.settings(ui.ctx(), settings, own));
             actions.extend(menus.game_settings(ui.ctx(), settings));
+            if show_mod_manager {
+                actions.extend(menus.mods(ui.ctx(), &managed_mods, mods_globally_enabled));
+            }
             if menus.multiplayer_open {
                 actions.extend(menus.multiplayer(ui.ctx(), settings, room.as_ref()));
             }
