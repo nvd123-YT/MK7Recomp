@@ -548,15 +548,15 @@ mod tests {
         let name = install_managed_mod(&data, id, &source).unwrap();
         let installed = managed_mods(&data, id);
         assert_eq!(installed, vec![ManagedMod { folder: name.clone(), enabled: true }]);
-        assert!(active_dirs(&data, id).iter().any(|path| path.file_name().is_some_and(|part| part == name)));
+        assert!(active_dirs(&data, id).iter().any(|path| path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())));
 
         set_managed_mod_enabled(&data, id, &name, false).unwrap();
         assert_eq!(managed_mods(&data, id), vec![ManagedMod { folder: name.clone(), enabled: false }]);
-        assert!(!active_dirs(&data, id).iter().any(|path| path.file_name().is_some_and(|part| part == name)));
+        assert!(!active_dirs(&data, id).iter().any(|path| path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())));
         assert!(data.join("mods").join(format!("{id:016X}")).join(&name).join("romfs/Data/model.bin").is_file());
 
         set_managed_mod_enabled(&data, id, &name, true).unwrap();
-        assert!(active_dirs(&data, id).iter().any(|path| path.file_name().is_some_and(|part| part == name)));
+        assert!(active_dirs(&data, id).iter().any(|path| path.file_name().and_then(|part| part.to_str()) == Some(name.as_str())));
         remove_managed_mod(&data, id, &name).unwrap();
         assert!(managed_mods(&data, id).is_empty());
 
@@ -590,7 +590,7 @@ mod tests {
         std::fs::create_dir_all(second.join("romfs/Data")).unwrap();
         std::fs::write(second.join("romfs/Data/b.bin"), b"b").unwrap();
         std::fs::write(second.join(LAUNCHER_ENABLED), b"enabled").unwrap();
-        assert_eq!(active_dirs(&data, id), vec![title.clone(), first, second.clone()]);
+        assert_eq!(active_dirs(&data, id), vec![title.clone(), first.clone(), second.clone()]);
 
         std::fs::remove_file(second.join(LAUNCHER_ENABLED)).unwrap();
         assert_eq!(active_dirs(&data, id), vec![title.clone(), first.clone()]);
