@@ -84,10 +84,17 @@ impl Layered {
     /// romfs, a RomFS in image, with the mod in dir over it when there is
     /// one, and what options ask changed. None when nothing changes.
     pub fn with(romfs: &RomFs, image: &[u8], dir: Option<&Path>, options: Options) -> Result<Option<Layered>, FsError> {
+        let dirs: Vec<PathBuf> = dir.into_iter().map(Path::to_path_buf).collect();
+        Self::with_mods(romfs, image, &dirs, options)
+    }
+
+    /// The RomFS with several mod folders applied in order. Later folders take priority over
+    /// earlier ones, including when a later patch is applied over an earlier replacement.
+    pub fn with_mods(romfs: &RomFs, image: &[u8], dirs: &[PathBuf], options: Options) -> Result<Option<Layered>, FsError> {
         let mut tree = Tree::read(romfs)?;
         let content = tree.content();
         let mut changes = Changes::default();
-        if let Some(dir) = dir {
+        for dir in dirs {
             let files = dir.join("romfs");
             if files.is_dir() {
                 tree.lay(&files, content, &mut changes)?;
@@ -603,6 +610,29 @@ mod tests {
         assert_eq!(file(&layered_image, "Sound/bgm.bin").unwrap(), b"music");
         assert_eq!(file(&layered_image, "top.bin").unwrap(), b"top");
         std::fs::remove_dir_all(mods).unwrap();
+    }
+
+    #[test]
+    fn several_mods_layer_in_order_and_preserve_nonconflicting_files() {
+        let image = game(&[("Data/model.bin", b"original"), ("Data/base.bin", b"base")]);
+        let romfs = RomFs::parse_level3(&image, 0).unwrap();
+        let first = folder("several-first");
+        let second = folder("several-second");
+        put(&first, "romfs/Data/model.bin", b"first mod");
+        put(&first, "romfs/Data/first.bin", b"first only");
+        put(&second, "romfs/Data/model.bin", b"second mod");
+        put(&second, "romfs/Data/second.bin", b"second only");
+
+        let layered = Layered::with_mods(&romfs, &image, &[first.clone(), second.clone()], Options::default())
+            .unwrap().expect("both mods change the RomFS");
+        let result = whole(&layered, &image);
+        assert_eq!(file(&result, "Data/model.bin").unwrap(), b"second mod");
+        assert_eq!(file(&result, "Data/first.bin").unwrap(), b"first only");
+        assert_eq!(file(&result, "Data/second.bin").unwrap(), b"second only");
+        assert_eq!(file(&result, "Data/base.bin").unwrap(), b"base");
+
+        std::fs::remove_dir_all(first).unwrap();
+        std::fs::remove_dir_all(second).unwrap();
     }
 
     /// reads that start and end anywhere get the same bytes as reading the

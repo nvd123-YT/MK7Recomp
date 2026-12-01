@@ -2,10 +2,10 @@
 
 - Ignores unmapped controller buttons reported as `Unknown`. Wheels and HID devices with extra controls no longer reach gilrs's panic-on-Unknown button lookup.
 - Adds RecompLauncher known-good fingerprints for the published full-size USA, Europe, Japan, Korea and Taiwan cartridge images. The check is an exact CRC32/size match; CIA/CCI/CXI files without a published matching fingerprint are still checked by the game's own parser and preparation step, but are not labelled as a verified cartridge dump.
-- Adds RecompLauncher shortcuts to open the LayeredFS mods folder and the 3GX plugin folder. The existing **Game mods** and **3GX plugins** settings remain separate, and 3GX loading stays off by default.
+- Adds runtime support for multiple launcher-managed LayeredFS packages, ordered overlays, and per-mod enable markers. Turning a mod off leaves its files installed; the global **Game mods** switch still disables all game mods, and 3GX loading stays off by default.
 - Keeps the existing save data and configuration paths unchanged.
 
-**Mod-installation note:** RecompLauncher currently installs only the mod formats supported by its built-in NRM, OTR and Hedge Mod Manager loaders. Mario Kart 7 uses 3DS LayeredFS folders and 3GX plugins, so this release exposes the correct folders and enable/disable settings rather than advertising an incompatible RecompLauncher catalog installer.
+**Mod-installation:** The MK7 runtime now supports multiple independently enabled LayeredFS packages under `mods/<title ID>/<mod folder>`. The companion [MarioKartCollection launcher fork](https://github.com/nvd123-YT/MarioKartCollection) is being extended with a dedicated LayeredFS installer and per-mod switches; use that fork once its `feature/mk7-layeredfs-mods` branch is merged. The installer accepts archives containing `romfs/`, `romfs_ext/`, `exefs/`, or supported code patch files. CTGP-7 `.chpack` files and `.3gx` plugins are separate formats and are not installed by this LayeredFS path.
 
 # Mario Kart 7 Recompiled
 

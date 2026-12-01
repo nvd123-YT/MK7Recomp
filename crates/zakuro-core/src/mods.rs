@@ -29,11 +29,50 @@ const CODE: [&str; 3] = ["code.bin", "code.ips", "code.bps"];
 /// which a mod that makes the code longer needs.
 const EXHEADER: &str = "exheader.bin";
 
-/// whether the title's mods folder holds a mod.
+/// The marker managed by RecompLauncher for one independently switchable mod.
+const LAUNCHER_ENABLED: &str = ".recomplauncher-enabled";
+
+fn has_entries(path: &Path) -> bool {
+    std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
+}
+
+/// Whether one LayeredFS root contains files the runtime knows how to apply.
+fn has_mod_contents(root: &Path) -> bool {
+    ["romfs", "romfs_ext"].iter().any(|part| has_entries(&root.join(part)))
+        || CODE.iter().any(|name| find(root, name).is_some())
+        || root.join(EXHEADER).is_file()
+}
+
+/// Active mod roots in stable order. The legacy title-ID root remains enabled; launcher-managed
+/// child folders are included only when their marker is present. Later folders take priority.
+pub fn active_dirs(data_dir: &Path, program_id: u64) -> Vec<PathBuf> {
+    let root = dir(data_dir, program_id);
+    let mut result = Vec::new();
+    if has_mod_contents(&root) {
+        result.push(root.clone());
+    }
+    let Ok(entries) = std::fs::read_dir(&root) else { return result };
+    let mut managed: Vec<PathBuf> = entries.flatten().filter_map(|entry| {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !entry.file_type().ok()?.is_dir()
+            || name.starts_with(".recomplauncher-")
+            || !path.join(LAUNCHER_ENABLED).is_file()
+            || !has_mod_contents(&path)
+        {
+            return None;
+        }
+        Some(path)
+    }).collect();
+    managed.sort();
+    result.extend(managed);
+    result
+}
+
+/// whether the title's mods folder holds an active mod.
 pub fn present(data_dir: &Path, program_id: u64) -> bool {
-    let dir = dir(data_dir, program_id);
-    let files = ["romfs", "romfs_ext"].iter().any(|part| std::fs::read_dir(dir.join(part)).is_ok_and(|mut entries| entries.next().is_some()));
-    files || CODE.iter().any(|name| find(&dir, name).is_some()) || dir.join(EXHEADER).is_file()
+    !active_dirs(data_dir, program_id).is_empty()
 }
 
 /// the exheader.bin of the title's mods, the 0x400 bytes that describe the
@@ -41,8 +80,8 @@ pub fn present(data_dir: &Path, program_id: u64) -> bool {
 /// starting where the title's does, as an exheader still encrypted would
 /// not. the code in the ExeFS is the game's own, so whether it is
 /// compressed stays as the game's exheader says.
-pub fn exheader(title: &Title, data_dir: &Path) -> Option<(Vec<u8>, ExHeader)> {
-    let path = dir(data_dir, title.program_id()).join(EXHEADER);
+fn exheader_in(title: &Title, root: &Path) -> Option<(Vec<u8>, ExHeader)> {
+    let path = root.join(EXHEADER);
     let mut bytes = std::fs::read(&path).ok()?;
     let Some(described) = bytes.get(..ExHeader::HASHED_SIZE) else {
         log::warn!("mods: {} is {} bytes, an exheader has {}", path.display(), bytes.len(), ExHeader::HASHED_SIZE);
@@ -66,6 +105,11 @@ pub fn exheader(title: &Title, data_dir: &Path) -> Option<(Vec<u8>, ExHeader)> {
     }
 }
 
+/// The last active mod with a valid exheader wins.
+pub fn exheader(title: &Title, data_dir: &Path) -> Option<(Vec<u8>, ExHeader)> {
+    active_dirs(data_dir, title.program_id()).iter().rev().find_map(|root| exheader_in(title, root))
+}
+
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {
     [dir.join("exefs").join(name), dir.join(name)].into_iter().find(|path| path.is_file())
 }
@@ -80,26 +124,31 @@ pub fn code(title: &Title, data_dir: Option<&Path>) -> Result<(Vec<u8>, bool), F
     let Some(data_dir) = data_dir else {
         return Ok((original, false));
     };
-    let mut code = original.clone();
-    let dir = dir(data_dir, title.program_id());
-    if let Some(path) = find(&dir, "code.bin") {
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                code = decompressed(bytes, title);
-                log::info!("mods: the game's code is {}", path.display());
-            }
-            Err(error) => log::warn!("mods: {}: {error}", path.display()),
-        }
+    let roots = active_dirs(data_dir, title.program_id());
+    if roots.is_empty() {
+        return Ok((original, false));
     }
+    let mut code = original.clone();
     let patches: [(&str, Patch); 2] = [("code.ips", patch::ips), ("code.bps", patch::bps)];
-    for (name, apply) in patches {
-        let Some(path) = find(&dir, name) else { continue };
-        match std::fs::read(&path).map_err(FsError::from).and_then(|patch| apply(&patch, &code)) {
-            Ok(patched) => {
-                code = patched;
-                log::info!("mods: {} patched the game's code", path.display());
+    for root in roots {
+        if let Some(path) = find(&root, "code.bin") {
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    code = decompressed(bytes, title);
+                    log::info!("mods: the game's code is {}", path.display());
+                }
+                Err(error) => log::warn!("mods: {}: {error}", path.display()),
             }
-            Err(error) => log::warn!("mods: {}: {error}", path.display()),
+        }
+        for (name, apply) in patches {
+            let Some(path) = find(&root, name) else { continue };
+            match std::fs::read(&path).map_err(FsError::from).and_then(|patch| apply(&patch, &code)) {
+                Ok(patched) => {
+                    code = patched;
+                    log::info!("mods: {} patched the game's code", path.display());
+                }
+                Err(error) => log::warn!("mods: {}: {error}", path.display()),
+            }
         }
     }
     let modded = code != original;
@@ -121,19 +170,24 @@ fn decompressed(bytes: Vec<u8>, title: &Title) -> Vec<u8> {
 /// a mods folder there, and applies the selected music and sound-effect
 /// muting options, saying in the log what changed.
 pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool, mute_sound_effects: bool) {
-    let dir = data_dir.map(|data_dir| dir(data_dir, title.program_id())).filter(|dir| dir.is_dir());
-    if dir.is_none() && !mute_music && !mute_sound_effects {
+    let roots = data_dir.map(|data| active_dirs(data, title.program_id())).unwrap_or_default();
+    if roots.is_empty() && !mute_music && !mute_sound_effects {
         return;
     }
-    if let (Some(data_dir), Some(dir)) = (data_dir, dir.as_deref()) {
-        if let Some((_, exheader)) = exheader(title, data_dir) {
-            log::info!("mods: the game's exheader is {}", dir.join(EXHEADER).display());
+    for root in roots.iter().rev() {
+        if let Some((_, exheader)) = exheader_in(title, root) {
+            log::info!("mods: the game's exheader is {}", root.join(EXHEADER).display());
             title.exheader = exheader;
+            break;
         }
     }
     let options = zakuro_fs::layered::Options { mute_music, mute_sound_effects };
-    let from = dir.as_deref().map_or_else(|| "the game's own files".to_owned(), |dir| dir.display().to_string());
-    match title.lay(dir.as_deref(), options) {
+    let from = if roots.is_empty() {
+        "the game's own files".to_owned()
+    } else {
+        roots.iter().map(|root| root.display().to_string()).collect::<Vec<_>>().join(", ")
+    };
+    match title.lay_mods(&roots, options) {
         Ok(Some(changes)) => log::info!(
             "mods from {from}: {} files replaced, {} added, {} patched, {} removed, {} audio assets muted",
             changes.replaced,
@@ -147,7 +201,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool, mute_so
     }
     // and over the update's files, which a game reads besides its own
     if let Some(update) = title.update_mut() {
-        match update.title.lay(dir.as_deref(), options) {
+        match update.title.lay_mods(&roots, options) {
             Ok(Some(changes)) => log::info!(
                 "mods over the update's files: {} replaced, {} added, {} patched, {} removed, {} audio assets muted",
                 changes.replaced,
@@ -159,5 +213,46 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool, mute_so
             Ok(None) => {}
             Err(error) => log::warn!("mods: {from} can't be laid over the update: {error}"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("zakuro-layeredfs-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    #[test]
+    fn launcher_managed_mods_need_the_enabled_marker_and_legacy_mods_stay_active() {
+        let data = temp("roots");
+        let id = 0x0004_0000_0003_0800;
+        let title = dir(&data, id);
+        std::fs::create_dir_all(title.join("romfs/Data")).unwrap();
+        std::fs::write(title.join("romfs/Data/legacy.bin"), b"legacy").unwrap();
+        assert_eq!(active_dirs(&data, id), vec![title.clone()]);
+
+        // A launcher-managed directory is not applied until its marker is present.
+        let first = title.join("A Mod (1)");
+        std::fs::create_dir_all(first.join("romfs/Data")).unwrap();
+        std::fs::write(first.join("romfs/Data/a.bin"), b"a").unwrap();
+        assert_eq!(active_dirs(&data, id), vec![title.clone()]);
+
+        std::fs::write(first.join(LAUNCHER_ENABLED), b"enabled").unwrap();
+        assert_eq!(active_dirs(&data, id), vec![title.clone(), first.clone()]);
+
+        let second = title.join("B Mod (2)");
+        std::fs::create_dir_all(second.join("romfs/Data")).unwrap();
+        std::fs::write(second.join("romfs/Data/b.bin"), b"b").unwrap();
+        std::fs::write(second.join(LAUNCHER_ENABLED), b"enabled").unwrap();
+        assert_eq!(active_dirs(&data, id), vec![title.clone(), first, second.clone()]);
+
+        std::fs::remove_file(second.join(LAUNCHER_ENABLED)).unwrap();
+        assert_eq!(active_dirs(&data, id), vec![title]);
+        std::fs::remove_dir_all(data).unwrap();
     }
 }

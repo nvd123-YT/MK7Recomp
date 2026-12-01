@@ -324,10 +324,16 @@ impl Title {
     /// lays the mod in dir, when there is one, over the RomFS, and makes the
     /// changes options ask for. what changed, when anything did.
     pub fn lay(&mut self, dir: Option<&Path>, options: layered::Options) -> Result<Option<layered::Changes>, FsError> {
+        let dirs: Vec<PathBuf> = dir.into_iter().map(Path::to_path_buf).collect();
+        self.lay_mods(&dirs, options)
+    }
+
+    /// Lay several LayeredFS packages over this title in order. The last package wins on conflicts.
+    pub fn lay_mods(&mut self, dirs: &[PathBuf], options: layered::Options) -> Result<Option<layered::Changes>, FsError> {
         let Some(romfs) = &self.romfs else {
             return Ok(None);
         };
-        let layered = layered::Layered::with(romfs, self.image.data(), dir, options)?;
+        let layered = layered::Layered::with_mods(romfs, self.image.data(), dirs, options)?;
         let changes = layered.as_ref().map(|layered| layered.changes);
         self.layered = layered.map(std::sync::Arc::new);
         Ok(changes)
