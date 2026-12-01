@@ -46,7 +46,7 @@ fn has_entries(path: &Path) -> bool {
 
 /// Whether one LayeredFS root contains files the runtime knows how to apply.
 fn has_mod_contents(root: &Path) -> bool {
-    ["romfs", "romfs_ext", "exefs"].iter().any(|part| has_entries(&root.join(part)))
+    ["romfs", "romfs_ext"].iter().any(|part| has_entries(&root.join(part)))
         || CODE.iter().any(|name| find(root, name).is_some())
         || find(root, EXHEADER).is_some()
 }
@@ -57,7 +57,8 @@ fn safe_folder_name(name: &str) -> Option<&str> {
         && name != "."
         && name != ".."
         && !name.starts_with('.')
-        && !name.contains(['/', '\\', '\0']))
+        && !name.ends_with(['.', ' '])
+        && name.chars().all(|ch| ch.is_alphanumeric() || " -_.()[]".contains(ch)))
         .then_some(name)
 }
 
@@ -172,7 +173,7 @@ pub fn install_managed_mod_archive(data_dir: &Path, program_id: u64, archive_pat
     let result = if roots.len() == 1 {
         install_managed_mod(data_dir, program_id, &roots[0])
     } else if roots.is_empty() {
-        Err("This ZIP contains no supported LayeredFS package. It needs romfs/, romfs_ext/, exefs/, or a supported code patch. CTGP .chpack files and .3gx plugins use separate loaders.".into())
+        Err("This ZIP contains no supported LayeredFS package. It needs files under romfs/ or romfs_ext/, or exefs/code.bin, exefs/code.ips, exefs/code.bps, or exefs/exheader.bin. CTGP .chpack files and .3gx plugins use separate loaders.".into())
     } else {
         Err("This ZIP contains several mod folders. Extract it and install the specific mod folder you want.".into())
     };
@@ -214,7 +215,7 @@ pub fn remove_managed_mod(data_dir: &Path, program_id: u64, folder: &str) -> Res
 /// Copy a selected LayeredFS folder into a fresh, independent managed package.
 pub fn install_managed_mod(data_dir: &Path, program_id: u64, source: &Path) -> Result<String, String> {
     if !source.is_dir() || !has_mod_contents(source) {
-        return Err("Choose the extracted mod folder that contains romfs/, romfs_ext/, exefs/, or a supported code patch.".into());
+        return Err("Choose a mod folder containing files under romfs/ or romfs_ext/, or exefs/code.bin, exefs/code.ips, exefs/code.bps, or exefs/exheader.bin.".into());
     }
     let root = dir(data_dir, program_id);
     std::fs::create_dir_all(&root).map_err(|error| format!("Could not create the mods folder: {error}"))?;
@@ -242,6 +243,9 @@ pub fn install_managed_mod(data_dir: &Path, program_id: u64, source: &Path) -> R
         let mut files = 0usize;
         let mut bytes = 0u64;
         copy_managed_dir(source, &stage, 0, &mut files, &mut bytes)?;
+        if !has_mod_contents(&stage) {
+            return Err("The selected folder did not contain supported LayeredFS files after copying.".into());
+        }
         std::fs::write(stage.join(LAUNCHER_MANAGED), b"managed").map_err(|error| error.to_string())?;
         std::fs::write(stage.join(LAUNCHER_ENABLED), b"enabled").map_err(|error| error.to_string())?;
         std::fs::rename(&stage, root.join(&folder)).map_err(|error| error.to_string())?;
@@ -519,6 +523,7 @@ mod tests {
         assert!(managed_mods(&data, id).is_empty());
 
         assert!(set_managed_mod_enabled(&data, id, "../outside", true).is_err());
+        assert!(set_managed_mod_enabled(&data, id, "C:outside", true).is_err());
         std::fs::remove_dir_all(data).unwrap();
         std::fs::remove_dir_all(source).unwrap();
     }

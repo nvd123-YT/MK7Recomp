@@ -132,6 +132,8 @@ pub struct Menus {
     pub game_settings: Option<(u64, String)>,
     /// the title whose LayeredFS packages are being managed in the library.
     pub mods_game: Option<(u64, String)>,
+    /// a managed package waiting for the player's remove confirmation.
+    removing_mod: Option<(u64, String)>,
     /// the binding waiting for a key, by its place in Keys::all_mut.
     pub rebinding: Option<usize>,
     /// the controller binding waiting for a button, by its place in
@@ -826,7 +828,7 @@ impl Menus {
                 ui.separator();
                 if installed.is_empty() {
                     ui.label(RichText::new("No launcher-managed LayeredFS mods installed yet.").weak());
-                    ui.label(RichText::new("Choose an extracted folder containing romfs/, romfs_ext/, exefs/, or a supported code patch.").weak().small());
+                    ui.label(RichText::new("Choose an extracted folder containing files under romfs/ or romfs_ext/, or exefs/code.bin, exefs/code.ips, exefs/code.bps, or exefs/exheader.bin.").weak().small());
                 }
                 for package in installed {
                     ui.horizontal(|ui| {
@@ -840,7 +842,7 @@ impl Menus {
                         });
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui.button("Remove").on_hover_text("Remove only this mod's managed folder.").clicked() {
-                                actions.push(Action::RemoveManagedMod(program_id, package.folder.clone()));
+                                self.removing_mod = Some((program_id, package.folder.clone()));
                             }
                             if ui.button(if package.enabled { "Turn off" } else { "Turn on" }).clicked() {
                                 actions.push(Action::ToggleManagedMod(program_id, package.folder.clone(), !package.enabled));
@@ -853,6 +855,35 @@ impl Menus {
             });
         if !open {
             self.mods_game = None;
+        }
+
+        if let Some((remove_id, folder)) = self.removing_mod.clone() {
+            let mut confirm_open = true;
+            let mut confirmed = false;
+            let mut cancelled = false;
+            egui::Window::new("Remove mod?")
+                .id(egui::Id::new(("mk7-remove-managed-mod", remove_id, folder.clone())))
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut confirm_open)
+                .show(ctx, |ui| {
+                    ui.label(format!("Remove {folder} and its installed files?"));
+                    ui.label(RichText::new("This does not affect save data or other mods.").weak());
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("Remove mod files").color(Color32::LIGHT_RED)).clicked() {
+                            confirmed = true;
+                        }
+                        if ui.button("Keep mod").clicked() {
+                            cancelled = true;
+                        }
+                    });
+                });
+            if confirmed {
+                actions.push(Action::RemoveManagedMod(remove_id, folder));
+                self.removing_mod = None;
+            } else if cancelled || !confirm_open {
+                self.removing_mod = None;
+            }
         }
         actions
     }
