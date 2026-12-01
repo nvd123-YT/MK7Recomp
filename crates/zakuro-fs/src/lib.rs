@@ -325,11 +325,11 @@ impl Title {
     /// changes options ask for. what changed, when anything did.
     pub fn lay(&mut self, dir: Option<&Path>, options: layered::Options) -> Result<Option<layered::Changes>, FsError> {
         let dirs: Vec<PathBuf> = dir.into_iter().map(Path::to_path_buf).collect();
-        self.lay_mods(&dirs, options)
+        self.lay_mod_layers(&dirs, options)
     }
 
     /// Lay several LayeredFS packages over this title in order. The last package wins on conflicts.
-    pub fn lay_mods(&mut self, dirs: &[PathBuf], options: layered::Options) -> Result<Option<layered::Changes>, FsError> {
+    pub fn lay_mod_layers(&mut self, dirs: &[PathBuf], options: layered::Options) -> Result<Option<layered::Changes>, FsError> {
         let Some(romfs) = &self.romfs else {
             return Ok(None);
         };

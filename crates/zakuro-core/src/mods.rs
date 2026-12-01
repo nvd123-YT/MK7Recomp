@@ -187,7 +187,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool, mute_so
     } else {
         roots.iter().map(|root| root.display().to_string()).collect::<Vec<_>>().join(", ")
     };
-    match title.lay_mods(&roots, options) {
+    match title.lay_mod_layers(&roots, options) {
         Ok(Some(changes)) => log::info!(
             "mods from {from}: {} files replaced, {} added, {} patched, {} removed, {} audio assets muted",
             changes.replaced,
@@ -201,7 +201,7 @@ pub fn lay(title: &mut Title, data_dir: Option<&Path>, mute_music: bool, mute_so
     }
     // and over the update's files, which a game reads besides its own
     if let Some(update) = title.update_mut() {
-        match update.title.lay_mods(&roots, options) {
+        match update.title.lay_mod_layers(&roots, options) {
             Ok(Some(changes)) => log::info!(
                 "mods over the update's files: {} replaced, {} added, {} patched, {} removed, {} audio assets muted",
                 changes.replaced,
