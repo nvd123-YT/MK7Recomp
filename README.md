@@ -182,7 +182,7 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 ### Creating version 1.0.8 on GitHub
 
 1. Open the repository and select **Releases → Draft a new release**.
-2. In **Choose a tag**, type `v1.0.8`, then select **Create new tag: v1.0.7**.
+2. In **Choose a tag**, type `v1.0.8`, then select **Create new tag: v1.0.8**.
 3. Set **Target** to `main` so the release tag points to the 1.0.8 implementation.
 4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.0.8`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
 
