@@ -1482,14 +1482,14 @@ impl App {
                     .set_title("Select an extracted Mario Kart 7 LayeredFS mod folder")
                     .pick_folder();
                 if let Some(source) = selected {
-                    match &self.data_dir {
-                        Some(data_dir) => match zakuro_core::mods::install_managed_mod(data_dir, program_id, &source) {
-                            Ok(name) => {
-                                self.refresh_managed_mods(program_id);
-                                self.menus.toast = Some((format!("Installed {name}. It will be applied next time the game starts."), Instant::now()));
-                            },
-                            Err(error) => self.menus.message = Some(format!("The mod could not be installed: {error}")),
-                        },
+                    let result = self.data_dir.as_deref()
+                        .map(|data_dir| zakuro_core::mods::install_managed_mod(data_dir, program_id, &source));
+                    match result {
+                        Some(Ok(name)) => {
+                            self.refresh_managed_mods(program_id);
+                            self.menus.toast = Some((format!("Installed {name}. It will be applied next time the game starts."), Instant::now()));
+                        }
+                        Some(Err(error)) => self.menus.message = Some(format!("The mod could not be installed: {error}")),
                         None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                     }
                 }
@@ -1500,39 +1500,39 @@ impl App {
                     .add_filter("LayeredFS mod archive", &["zip"])
                     .pick_file();
                 if let Some(archive) = selected {
-                    match &self.data_dir {
-                        Some(data_dir) => match zakuro_core::mods::install_managed_mod_archive(data_dir, program_id, &archive) {
-                            Ok(name) => {
-                                self.refresh_managed_mods(program_id);
-                                self.menus.toast = Some((format!("Installed {name}. It will be applied next time the game starts."), Instant::now()));
-                            },
-                            Err(error) => self.menus.message = Some(format!("The mod archive could not be installed: {error}")),
-                        },
+                    let result = self.data_dir.as_deref()
+                        .map(|data_dir| zakuro_core::mods::install_managed_mod_archive(data_dir, program_id, &archive));
+                    match result {
+                        Some(Ok(name)) => {
+                            self.refresh_managed_mods(program_id);
+                            self.menus.toast = Some((format!("Installed {name}. It will be applied next time the game starts."), Instant::now()));
+                        }
+                        Some(Err(error)) => self.menus.message = Some(format!("The mod archive could not be installed: {error}")),
                         None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                     }
                 }
             }
             Action::ToggleManagedMod(program_id, folder, enabled) => {
-                match &self.data_dir {
-                    Some(data_dir) => match zakuro_core::mods::set_managed_mod_enabled(data_dir, program_id, &folder, enabled) {
-                        Ok(()) => {
-                            self.refresh_managed_mods(program_id);
-                            self.menus.toast = Some((format!("{} {folder}. The change applies next time the game starts.", if enabled { "Enabled" } else { "Disabled" }), Instant::now()));
-                        },
-                        Err(error) => self.menus.message = Some(format!("The mod could not be switched: {error}")),
-                    },
+                let result = self.data_dir.as_deref()
+                    .map(|data_dir| zakuro_core::mods::set_managed_mod_enabled(data_dir, program_id, &folder, enabled));
+                match result {
+                    Some(Ok(())) => {
+                        self.refresh_managed_mods(program_id);
+                        self.menus.toast = Some((format!("{} {folder}. The change applies next time the game starts.", if enabled { "Enabled" } else { "Disabled" }), Instant::now()));
+                    }
+                    Some(Err(error)) => self.menus.message = Some(format!("The mod could not be switched: {error}")),
                     None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                 }
             }
             Action::RemoveManagedMod(program_id, folder) => {
-                match &self.data_dir {
-                    Some(data_dir) => match zakuro_core::mods::remove_managed_mod(data_dir, program_id, &folder) {
-                        Ok(()) => {
-                            self.refresh_managed_mods(program_id);
-                            self.menus.toast = Some((format!("Removed {folder}."), Instant::now()));
-                        },
-                        Err(error) => self.menus.message = Some(format!("The mod could not be removed: {error}")),
-                    },
+                let result = self.data_dir.as_deref()
+                    .map(|data_dir| zakuro_core::mods::remove_managed_mod(data_dir, program_id, &folder));
+                match result {
+                    Some(Ok(())) => {
+                        self.refresh_managed_mods(program_id);
+                        self.menus.toast = Some((format!("Removed {folder}."), Instant::now()));
+                    }
+                    Some(Err(error)) => self.menus.message = Some(format!("The mod could not be removed: {error}")),
                     None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                 }
             }
