@@ -56,6 +56,11 @@
         "name": "Taiwan",
         "size": 1073741824,
         "crc32": "B0B98E02"
+      },
+      {
+        "name": "China",
+        "size": 1073741824,
+        "crc32": "B3DA3E4D"
       }
     ]
   },

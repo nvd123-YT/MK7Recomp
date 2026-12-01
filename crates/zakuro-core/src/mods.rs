@@ -143,7 +143,7 @@ pub fn install_managed_mod_archive(data_dir: &Path, program_id: u64, archive_pat
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index)
                 .map_err(|error| format!("Could not read ZIP entry {index}: {error}"))?;
-            let Some(relative) = entry.enclosed_name().map(Path::to_path_buf) else {
+            let Some(relative) = entry.enclosed_name() else {
                 continue;
             };
             if relative.components().count() > 16 {
