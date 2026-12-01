@@ -2167,7 +2167,8 @@ impl App {
         let mods_globally_enabled = self.menus.mods_game.as_ref()
             .map(|(id, _)| self.settings.for_game(Some(*id)).mods_enabled)
             .unwrap_or(self.settings.mods_enabled);
-        let show_mod_manager = self.menus.mods_game.is_some();
+        // Never expose install, toggle, or remove actions while the runtime may be reading mod files.
+        let show_mod_manager = game.is_none() && self.menus.mods_game.is_some();
         let (menus, library, settings, jobs, waiting) = (&mut self.menus, &self.library, &mut self.settings, &self.jobs, &self.waiting);
         let mut actions = Vec::new();
         let overlay = gui.frame(window, |ui| {

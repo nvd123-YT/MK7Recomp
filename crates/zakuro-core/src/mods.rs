@@ -221,6 +221,11 @@ pub fn install_managed_mod(data_dir: &Path, program_id: u64, source: &Path) -> R
     }
     let root = dir(data_dir, program_id);
     std::fs::create_dir_all(&root).map_err(|error| format!("Could not create the mods folder: {error}"))?;
+    let source_path = source.canonicalize().map_err(|error| format!("Could not resolve the selected mod folder: {error}"))?;
+    let mods_path = root.canonicalize().map_err(|error| format!("Could not resolve the game's mods folder: {error}"))?;
+    if source_path.starts_with(&mods_path) {
+        return Err("Choose an extracted mod folder outside Mario Kart 7's own mods directory.".into());
+    }
 
     let raw_name = source.file_name().and_then(|name| name.to_str()).unwrap_or("Mario Kart 7 Mod");
     let clean: String = raw_name.chars()
