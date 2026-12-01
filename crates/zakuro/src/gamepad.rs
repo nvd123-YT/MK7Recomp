@@ -9,6 +9,12 @@ use zakuro_core::services::hid::{InputState, PadState};
 use crate::pro_controller::{is_pro_controller, Controllers, Report};
 use crate::settings::{PadButtons, PedalAxisRange, WheelSettings};
 
+/// gilrs panics when Gamepad::is_pressed receives Button::Unknown. HID wheels
+/// commonly expose extra, unmapped controls, so discard that sentinel at the boundary.
+fn supported_button(button: Button) -> Option<Button> {
+    (button != Button::Unknown).then_some(button)
+}
+
 /// how far a stick has to lean before it counts, some rest a little off
 /// center.
 const DEADZONE: f32 = 0.15;
@@ -60,7 +66,14 @@ impl Gamepads {
         if let Some(gilrs) = &mut self.gilrs {
             while let Some(event) = gilrs.next_event() {
                 match event.event {
-                    EventType::ButtonPressed(button, _) if !left_out(&gilrs.gamepad(event.id), &reports) => pressed.push(button),
+                    EventType::ButtonPressed(button, _) if !left_out(&gilrs.gamepad(event.id), &reports) => {
+                        // Wheels and other HID devices can expose controls with no SDL mapping.
+                        // gilrs deliberately reports those as Unknown; never feed that sentinel
+                        // to a button lookup or remember it as a bindable input.
+                        if let Some(button) = supported_button(button) {
+                            pressed.push(button);
+                        }
+                    },
                     EventType::AxisChanged(_, value, code) => {
                         let pad = gilrs.gamepad(event.id);
                         // Keep native axis codes so wheels with unmapped steering
@@ -81,7 +94,10 @@ impl Gamepads {
                 }
             }
         }
-        let held: Vec<Button> = reports.iter().flat_map(|report| report.buttons.iter().copied()).collect();
+        let held: Vec<Button> = reports.iter()
+            .flat_map(|report| report.buttons.iter().copied())
+            .filter_map(supported_button)
+            .collect();
         pressed.extend(held.iter().filter(|button| !self.pro_held.contains(button)));
         self.pro_held = held;
         pressed
@@ -93,6 +109,9 @@ impl Gamepads {
 
     /// whether a controller holds button down.
     pub fn holding(&self, button: Button) -> bool {
+        let Some(button) = supported_button(button) else {
+            return false;
+        };
         let reports = self.pro.reports();
         reports.iter().any(|report| report.buttons.contains(&button))
             || self.gilrs.as_ref().is_some_and(|gilrs| {
@@ -105,7 +124,7 @@ impl Gamepads {
         let reports = self.pro.reports();
         for report in &reports {
             for (button, bound) in self.buttons.map() {
-                if report.buttons.contains(&bound) {
+                if supported_button(bound).is_some() && report.buttons.contains(&bound) {
                     state.buttons.set(button, true);
                 }
             }
@@ -117,8 +136,10 @@ impl Gamepads {
                 continue;
             }
             for (button, bound) in self.buttons.map() {
-                if pad.is_pressed(bound) {
-                    state.buttons.set(button, true);
+                if let Some(bound) = supported_button(bound) {
+                    if pad.is_pressed(bound) {
+                        state.buttons.set(button, true);
+                    }
                 }
             }
             // the d-pad of some controllers is a pair of axes
@@ -255,6 +276,12 @@ mod tests {
         assert!((half[0] - 0.5).abs() < 0.001);
         let full = deadzone_pair([1.0, 0.0]).unwrap();
         assert!((full[0] - 1.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn unmapped_hid_buttons_are_ignored_instead_of_reaching_gilrs_assertions() {
+        assert_eq!(supported_button(Button::Unknown), None);
+        assert_eq!(supported_button(Button::South), Some(Button::South));
     }
 
     #[test]

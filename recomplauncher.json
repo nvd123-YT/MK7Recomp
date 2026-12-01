@@ -5,7 +5,59 @@
   "repo": "nvd123-YT/MK7Recomp",
   "game": {
     "kind": "iso",
-    "label": "Your own decrypted Mario Kart 7 dump (.3ds, .cci, .cxi or .cia). Japan, Europe, USA, Korea, Taiwan and China releases are supported."
+    "label": "Your own decrypted Mario Kart 7 dump (.3ds, .cci, .cxi or .cia). Japan, Europe, USA, Korea, Taiwan and China releases are supported.",
+    "dumps": [
+      {
+        "name": "USA",
+        "size": 1073741824,
+        "crc32": "ED9D4190"
+      },
+      {
+        "name": "USA (Rev 1)",
+        "size": 1073741824,
+        "crc32": "7C332CD9"
+      },
+      {
+        "name": "Europe",
+        "size": 1073741824,
+        "crc32": "C1DE31D8"
+      },
+      {
+        "name": "Europe (Rev 1)",
+        "size": 1073741824,
+        "crc32": "EB2D7677"
+      },
+      {
+        "name": "Europe (Rev 2)",
+        "size": 1073741824,
+        "crc32": "C6F90629"
+      },
+      {
+        "name": "Japan",
+        "size": 1073741824,
+        "crc32": "C9B8BF28"
+      },
+      {
+        "name": "Japan (Rev 1)",
+        "size": 1073741824,
+        "crc32": "BDFBE04D"
+      },
+      {
+        "name": "Japan (Rev 2)",
+        "size": 1073741824,
+        "crc32": "1A8ED81C"
+      },
+      {
+        "name": "Korea",
+        "size": 1073741824,
+        "crc32": "FC5DEC6D"
+      },
+      {
+        "name": "Taiwan",
+        "size": 1073741824,
+        "crc32": "B0B98E02"
+      }
+    ]
   },
   "start": {
     "program": [
@@ -157,6 +209,40 @@
         "path": "{home}/.local/share/mario-kart-7/user/nand/system-save/0000000000010032",
         "if": "{home}/.local/share/mario-kart-7/user/nand/system-save/0000000000010032"
       }
+    ],
+    "mods": [
+      {
+        "path": "{config}/mario-kart-7/mods",
+        "if": "{config}/mario-kart-7/mods"
+      },
+      {
+        "path": "{local}/mario-kart-7/mods",
+        "if": "{local}/mario-kart-7/mods"
+      },
+      {
+        "path": "{home}/Library/Application Support/mario-kart-7/mods",
+        "if": "{home}/Library/Application Support/mario-kart-7/mods"
+      },
+      {
+        "path": "{home}/.local/share/mario-kart-7/mods"
+      }
+    ],
+    "plugins": [
+      {
+        "path": "{config}/mario-kart-7/luma/plugins",
+        "if": "{config}/mario-kart-7/luma/plugins"
+      },
+      {
+        "path": "{local}/mario-kart-7/luma/plugins",
+        "if": "{local}/mario-kart-7/luma/plugins"
+      },
+      {
+        "path": "{home}/Library/Application Support/mario-kart-7/luma/plugins",
+        "if": "{home}/Library/Application Support/mario-kart-7/luma/plugins"
+      },
+      {
+        "path": "{home}/.local/share/mario-kart-7/luma/plugins"
+      }
     ]
   },
   "actions": [
@@ -183,6 +269,18 @@
       "label": "Legacy: Open extracted Pretendo Friends data",
       "help": "Fallback for the previous manual workflow only. The NAND-only importer still needs CTRNAND/DISA extraction to populate the Friends account and mydata records automatically.",
       "open": "friends_account"
+    },
+    {
+      "id": "open_mods",
+      "label": "Open game mods folder",
+      "help": "Add Luma/Citra-style LayeredFS mods here, under the folder named for the game's 16-digit title ID. Use the Game mods setting to enable or disable code and RomFS overlays.",
+      "open": "mods"
+    },
+    {
+      "id": "open_plugins",
+      "label": "Open 3GX plugins folder",
+      "help": "Place title-specific .3gx plugins in the matching title-ID subfolder. 3GX plugins stay disabled by default; enable them separately in Compatibility settings.",
+      "open": "plugins"
     }
   ],
   "settings": [
