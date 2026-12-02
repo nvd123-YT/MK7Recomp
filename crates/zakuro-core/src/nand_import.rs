@@ -67,6 +67,7 @@ pub fn inspect_nand_backup(path: &Path) -> Result<NandBackupReport, String> {
         let mut prefix = vec![0u8; PREFIX_SIZE];
         file.read_exact(&mut prefix)
             .map_err(|error| format!("could not read NAND backup header: {error}"))?;
+        overlay_sibling_essential(path, &mut prefix)?;
         (path.file_name().and_then(|name| name.to_str()).unwrap_or("NAND image").to_owned(), file_size, prefix)
     };
 
@@ -168,10 +169,14 @@ fn parse_prefix(image_name: &str, image_size: u64, prefix: &[u8]) -> Result<Nand
     let declared_sectors = u32::from_le_bytes(ncsd[0x104..0x108].try_into().unwrap()) as u64;
     let declared_bytes = declared_sectors.checked_mul(SECTOR_SIZE)
         .ok_or_else(|| "NAND image size overflows".to_owned())?;
-    if declared_bytes > image_size || declared_bytes < PREFIX_SIZE as u64 {
-        return Err("the NAND image is truncated or its NCSD size is invalid".to_owned());
+    // NCSD media_size describes the logical medium capacity, not necessarily
+    // the length of a GodMode9 minsize/trimmed dump. Accept a shorter image
+    // when every declared partition is actually present in the file.
+    if declared_bytes < PREFIX_SIZE as u64 || declared_bytes > MAX_IMAGE_SIZE {
+        return Err("the NAND image has an invalid NCSD media size".to_owned());
     }
 
+    let available_sectors = image_size / SECTOR_SIZE;
     let mut last_end = 0u64;
     let mut partitions = 0usize;
     let mut firm_partitions = 0usize;
@@ -192,6 +197,11 @@ fn parse_prefix(image_name: &str, image_size: u64, prefix: &[u8]) -> Result<Nand
             .ok_or_else(|| "NAND partition size overflows".to_owned())?;
         if end > declared_sectors {
             return Err("a NAND partition extends beyond the declared image size".to_owned());
+        }
+        if end > available_sectors {
+            return Err(format!(
+                "NAND partition {index} extends beyond the supplied image; the dump is truncated"
+            ));
         }
         last_end = end;
         partitions += 1;
@@ -408,7 +418,7 @@ fn extract_friends_records_from_zip(
     source.read_exact(&mut signature)
         .map_err(|error| format!("could not read NAND backup type: {error}"))?;
     if signature != *b"PK\x03\x04" && signature != *b"PK\x05\x06" && signature != *b"PK\x07\x08" {
-        return Ok(None);
+        return extract_friends_records_from_raw(path, report);
     }
 
     let is_new_3ds = report.serial_number.starts_with('Y')
@@ -500,6 +510,48 @@ fn extract_friends_records_from_zip(
     Ok(Some(records))
 }
 
+/// Extracts the Friends save from a raw NAND plus a sibling CTRNAND
+/// XORpad. The NAND remains read-only; only the decrypted FAT16 work file is
+/// written to a private temporary location.
+fn extract_friends_records_from_raw(
+    path: &Path,
+    report: &NandBackupReport,
+) -> Result<Option<crate::nand_disa::FriendRecords>, String> {
+    let parent = path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let xorpad_path = parent.join("nand.fat16.xorpad");
+    let xorpad_size = match fs::metadata(&xorpad_path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("could not inspect nand.fat16.xorpad: {error}")),
+    };
+    let is_new_3ds = report.serial_number.starts_with('Y')
+        || report.serial_number.starts_with('Q')
+        || report.serial_number.starts_with('N');
+    let layout = crate::nand_crypto::ctrnand_layout(is_new_3ds, xorpad_size)
+        .map_err(|error| format!("{error}. Generate CTRNAND Padgen on the same 3DS and place nand.fat16.xorpad beside nand.bin"))?;
+
+    let mut nand = File::open(path)
+        .map_err(|error| format!("could not reopen NAND image: {error}"))?;
+    let mut xorpad = File::open(&xorpad_path)
+        .map_err(|error| format!("could not open nand.fat16.xorpad: {error}"))?;
+    let (fat_guard, mut fat_output) = create_private_temporary_file("ctrnand-fat16")?;
+    crate::nand_crypto::decrypt_ctrnand(&mut nand, &mut xorpad, &mut fat_output, layout)?;
+    fat_output.sync_all()
+        .map_err(|error| format!("could not flush decrypted CTRNAND: {error}"))?;
+    drop(fat_output);
+    drop(xorpad);
+    drop(nand);
+
+    let disa = crate::nand_crypto::extract_friends_disa(
+        File::open(&fat_guard.0)
+            .map_err(|error| format!("could not reopen decrypted CTRNAND: {error}"))?,
+    )?;
+    let records = crate::nand_disa::extract_friend_records(&disa)?;
+    Ok(Some(records))
+}
+
 fn read_prefix_again(path: &Path, image_name: &str) -> Result<Vec<u8>, String> {
     let mut file = File::open(path).map_err(|error| format!("could not reopen NAND backup: {error}"))?;
     let mut signature = [0u8; 4];
@@ -556,8 +608,32 @@ fn read_prefix_again(path: &Path, image_name: &str) -> Result<Vec<u8>, String> {
     } else {
         let mut prefix = vec![0u8; PREFIX_SIZE];
         file.read_exact(&mut prefix).map_err(|error| format!("could not reread NAND prefix: {error}"))?;
+        overlay_sibling_essential(path, &mut prefix)?;
         Ok(prefix)
     }
+}
+
+/// Allows a raw GodMode9 NAND dump to use the separately exported
+/// essential.exefs file beside nand.bin, matching the ZIP import behavior.
+fn overlay_sibling_essential(path: &Path, prefix: &mut [u8]) -> Result<(), String> {
+    let parent = path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let essential_path = parent.join("essential.exefs");
+    let mut essential = match File::open(&essential_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("could not open essential.exefs: {error}")),
+    };
+    if essential.metadata()
+        .map_err(|error| format!("could not inspect essential.exefs: {error}"))?
+        .len() != ESSENTIAL_SIZE as u64
+    {
+        return Err(format!("essential.exefs must be exactly 0x{ESSENTIAL_SIZE:X} bytes"));
+    }
+    essential.read_exact(&mut prefix[ESSENTIAL_OFFSET..PREFIX_SIZE])
+        .map_err(|error| format!("could not read essential.exefs: {error}"))?;
+    Ok(())
 }
 fn validate_essential(essential: &[u8]) -> Result<(), String> {
     if essential.len() != ESSENTIAL_SIZE {
@@ -739,6 +815,52 @@ mod tests {
         prefix
     }
 
+    fn set_declared_ncsd_sectors(prefix: &mut [u8], sectors: u32) {
+        let header = &mut prefix[..0x200];
+        header[0x104..0x108].copy_from_slice(&sectors.to_le_bytes());
+        let header_copy = header.to_vec();
+
+        let essential = &mut prefix[ESSENTIAL_OFFSET..ESSENTIAL_OFFSET + ESSENTIAL_SIZE];
+        essential[EXEFS_HEADER_SIZE..EXEFS_HEADER_SIZE + 0x200].copy_from_slice(&header_copy);
+        // nand_hdr is ExeFS entry zero; refresh its corresponding integrity hash.
+        let digest = Sha256::digest(&header_copy);
+        let hash_start = 0xC0 + 9 * 0x20;
+        essential[hash_start..hash_start + 0x20].copy_from_slice(&digest);
+    }
+
+    #[test]
+    fn accepts_an_old_2ds_sized_trimmed_image_when_all_ncsd_partitions_are_present() {
+        // The issue report is a 988,807,168-byte GodMode9 minsize dump.
+        // Simulate a logical NCSD capacity that exceeds the file, while all
+        // partition end offsets remain inside the supplied image.
+        const TRIMMED_IMAGE_SIZE: u64 = 988_807_168;
+        let mut prefix = fake_nand_prefix();
+        let declared_sectors = (TRIMMED_IMAGE_SIZE / SECTOR_SIZE + 0x1000) as u32;
+        set_declared_ncsd_sectors(&mut prefix, declared_sectors);
+
+        let report = parse_prefix("NAND.bin", TRIMMED_IMAGE_SIZE, &prefix).unwrap();
+        assert_eq!(report.image_size, TRIMMED_IMAGE_SIZE);
+        assert_eq!(report.console_model, "Old 3DS (CTR)");
+    }
+
+    #[test]
+    fn rejects_a_trimmed_image_if_a_partition_is_missing() {
+        let mut prefix = fake_nand_prefix();
+        set_declared_ncsd_sectors(&mut prefix, 0x40);
+        // Move the second partition past the actual 0x12-sector file while
+        // keeping it inside the logical NCSD capacity.
+        prefix[0x128..0x12C].copy_from_slice(&0x20u32.to_le_bytes());
+        let header_copy = prefix[..0x200].to_vec();
+        let essential = &mut prefix[ESSENTIAL_OFFSET..ESSENTIAL_OFFSET + ESSENTIAL_SIZE];
+        essential[EXEFS_HEADER_SIZE..EXEFS_HEADER_SIZE + 0x200].copy_from_slice(&header_copy);
+        let digest = Sha256::digest(&header_copy);
+        let hash_start = 0xC0 + 9 * 0x20;
+        essential[hash_start..hash_start + 0x20].copy_from_slice(&digest);
+
+        let error = parse_prefix("NAND.bin", PREFIX_SIZE as u64, &prefix).unwrap_err();
+        assert!(error.contains("extends beyond the supplied image"));
+    }
+
     fn temp_dir() -> PathBuf {
         let mut random = [0u8; 8];
         getrandom::fill(&mut random).unwrap();
@@ -769,7 +891,9 @@ mod tests {
             "NAND.bin",
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
         ).unwrap();
-        writer.write_all(&fake_nand_prefix()).unwrap();
+        let mut nand = fake_nand_prefix();
+        set_declared_ncsd_sectors(&mut nand, 0x40);
+        writer.write_all(&nand).unwrap();
         let archive = writer.finish().unwrap().into_inner();
         fs::write(&zip_path, archive).unwrap();
 
@@ -788,6 +912,7 @@ mod tests {
         let directory = temp_dir();
         let zip_path = directory.join("NAND.zip");
         let mut nand = fake_nand_prefix();
+        set_declared_ncsd_sectors(&mut nand, 0x40);
         let essential = nand[ESSENTIAL_OFFSET..PREFIX_SIZE].to_vec();
         nand[ESSENTIAL_OFFSET..PREFIX_SIZE].fill(0);
 
@@ -802,6 +927,29 @@ mod tests {
         let data_dir = directory.join("appdata");
         fs::create_dir_all(&data_dir).unwrap();
         let report = import_nand_backup(&zip_path, &data_dir).unwrap();
+        assert_eq!(report.serial_number, "CTR1234567");
+        assert_eq!(
+            fs::metadata(data_dir.join("sysdata/LocalFriendCodeSeed_B")).unwrap().len(),
+            0x110
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn imports_a_raw_nand_with_a_sibling_essential_backup() {
+        let directory = temp_dir();
+        let nand = directory.join("NAND.bin");
+        let mut image = fake_nand_prefix();
+        set_declared_ncsd_sectors(&mut image, 0x40);
+        let essential = image[ESSENTIAL_OFFSET..PREFIX_SIZE].to_vec();
+        image[ESSENTIAL_OFFSET..PREFIX_SIZE].fill(0);
+        fs::write(&nand, image).unwrap();
+        fs::write(directory.join("essential.exefs"), essential).unwrap();
+
+        let data_dir = directory.join("appdata");
+        fs::create_dir_all(&data_dir).unwrap();
+        let report = import_nand_backup(&nand, &data_dir).unwrap();
         assert_eq!(report.serial_number, "CTR1234567");
         assert_eq!(
             fs::metadata(data_dir.join("sysdata/LocalFriendCodeSeed_B")).unwrap().len(),
