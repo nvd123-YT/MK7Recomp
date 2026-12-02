@@ -1540,8 +1540,10 @@ fn compile_pipeline(
             .src_alpha_blend_factor(equation.src_alpha_blend_factor)
             .dst_alpha_blend_factor(equation.dst_alpha_blend_factor);
     }
-    let attachments = [attachment];
-    let mut blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
+    let color_attachments = [attachment];
+    let color_attachments: &[vk::PipelineColorBlendAttachmentState] =
+        if key.fragment[30] != 0 { &[] } else { &color_attachments };
+    let mut blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(color_attachments);
     if let Some(op) = key.logic_op {
         blend = blend.logic_op_enable(true).logic_op(logic_op(op));
     }
@@ -1571,10 +1573,10 @@ fn compile_pipeline(
         dynamic_states.extend([vk::DynamicState::LOGIC_OP_ENABLE_EXT, vk::DynamicState::LOGIC_OP_EXT]);
     }
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-    let color_formats = [COLOR_FORMAT];
+    let color_formats: &[vk::Format] = if key.fragment[30] != 0 { &[] } else { &[COLOR_FORMAT] };
     let depth_format = if key.depth { depth_format } else { vk::Format::UNDEFINED };
     let mut rendering = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
+        .color_attachment_formats(color_formats)
         .depth_attachment_format(depth_format)
         .stencil_attachment_format(depth_format);
     let info = vk::GraphicsPipelineCreateInfo::default()
@@ -2170,23 +2172,31 @@ impl Hardware {
         // SAFETY: plain object creation on our device, and a barrier into
         // the command buffer being recorded
         unsafe {
-            let image = self
-                .device
-                .create_image(
-                    &vk::ImageCreateInfo::default()
-                        .image_type(vk::ImageType::TYPE_2D)
-                        .format(format)
-                        .extent(vk::Extent3D { width, height, depth: 1 })
-                        .mip_levels(levels)
-                        .array_layers(1)
-                        .samples(vk::SampleCountFlags::TYPE_1)
-                        .tiling(vk::ImageTiling::OPTIMAL)
-                        .usage(usage)
-                        .sharing_mode(vk::SharingMode::EXCLUSIVE)
-                        .initial_layout(vk::ImageLayout::UNDEFINED),
-                    None,
-                )
-                .map_err(vk_error("create an image"))?;
+            // Color surfaces are also viewed as R32_UINT while PICA shadow
+            // passes atomically update their packed depth/intensity words.
+            // Vulkan requires a mutable image and an explicit compatible-view list.
+            let storage_compatible = format == COLOR_FORMAT
+                && aspect == vk::ImageAspectFlags::COLOR
+                && usage.contains(vk::ImageUsageFlags::STORAGE);
+            let view_formats = [format, vk::Format::R32_UINT];
+            let mut format_list = vk::ImageFormatListCreateInfo::default().view_formats(&view_formats);
+            let mut image_info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(format)
+                .extent(vk::Extent3D { width, height, depth: 1 })
+                .mip_levels(levels)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(usage)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED);
+            if storage_compatible {
+                image_info = image_info
+                    .flags(vk::ImageCreateFlags::MUTABLE_FORMAT)
+                    .push_next(&mut format_list);
+            }
+            let image = self.device.create_image(&image_info, None).map_err(vk_error("create an image"))?;
             let requirements = self.device.get_image_memory_requirements(image);
             // what was made goes again when a later step fails
             let memory = match self.allocate(requirements, vk::MemoryPropertyFlags::DEVICE_LOCAL) {
@@ -2217,6 +2227,26 @@ impl Hardware {
                     return Err(error);
                 }
             };
+            let storage_view = if storage_compatible {
+                match self.device.create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(vk::Format::R32_UINT)
+                        .subresource_range(range),
+                    None,
+                ) {
+                    Ok(view) => view,
+                    Err(error) => {
+                        self.device.destroy_image_view(view, None);
+                        self.device.destroy_image(image, None);
+                        self.device.free_memory(memory, None);
+                        return Err(format!("create an R32_UINT shadow view: {error}"));
+                    }
+                }
+            } else {
+                vk::ImageView::null()
+            };
             let barrier = [vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::NONE)
                 .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
@@ -2226,7 +2256,7 @@ impl Hardware {
                 .image(image)
                 .subresource_range(range)];
             self.device.cmd_pipeline_barrier2(self.commands, &vk::DependencyInfo::default().image_memory_barriers(&barrier));
-            Ok(Image { image, memory, view })
+            Ok(Image { image, memory, view, storage_view })
         }
     }
 
@@ -2297,13 +2327,16 @@ impl Hardware {
                 self.commands,
                 &vk::DependencyInfo::default().image_memory_barriers(&barrier),
             );
-            Ok(Image { image, memory, view })
+            Ok(Image { image, memory, view, storage_view: vk::ImageView::null() })
         }
     }
 
     fn destroy_image(&self, image: &Image) {
         // SAFETY: only called once the GPU is done with the image
         unsafe {
+            if image.storage_view != vk::ImageView::null() {
+                self.device.destroy_image_view(image.storage_view, None);
+            }
             self.device.destroy_image_view(image.view, None);
             self.device.destroy_image(image.image, None);
             self.device.free_memory(image.memory, None);
