@@ -67,6 +67,7 @@ pub fn inspect_nand_backup(path: &Path) -> Result<NandBackupReport, String> {
         let mut prefix = vec![0u8; PREFIX_SIZE];
         file.read_exact(&mut prefix)
             .map_err(|error| format!("could not read NAND backup header: {error}"))?;
+        overlay_sibling_essential(path, &mut prefix)?;
         (path.file_name().and_then(|name| name.to_str()).unwrap_or("NAND image").to_owned(), file_size, prefix)
     };
 
@@ -565,8 +566,42 @@ fn read_prefix_again(path: &Path, image_name: &str) -> Result<Vec<u8>, String> {
     } else {
         let mut prefix = vec![0u8; PREFIX_SIZE];
         file.read_exact(&mut prefix).map_err(|error| format!("could not reread NAND prefix: {error}"))?;
+        overlay_sibling_essential(path, &mut prefix)?;
         Ok(prefix)
     }
+}
+
+/// Allows a raw GodMode9 NAND dump to use the separately exported
+/// essential.exefs file beside nand.bin, matching the ZIP import behavior.
+fn overlay_sibling_essential(path: &Path, prefix: &mut [u8]) -> Result<(), String> {
+    let parent = path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let mut selected = None;
+    for entry in fs::read_dir(parent)
+        .map_err(|error| format!("could not inspect the NAND backup folder: {error}"))?
+    {
+        let entry = entry.map_err(|error| format!("could not inspect a NAND sidecar file: {error}"))?;
+        if entry.file_name().to_str().is_some_and(|name| name.eq_ignore_ascii_case("essential.exefs")) {
+            if selected.replace(entry.path()).is_some() {
+                return Err("the NAND backup folder contains more than one essential.exefs file".to_owned());
+            }
+        }
+    }
+    let Some(essential_path) = selected else {
+        return Ok(());
+    };
+    let size = fs::metadata(&essential_path)
+        .map_err(|error| format!("could not inspect essential.exefs: {error}"))?
+        .len();
+    if size != ESSENTIAL_SIZE as u64 {
+        return Err(format!("essential.exefs must be exactly 0x{ESSENTIAL_SIZE:X} bytes"));
+    }
+    let mut essential = File::open(&essential_path)
+        .map_err(|error| format!("could not open essential.exefs: {error}"))?;
+    essential.read_exact(&mut prefix[ESSENTIAL_OFFSET..PREFIX_SIZE])
+        .map_err(|error| format!("could not read essential.exefs: {error}"))?;
+    Ok(())
 }
 fn validate_essential(essential: &[u8]) -> Result<(), String> {
     if essential.len() != ESSENTIAL_SIZE {
@@ -853,6 +888,28 @@ mod tests {
         let data_dir = directory.join("appdata");
         fs::create_dir_all(&data_dir).unwrap();
         let report = import_nand_backup(&zip_path, &data_dir).unwrap();
+        assert_eq!(report.serial_number, "CTR1234567");
+        assert_eq!(
+            fs::metadata(data_dir.join("sysdata/LocalFriendCodeSeed_B")).unwrap().len(),
+            0x110
+        );
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn imports_a_raw_nand_with_a_sibling_essential_backup() {
+        let directory = temp_dir();
+        let nand = directory.join("NAND.bin");
+        let mut image = fake_nand_prefix();
+        let essential = image[ESSENTIAL_OFFSET..PREFIX_SIZE].to_vec();
+        image[ESSENTIAL_OFFSET..PREFIX_SIZE].fill(0);
+        fs::write(&nand, image).unwrap();
+        fs::write(directory.join("essential.exefs"), essential).unwrap();
+
+        let data_dir = directory.join("appdata");
+        fs::create_dir_all(&data_dir).unwrap();
+        let report = import_nand_backup(&nand, &data_dir).unwrap();
         assert_eq!(report.serial_number, "CTR1234567");
         assert_eq!(
             fs::metadata(data_dir.join("sysdata/LocalFriendCodeSeed_B")).unwrap().len(),
