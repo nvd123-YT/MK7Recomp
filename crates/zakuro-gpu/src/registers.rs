@@ -68,7 +68,7 @@ pub const REG_FRAMEBUFFER_DIMENSIONS: usize = 0x011E;
 /// GPUREG_SHADOW, two PICA float1.5.10 values: constant (low) and linear (high).
 pub const REG_SHADOW_CONFIG: usize = 0x0130;
 /// low three bits of GPUREG_COLOR_OPERATION select the fragment operation mode.
-pub const FRAGMENT_OPERATION_MASK: u32 = 0x7;
+pub const FRAGMENT_OPERATION_MASK: u32 = 0x3;
 pub const FRAGMENT_OPERATION_SHADOW: u32 = 3;
 
 // -- vertex attribute fetching ---------------------------------------------
