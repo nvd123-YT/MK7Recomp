@@ -1734,7 +1734,7 @@ pub struct Hardware {
     /// uploads waiting for a barrier before anything reads them.
     uploads: bool,
     /// the color and depth surfaces being rendered into.
-    rendering: Option<(usize, Option<usize>)>,
+    rendering: Option<(usize, Option<usize>, bool)>,
     /// what the draws do for frame interpolation.
     pub(crate) pass: Pass,
     /// whether draws go into twins at all, which frame interpolation turns
@@ -2549,7 +2549,7 @@ impl Hardware {
         let draws = std::mem::take(&mut self.twin_draws);
         let mut into = None;
         for recorded in &draws {
-            let buffers = (recorded.color, recorded.depth);
+            let buffers = (recorded.color, recorded.depth, recorded.shadow_rendering);
             if into != Some(buffers) {
                 if into.take().is_some() {
                     // SAFETY: begun below in this command buffer
@@ -2566,10 +2566,18 @@ impl Hardware {
                     },
                     None => None,
                 };
-                self.begin_rendering_into(recorded.color, color, depth);
+                self.begin_rendering_into(recorded.color, color, depth, recorded.shadow_rendering);
                 into = Some(buffers);
             }
             self.record(recorded);
+            if recorded.shadow_rendering {
+                // A subsequent shadow draw may touch the same texels.
+                // Serialize storage-image atomics between render scopes.
+                unsafe { self.device.cmd_end_rendering(self.commands) };
+                self.unfenced = true;
+                self.barrier();
+                into = None;
+            }
         }
         if into.is_some() {
             // SAFETY: begun above in this command buffer
@@ -4718,15 +4726,21 @@ impl Hardware {
         }
     }
 
-    fn begin_rendering(&mut self, color: usize, depth: Option<usize>) {
+    fn begin_rendering(&mut self, color: usize, depth: Option<usize>, shadow_rendering: bool) {
         let views = (self.surfaces[color].image.view, depth.map(|d| self.surfaces[d].image.view));
-        self.begin_rendering_into(color, views.0, views.1);
-        self.rendering = Some((color, depth));
+        self.begin_rendering_into(color, views.0, views.1, shadow_rendering);
+        self.rendering = Some((color, depth, shadow_rendering));
     }
 
-    /// begins rendering into views the size of a color surface, its own
-    /// image and its depth surface's or their twins.
-    fn begin_rendering_into(&mut self, color: usize, color_view: vk::ImageView, depth_view: Option<vk::ImageView>) {
+    /// Begins rendering into a color/depth target, or into no attachments
+    /// for a PICA shadow pass that writes through its R32_UINT storage view.
+    fn begin_rendering_into(
+        &mut self,
+        color: usize,
+        color_view: vk::ImageView,
+        depth_view: Option<vk::ImageView>,
+        shadow_rendering: bool,
+    ) {
         self.renderings += 1;
         let surface = &self.surfaces[color];
         let area = vk::Rect2D {
@@ -4741,8 +4755,13 @@ impl Hardware {
                 .store_op(vk::AttachmentStoreOp::STORE)
         };
         let colors = [attachment(color_view)];
-        let depth_attachment = depth_view.map(attachment);
-        let mut info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&colors);
+        let color_attachments: &[vk::RenderingAttachmentInfo] =
+            if shadow_rendering { &[] } else { &colors };
+        let depth_attachment = if shadow_rendering { None } else { depth_view.map(attachment) };
+        let mut info = vk::RenderingInfo::default()
+            .render_area(area)
+            .layer_count(1)
+            .color_attachments(color_attachments);
         if let Some(depth_attachment) = &depth_attachment {
             info = info.depth_attachment(depth_attachment).stencil_attachment(depth_attachment);
         }
