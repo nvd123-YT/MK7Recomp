@@ -241,19 +241,12 @@ vec4 sample_cube(vec3 direction) {
 // Texture decoding reverses RGBA8 bytes for color use; put them back in their
 // original little-endian order before extracting the packed depth and stencil.
 uint shadow_pixel(ivec2 coordinate) {
+    // PICA stores shadow texels as depth-high, depth-middle, depth-low,
+    // intensity. The RGBA8 sample view presents the same bytes as a
+    // little-endian uint, matching the R32_UINT storage view.
     vec4 rgba = texelFetch(texture0, coordinate, 0);
     uvec4 bytes = uvec4(round(rgba * 255.0));
-    return bytes.a | (bytes.b << 8u) | (bytes.g << 16u) | (bytes.r << 24u);
-}
-
-// The normal RGBA8 view exposes guest byte order as R,G,B,A. R32_UINT
-// sees those same bytes as a little-endian word, the byte-reversed packed
-// PICA value. Keep conversion here so normal texture sampling stays unchanged.
-uint reverse_shadow_bytes(uint value) {
-    return ((value & 0x000000FFu) << 24u)
-         | ((value & 0x0000FF00u) << 8u)
-         | ((value & 0x00FF0000u) >> 8u)
-         | ((value & 0xFF000000u) >> 24u);
+    return bytes.r | (bytes.g << 8u) | (bytes.b << 16u) | (bytes.a << 24u);
 }
 
 uint update_shadow(uint pixel, uint depth, uint intensity) {
@@ -961,9 +954,7 @@ void main() {
         // nearest-depth/minimum-intensity update with an atomic compare-swap.
         uint old_storage = imageLoad(shadow_buffer, image_coord).r;
         for (;;) {
-            uint old_pixel = reverse_shadow_bytes(old_storage);
-            uint new_pixel = update_shadow(old_pixel, depth, intensity);
-            uint new_storage = reverse_shadow_bytes(new_pixel);
+            uint new_storage = update_shadow(old_storage, depth, intensity);
             uint observed = imageAtomicCompSwap(shadow_buffer, image_coord, old_storage, new_storage);
             if (observed == old_storage) {
                 break;
