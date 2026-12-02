@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: release tag to publish (for example v1.0.9)
+        description: release tag to publish (for example v1.1.0)
         required: true
       build_ref:
         description: branch, tag, or commit to build; use main for the current release source
