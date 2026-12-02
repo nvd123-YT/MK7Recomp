@@ -27,10 +27,13 @@ The PICA200 shadow-texture behavior in `crates/zakuro-gpu/shaders/raster.frag`
 was adapted with reference to Azahar's PICA shader and register implementation,
 including:
 
-- `src/video_core/shader/generator/glsl_fs_shader_gen.cpp` (Shadow2D and ShadowCube coordinate transforms, depth comparison, and filtering)
+- `src/video_core/shader/generator/glsl_fs_shader_gen.cpp` (Shadow2D and ShadowCube coordinate transforms, depth comparison, filtering, and packed shadow-map updates)
 - `src/video_core/pica/regs_texturing.h` (PICA texture-type and shadow-register bitfields)
+- `src/video_core/pica/regs_framebuffer.h` (fragment-operation modes and shadow bias registers)
+- `src/video_core/renderer_software/sw_framebuffer.cpp` (D24S8 shadow-map byte order and update semantics)
 - `src/video_core/renderer_opengl/gl_rasterizer.cpp`
-- `src/video_core/renderer_vulkan/vk_rasterizer.cpp` (special texture binding)
+- `src/video_core/renderer_vulkan/vk_rasterizer.cpp` (shadow-pass attachment handling)
+- `src/video_core/renderer_vulkan/vk_texture_runtime.cpp` (R32_UINT storage view for shadow-map image atomics)
 
 The referenced Azahar shader and renderer sources are licensed under
 GPL-3.0-or-later; the PICA register header is GPL-2.0-or-later. These terms are
