@@ -787,13 +787,17 @@ mod tests {
     }
 
     #[test]
-    fn accepts_a_trimmed_image_when_all_ncsd_partitions_are_present() {
+    fn accepts_an_old_2ds_sized_trimmed_image_when_all_ncsd_partitions_are_present() {
+        // The issue report is a 988,807,168-byte GodMode9 minsize dump.
+        // Simulate a logical NCSD capacity that exceeds the file, while all
+        // partition end offsets remain inside the supplied image.
+        const TRIMMED_IMAGE_SIZE: u64 = 988_807_168;
         let mut prefix = fake_nand_prefix();
-        // Header declares 0x40 sectors, while this valid minsize image carries
-        // 0x12 sectors. Both NCSD partitions end within the actual image.
-        set_declared_ncsd_sectors(&mut prefix, 0x40);
-        let report = parse_prefix("NAND.bin", PREFIX_SIZE as u64, &prefix).unwrap();
-        assert_eq!(report.image_size, PREFIX_SIZE as u64);
+        let declared_sectors = (TRIMMED_IMAGE_SIZE / SECTOR_SIZE + 0x1000) as u32;
+        set_declared_ncsd_sectors(&mut prefix, declared_sectors);
+
+        let report = parse_prefix("NAND.bin", TRIMMED_IMAGE_SIZE, &prefix).unwrap();
+        assert_eq!(report.image_size, TRIMMED_IMAGE_SIZE);
         assert_eq!(report.console_model, "Old 3DS (CTR)");
     }
 
