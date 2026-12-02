@@ -168,10 +168,14 @@ fn parse_prefix(image_name: &str, image_size: u64, prefix: &[u8]) -> Result<Nand
     let declared_sectors = u32::from_le_bytes(ncsd[0x104..0x108].try_into().unwrap()) as u64;
     let declared_bytes = declared_sectors.checked_mul(SECTOR_SIZE)
         .ok_or_else(|| "NAND image size overflows".to_owned())?;
-    if declared_bytes > image_size || declared_bytes < PREFIX_SIZE as u64 {
-        return Err("the NAND image is truncated or its NCSD size is invalid".to_owned());
+    // NCSD media_size describes the logical medium capacity, not necessarily
+    // the length of a GodMode9 minsize/trimmed dump. Accept a shorter image
+    // when every declared partition is actually present in the file.
+    if declared_bytes < PREFIX_SIZE as u64 || declared_bytes > MAX_IMAGE_SIZE {
+        return Err("the NAND image has an invalid NCSD media size".to_owned());
     }
 
+    let available_sectors = image_size / SECTOR_SIZE;
     let mut last_end = 0u64;
     let mut partitions = 0usize;
     let mut firm_partitions = 0usize;
@@ -192,6 +196,11 @@ fn parse_prefix(image_name: &str, image_size: u64, prefix: &[u8]) -> Result<Nand
             .ok_or_else(|| "NAND partition size overflows".to_owned())?;
         if end > declared_sectors {
             return Err("a NAND partition extends beyond the declared image size".to_owned());
+        }
+        if end > available_sectors {
+            return Err(format!(
+                "NAND partition {index} extends beyond the supplied image; the dump is truncated"
+            ));
         }
         last_end = end;
         partitions += 1;
@@ -737,6 +746,48 @@ mod tests {
             essential[hash_start..hash_start + 0x20].copy_from_slice(&digest);
         }
         prefix
+    }
+
+    fn set_declared_ncsd_sectors(prefix: &mut [u8], sectors: u32) {
+        let header = &mut prefix[..0x200];
+        header[0x104..0x108].copy_from_slice(&sectors.to_le_bytes());
+        let header_copy = header.to_vec();
+
+        let essential = &mut prefix[ESSENTIAL_OFFSET..ESSENTIAL_OFFSET + ESSENTIAL_SIZE];
+        essential[EXEFS_HEADER_SIZE..EXEFS_HEADER_SIZE + 0x200].copy_from_slice(&header_copy);
+        // nand_hdr is ExeFS entry zero; refresh its corresponding integrity hash.
+        let digest = Sha256::digest(&header_copy);
+        let hash_start = 0xC0 + 9 * 0x20;
+        essential[hash_start..hash_start + 0x20].copy_from_slice(&digest);
+    }
+
+    #[test]
+    fn accepts_a_trimmed_image_when_all_ncsd_partitions_are_present() {
+        let mut prefix = fake_nand_prefix();
+        // Header declares 0x40 sectors, while this valid minsize image carries
+        // 0x12 sectors. Both NCSD partitions end within the actual image.
+        set_declared_ncsd_sectors(&mut prefix, 0x40);
+        let report = parse_prefix("NAND.bin", PREFIX_SIZE as u64, &prefix).unwrap();
+        assert_eq!(report.image_size, PREFIX_SIZE as u64);
+        assert_eq!(report.console_model, "Old 3DS (CTR)");
+    }
+
+    #[test]
+    fn rejects_a_trimmed_image_if_a_partition_is_missing() {
+        let mut prefix = fake_nand_prefix();
+        set_declared_ncsd_sectors(&mut prefix, 0x40);
+        // Move the second partition past the actual 0x12-sector file while
+        // keeping it inside the logical NCSD capacity.
+        prefix[0x128..0x12C].copy_from_slice(&0x20u32.to_le_bytes());
+        let header_copy = prefix[..0x200].to_vec();
+        let essential = &mut prefix[ESSENTIAL_OFFSET..ESSENTIAL_OFFSET + ESSENTIAL_SIZE];
+        essential[EXEFS_HEADER_SIZE..EXEFS_HEADER_SIZE + 0x200].copy_from_slice(&header_copy);
+        let digest = Sha256::digest(&header_copy);
+        let hash_start = 0xC0 + 9 * 0x20;
+        essential[hash_start..hash_start + 0x20].copy_from_slice(&digest);
+
+        let error = parse_prefix("NAND.bin", PREFIX_SIZE as u64, &prefix).unwrap_err();
+        assert!(error.contains("extends beyond the supplied image"));
     }
 
     fn temp_dir() -> PathBuf {
