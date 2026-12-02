@@ -227,7 +227,7 @@ struct Set {
 /// the bindings of the draws' descriptor set, three textures, the
 /// uniforms, the tables, then the program, its uniforms and the inputs of
 /// a draw the GPU shades.
-const BINDINGS: usize = 9;
+const BINDINGS: usize = 10;
 
 /// a vertex array a draw read, what memory gave to tell whether something
 /// wrote over it since, and where the heap has it once it was seen the
@@ -262,6 +262,9 @@ struct Recorded {
     samplers: [vk::Sampler; 3],
     cube_view: vk::ImageView,
     cube_sampler: vk::Sampler,
+    /// storage view of the guest color surface for PICA shadow-map writes.
+    shadow_view: vk::ImageView,
+    shadow_rendering: bool,
     uniforms: u64,
     tables: u64,
     /// what the vertex shader reads, for a draw the GPU shades.
@@ -427,6 +430,8 @@ struct Image {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    /// R32_UINT view of compatible RGBA8 images, used for atomic PICA shadow updates.
+    storage_view: vk::ImageView,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1082,7 +1087,7 @@ struct PipelineKey {
 
 /// the fragment shader's specialization constants, as raster.frag numbers
 /// them, the last one making it the generic shader.
-const FRAGMENT_CONSTANTS: usize = 30;
+const FRAGMENT_CONSTANTS: usize = 31;
 
 /// the generic fragment shader's specialization, which reads what the
 /// others have as constants from the draw's registers.
@@ -1101,6 +1106,7 @@ fn generic(fragment: &[u32; FRAGMENT_CONSTANTS]) -> [u32; FRAGMENT_CONSTANTS] {
     generic[25] = fragment[25] & 0x400;
     generic[26] = fragment[26];
     generic[28] = fragment[28] & WRITES_DEPTH;
+    generic[30] = fragment[30];
     generic
 }
 
@@ -1131,12 +1137,15 @@ fn generic_keys(shades: bool) -> Vec<PipelineKey> {
             for lighting in [0, 1] {
                 for procedural in [0, 0x400] {
                     for writes in [0, WRITES_DEPTH] {
+                    for shadow in [0, 1] {
                         let mut fragment = GENERIC;
                         fragment[25] = procedural;
                         fragment[26] = lighting;
                         fragment[28] = writes;
-                        keys.push(PipelineKey { blend: None, logic_op: None, mask: 0xF, depth, vertex, fragment });
+                        fragment[30] = shadow;
+                        keys.push(PipelineKey { blend: None, logic_op: None, mask: 0xF, depth: depth && shadow == 0, vertex, fragment });
                     }
+                }
                 }
             }
         }
