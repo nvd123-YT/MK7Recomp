@@ -1833,10 +1833,12 @@ impl Hardware {
                         .descriptor_type(match binding {
                             0..=2 | 8 => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                             3 => vk::DescriptorType::UNIFORM_BUFFER,
-                            _ => vk::DescriptorType::STORAGE_BUFFER,
+                            9 => vk::DescriptorType::STORAGE_IMAGE,
+                            4..=7 => vk::DescriptorType::STORAGE_BUFFER,
+                            _ => unreachable!("descriptor binding {binding}"),
                         })
                         .descriptor_count(1)
-                        .stage_flags(if binding < 5 || binding == 8 { vk::ShaderStageFlags::FRAGMENT } else { vk::ShaderStageFlags::VERTEX })
+                        .stage_flags(if binding < 5 || binding == 8 || binding == 9 { vk::ShaderStageFlags::FRAGMENT } else { vk::ShaderStageFlags::VERTEX })
                 })
                 .collect();
             let set_layout = device
@@ -1898,8 +1900,8 @@ impl Hardware {
                 ring: unmade(),
                 in_flight: VecDeque::with_capacity(IN_FLIGHT),
                 free: spares.into_iter().map(|(commands, fence)| Frame { commands, fence, ring: unmade(), pending: None }).collect(),
-                blank: Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null() },
-                blank_cube: Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null() },
+                blank: Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null(), storage_view: vk::ImageView::null() },
+                blank_cube: Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null(), storage_view: vk::ImageView::null() },
                 _shared: shared,
                 direct,
                 device,
@@ -2038,7 +2040,7 @@ impl Hardware {
                 1,
                 1,
                 COLOR_FORMAT,
-                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::STORAGE,
                 vk::ImageAspectFlags::COLOR,
             )?;
             hardware.blank_cube = hardware.image_cube_levels(
@@ -4530,6 +4532,9 @@ impl Hardware {
             .sampler(r.cube_sampler)
             .image_view(r.cube_view)
             .image_layout(vk::ImageLayout::GENERAL)];
+        let shadow_info = [vk::DescriptorImageInfo::default()
+            .image_view(r.shadow_view)
+            .image_layout(vk::ImageLayout::GENERAL)];
         let uniform_info = [vk::DescriptorBufferInfo::default().buffer(self.ring.buffer).offset(r.uniforms).range(UNIFORM_SIZE)];
         let tables_info = [vk::DescriptorBufferInfo::default().buffer(self.ring.buffer).offset(r.tables).range(TABLES_SIZE)];
         let vertex_infos = r.shaded.map(|staged| {
@@ -4549,6 +4554,7 @@ impl Hardware {
             *slot = Some([vk::Handle::as_raw(view), vk::Handle::as_raw(sampler), 0]);
         }
         bound[8] = Some([vk::Handle::as_raw(r.cube_view), vk::Handle::as_raw(r.cube_sampler), 0]);
+        bound[9] = Some([vk::Handle::as_raw(r.shadow_view), 0, 0]);
         bound[3] = Some([vk::Handle::as_raw(self.ring.buffer), r.uniforms, UNIFORM_SIZE]);
         bound[4] = Some([vk::Handle::as_raw(self.ring.buffer), r.tables, TABLES_SIZE]);
         if let Some(infos) = &vertex_infos {
@@ -4568,6 +4574,7 @@ impl Hardware {
                 (0..=2, _) => write.descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&image_infos[binding]),
                 (3, _) => write.descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&uniform_info),
                 (8, _) => write.descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&cube_info),
+                (9, _) => write.descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&shadow_info),
                 (4, _) => write.descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&tables_info),
                 (_, Some(infos)) => write.descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&infos[binding - 5]),
                 (_, None) => unreachable!("bound only for a draw the GPU shades"),
