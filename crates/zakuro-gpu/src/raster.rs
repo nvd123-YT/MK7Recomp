@@ -2690,6 +2690,9 @@ struct DrawState<'a> {
     target: ColorTarget,
     depth_map: DepthMap,
     depth_stencil: Option<DepthStencil>,
+    /// PICA fragment-operation Shadow writes packed D24S8 into the color target.
+    shadow_rendering: bool,
+    shadow_bias: (f32, f32),
     tex_env: &'a crate::tev::TexEnv,
     alpha_test: Option<AlphaTest>,
     blend: Option<crate::blend::Blend>,
@@ -2732,6 +2735,32 @@ impl DrawState<'_> {
             fog_table: self.fog_table,
         }
     }
+}
+
+/// updates a packed PICA D24S8 shadow-map texel. The three depth bytes are
+/// big-endian and the fourth byte is the shadow intensity.
+fn update_shadow_pixel(pixel: &mut [u8], depth: f32, intensity: u8, bias: (f32, f32)) -> bool {
+    debug_assert_eq!(pixel.len(), 4);
+    let depth = (depth.clamp(0.0, 1.0) * 16_777_215.0) as u32;
+    let reference_depth = (u32::from(pixel[0]) << 16) | (u32::from(pixel[1]) << 8) | u32::from(pixel[2]);
+    if depth >= reference_depth {
+        return false;
+    }
+
+    if intensity == 0 {
+        let bytes = depth.to_be_bytes();
+        pixel[..3].copy_from_slice(&bytes[1..]);
+        return true;
+    }
+
+    let denominator = bias.0 + bias.1 * depth as f32 / reference_depth as f32;
+    let divisor = if denominator.abs() < 1.0e-20 { 1.0e-20 } else { denominator };
+    let updated_intensity = (f32::from(intensity) / divisor).clamp(0.0, 255.0) as u8;
+    if updated_intensity >= pixel[3] {
+        return false;
+    }
+    pixel[3] = updated_intensity;
+    true
 }
 
 /// rasterizes one triangle, texturing and the combiners, then the alpha,
@@ -2914,6 +2943,16 @@ fn fill_triangle(
             }
             if let Some(fog) = &state.fog {
                 fog.apply(&mut rgba, depth);
+            }
+
+            // PICA shadow mode bypasses ordinary depth/stencil and color
+            // blending. It writes the green TEV output as D24S8 intensity.
+            if state.shadow_rendering {
+                let Some(surface) = color_surface.as_deref_mut() else { continue };
+                if update_shadow_pixel(surface.at(index), depth, rgba[1], state.shadow_bias) {
+                    stats.written += 1;
+                }
+                continue;
             }
 
             if let (Some(buffer), Some((stored_depth, stored_stencil)), Some(surface)) =
@@ -3442,6 +3481,10 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
     let tex_env = resources.tex_env.read(registers);
     // the lighting only matters to a draw whose combiners read it.
     let lighting = if tex_env.reads_lighting() { resources.lighting.read(registers) } else { None };
+    let shadow_bias = (
+        crate::lighting::pica_float(registers[REG_SHADOW_CONFIG] & 0xFFFF, 10, 5),
+        crate::lighting::pica_float(registers[REG_SHADOW_CONFIG] >> 16, 10, 5),
+    );
     let state = DrawState {
         target: ColorTarget {
             addr: target_addr,
@@ -3452,10 +3495,16 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
             buffer_width,
             buffer_height,
             format: target_format,
-            write: std::array::from_fn(|channel| color_writable && color_mask & (1 << channel) != 0),
+            write: if shadow_rendering {
+                [true; 4]
+            } else {
+                std::array::from_fn(|channel| color_writable && color_mask & (1 << channel) != 0)
+            },
         },
         depth_map: DepthMap::read(registers),
-        depth_stencil: DepthStencil::read(registers, memory),
+        depth_stencil: if shadow_rendering { None } else { DepthStencil::read(registers, memory) },
+        shadow_rendering,
+        shadow_bias,
         tex_env,
         alpha_test: AlphaTest::read(registers),
         blend: crate::blend::Blend::read(registers),
@@ -3640,6 +3689,36 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_map_writes_nearer_zero_intensity_depth_in_big_endian_order() {
+        let mut pixel = [0x20, 0x00, 0x00, 0xA5];
+        let depth = 0x10_0000 as f32 / 16_777_215.0;
+        assert!(update_shadow_pixel(&mut pixel, depth, 0, (1.0, 0.0)));
+        assert_eq!(pixel, [0x10, 0x00, 0x00, 0xA5]);
+    }
+
+    #[test]
+    fn shadow_map_reduces_intensity_without_changing_nearest_depth() {
+        let mut pixel = [0x20, 0x00, 0x00, 200];
+        let depth = 0x10_0000 as f32 / 16_777_215.0;
+        assert!(update_shadow_pixel(&mut pixel, depth, 100, (1.0, 0.0)));
+        assert_eq!(pixel, [0x20, 0x00, 0x00, 100]);
+    }
+
+    #[test]
+    fn shadow_map_ignores_farther_fragments_and_preserves_signed_bias() {
+        let mut pixel = [0x10, 0x00, 0x00, 100];
+        let farther = 0x20_0000 as f32 / 16_777_215.0;
+        assert!(!update_shadow_pixel(&mut pixel, farther, 50, (1.0, 0.0)));
+        assert_eq!(pixel, [0x10, 0x00, 0x00, 100]);
+
+        let nearer = 0x08_0000 as f32 / 16_777_215.0;
+        assert!(update_shadow_pixel(&mut pixel, nearer, 50, (-1.0, 0.0)));
+        assert_eq!(pixel[3], 0);
+    }
+
+
     use std::collections::HashMap;
 
     /// the varyings picked out of packed attributes one by one, the way
