@@ -1,6 +1,6 @@
 ## Version 1.1.0 changes
 
-- Fixes NAND import for trimmed GodMode9 SysNAND dumps: the NCSD media-capacity field is no longer mistaken for the actual file length when all declared partitions are present. Imports still reject missing/truncated partition data, and raw `nand.bin` imports can use a sibling `essential.exefs`.
+- Fixes NAND import for trimmed GodMode9 SysNAND dumps: the NCSD media-capacity field is no longer mistaken for the actual file length when all declared partitions are present. Imports still reject missing/truncated partition data. Raw `nand.bin` imports can use sibling `essential.exefs` and, when present, `nand.fat16.xorpad` to extract the Friends save.
 - Initializes the Gilrs controller backend after the application window receives focus, avoiding early Windows Gaming Input setup before a focused window exists and improving Bluetooth/wireless controller discovery.
 
 
