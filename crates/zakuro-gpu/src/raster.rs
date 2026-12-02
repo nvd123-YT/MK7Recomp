@@ -3370,8 +3370,15 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
     let color_buffer_raw = loc_register(registers, REG_COLOR_BUFFER_ADDRESS);
     let target_addr = memory.translate(color_buffer_raw);
     // the format sits in bits 16-18 of the register, not the low bits, the low
-    // half holds how many bytes a pixel takes.
-    let target_format = ColorFormat::from_color_buffer((registers[REG_COLOR_BUFFER_FORMAT] >> 16) & 7);
+    // half holds how many bytes a pixel takes. PICA shadow passes always use a
+    // 32-bit packed D24S8 destination, regardless of the ordinary color format.
+    let shadow_rendering =
+        registers[REG_COLOR_OPERATION] & FRAGMENT_OPERATION_MASK == FRAGMENT_OPERATION_SHADOW;
+    let target_format = if shadow_rendering {
+        ColorFormat::Rgba8
+    } else {
+        ColorFormat::from_color_buffer((registers[REG_COLOR_BUFFER_FORMAT] >> 16) & 7)
+    };
     let viewport_right = (viewport_x + viewport_width).round() as i32;
     let viewport_top = (viewport_y + viewport_height).round() as i32;
     let (buffer_width, buffer_height) = buffer_size(registers, viewport);
