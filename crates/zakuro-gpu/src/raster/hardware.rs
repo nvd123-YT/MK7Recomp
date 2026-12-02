@@ -4661,8 +4661,11 @@ impl Hardware {
             depth_write: Some(r.depth_write),
             stencil: Some((r.stencil_test, test, op, r.writable)),
             blend_constants: Some(r.blend_constants.map(f32::to_bits)),
-            blend: Some((r.blend, r.color_mask)),
-            logic_op: Some(r.logic_op),
+            // An attachment-less shadow pass has no color blend or logic
+            // state to apply. Preserve the last real color-output state so
+            // the next regular draw still emits the required dynamic commands.
+            blend: if r.shadow_rendering { self.set.blend } else { Some((r.blend, r.color_mask)) },
+            logic_op: if r.shadow_rendering { self.set.logic_op } else { Some(r.logic_op) },
         };
         let last = std::mem::replace(&mut self.set, set);
         // SAFETY: recording inside rendering, with everything the draw
