@@ -6288,8 +6288,14 @@ fn renders_on(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
         )
     };
     let push = extensions.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::khr::push_descriptor::NAME));
+    // PICA shadow passes use fragment image atomics on a mutable R32_UINT view.
+    let shadow_storage = unsafe { instance.get_physical_device_format_properties(device, vk::Format::R32_UINT) }
+        .optimal_tiling_features
+        .contains(vk::FormatFeatureFlags::STORAGE_IMAGE);
     properties.api_version >= vk::API_VERSION_1_3
         && features.depth_clamp == vk::TRUE
+        && features.fragment_stores_and_atomics == vk::TRUE
+        && shadow_storage
         && depth_format(instance, device).is_some()
         && push
 }
@@ -6356,6 +6362,7 @@ pub(crate) fn render_device(
     let features = vk::PhysicalDeviceFeatures::default()
         .depth_clamp(true)
         .logic_op(logic_ops)
+        .fragment_stores_and_atomics(true)
         .pipeline_statistics_query(statistics);
     // the cache control, to make a pipeline only when the cache on disk
     // has it, every Vulkan 1.3 device does
