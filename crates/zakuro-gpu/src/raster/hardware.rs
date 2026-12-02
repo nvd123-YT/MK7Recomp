@@ -4710,7 +4710,7 @@ impl Hardware {
             if last.blend_constants != set.blend_constants {
                 device.cmd_set_blend_constants(commands, &r.blend_constants);
             }
-            if let Some(state) = &self.blend_state.filter(|_| !r.shadow_rendering) {
+            if let Some(state) = self.blend_state.as_ref().filter(|_| !r.shadow_rendering) {
                 if last.blend != set.blend {
                     state.cmd_set_color_blend_enable(commands, 0, &[r.blend.is_some().into()]);
                     state.cmd_set_color_blend_equation(commands, 0, &[blend_equation(r.blend.unwrap_or(0))]);
