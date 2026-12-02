@@ -1137,15 +1137,27 @@ fn generic_keys(shades: bool) -> Vec<PipelineKey> {
             for lighting in [0, 1] {
                 for procedural in [0, 0x400] {
                     for writes in [0, WRITES_DEPTH] {
-                    for shadow in [0, 1] {
-                        let mut fragment = GENERIC;
-                        fragment[25] = procedural;
-                        fragment[26] = lighting;
-                        fragment[28] = writes;
-                        fragment[30] = shadow;
-                        keys.push(PipelineKey { blend: None, logic_op: None, mask: 0xF, depth: depth && shadow == 0, vertex, fragment });
+                        for shadow in [0, 1] {
+                            // Shadow pipelines have no depth attachment; avoid
+                            // creating duplicate keys for both depth variants.
+                            if shadow != 0 && depth {
+                                continue;
+                            }
+                            let mut fragment = GENERIC;
+                            fragment[25] = procedural;
+                            fragment[26] = lighting;
+                            fragment[28] = writes;
+                            fragment[30] = shadow;
+                            keys.push(PipelineKey {
+                                blend: None,
+                                logic_op: None,
+                                mask: 0xF,
+                                depth: depth && shadow == 0,
+                                vertex,
+                                fragment,
+                            });
+                        }
                     }
-                }
                 }
             }
         }
@@ -4380,14 +4392,14 @@ impl Hardware {
         let color_mask = if r[REG_COLOR_BUFFER_WRITE] != 0 { (r[REG_DEPTH_COLOR_MASK] >> 8) & 0xF } else { 0 };
         // Shadow passes have no color attachment, but their atomic writes
         // still dirty the color surface's guest-memory backing.
-        let pipeline_color_mask = if shadow_rendering { 0 } else { color_mask };
+        let mut pipeline_color_mask = if shadow_rendering { 0 } else { color_mask };
         let mask = r[REG_DEPTH_COLOR_MASK];
         let writable = r[REG_DEPTH_STENCIL_WRITE] != 0;
         let depth_test = mask & 1 != 0;
         let depth_write = writable && mask & (1 << 12) != 0;
         // the stencil's operations apply with its test's bit clear too, the
         // test then passing always, see Stencil::read
-        let stencil_test = draw.depth.is_some_and(|(_, bytes)| bytes == 4) && super::Stencil::read(r, writable).is_some();
+        let stencil_test = draw_depth.is_some_and(|(_, bytes)| bytes == 4) && super::Stencil::read(r, writable).is_some();
         let stencil_compare = match r[REG_STENCIL_TEST] & 1 {
             0 => r[REG_STENCIL_TEST] & !0x70 | 0x10,
             _ => r[REG_STENCIL_TEST],
@@ -4403,6 +4415,7 @@ impl Hardware {
             // not write them
             if logic_op == Some(LogicOp::Noop) {
                 color_mask = 0;
+                pipeline_color_mask = 0;
             }
             logic_op = None;
         }
@@ -6706,10 +6719,12 @@ mod tests {
         };
         for _ in 0..1000 {
             let mut fragment: [u32; FRAGMENT_CONSTANTS] = std::array::from_fn(|_| random());
-            // whether the draw is lit
+            // whether the draw is lit or a shadow-map pass
             fragment[26] &= 1;
+            fragment[30] &= 1;
             for vertex in [VertexStage::Placed, VertexStage::Interpreted] {
-                let key = PipelineKey { blend: None, logic_op: None, mask: 0xF, depth: random() & 1 != 0, vertex, fragment };
+                let depth = random() & 1 != 0 && fragment[30] == 0;
+                let key = PipelineKey { blend: None, logic_op: None, mask: 0xF, depth, vertex, fragment };
                 // as pipeline_for asks for it
                 assert!(made.contains(&PipelineKey { fragment: generic(&key.fragment), ..key }));
             }
