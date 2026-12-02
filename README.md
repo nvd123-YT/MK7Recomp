@@ -1,4 +1,7 @@
-## Version 1.0.8 changes
+## Version 1.0.9 changes
+
+- Initializes the Gilrs controller backend after the application window receives focus, avoiding early Windows Gaming Input setup before a focused window exists and improving Bluetooth/wireless controller discovery.
+
 
 - Ignores unmapped controller buttons reported as `Unknown`. Wheels and HID devices with extra controls no longer reach gilrs's panic-on-Unknown button lookup.
 - Adds eleven RecompLauncher known-good fingerprints (base and revision images) from the [No-Intro decrypted Nintendo 3DS DAT](https://github.com/libretro/libretro-database/blob/master/metadat/no-intro/Nintendo%20-%20Nintendo%203DS.dat) and its [decrypted digital DAT](https://github.com/libretro/libretro-database/blob/master/metadat/no-intro/Nintendo%20-%20Nintendo%203DS%20%28Digital%29.dat), covering all six supported regions: USA, Europe, Japan, Korea, Taiwan, and China. The check is an exact CRC32/size match. CIA/CCI/CXI files without a matching published fingerprint are still checked by the game's own parser and preparation step, but are not labelled as a verified cartridge dump.
@@ -169,7 +172,7 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 1.0.8 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 1.0.9 mario-kart-7-macos-arm64.zip
 ~~~
 
 For a normal user, the prebuilt packages on the Releases page are the easiest option.
@@ -178,17 +181,17 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 
 - **CI** runs on pushes and pull requests. It builds and tests the Rust workspace on Windows, macOS, and Linux. It also keeps a Windows executable as a temporary Actions artifact. Main-branch pushes run this CI without launching duplicate package builds.
 - **macOS Test Build** runs for pull requests or when started manually from Actions. The normal CI matrix already builds and tests the macOS target on main pushes.
-- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter the release tag (for example `v1.0.8`), leave `build_ref` as `main`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
+- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter the release tag (for example `v1.0.9`), leave `build_ref` as `main`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
 - For a non-publishing branch test, enter the branch name (such as `main`) in `tag` and set `publish` to `false`.
 
-### Creating version 1.0.8 on GitHub
+### Creating version 1.0.9 on GitHub
 
 1. Open the repository and select **Releases → Draft a new release**.
-2. In **Choose a tag**, type `v1.0.8`, then select **Create new tag: v1.0.8**.
-3. Set **Target** to `main` so the release tag points to the 1.0.8 implementation.
-4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.0.8`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
+2. In **Choose a tag**, type `v1.0.9`, then select **Create new tag: v1.0.9**.
+3. Set **Target** to `main` so the release tag points to the 1.0.9 implementation.
+4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.0.9`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
 
-The Rust workspace version is `1.0.8`. The matching release tag is `v1.0.8`; leave all previous version tags unchanged.
+The Rust workspace version is `1.0.9`. The matching release tag is `v1.0.9`; leave all previous version tags unchanged.
 
 ## Attribution and legal notes
 
