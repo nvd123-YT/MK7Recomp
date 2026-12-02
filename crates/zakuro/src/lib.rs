@@ -764,6 +764,10 @@ impl ApplicationHandler for App {
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             // keys let go while another window has the keyboard never come
+            // Windows Gaming Input needs an in-focus window when gilrs
+            // is created. Initialize the controller backend here, not before
+            // the winit window exists.
+            WindowEvent::Focused(true) => self.gamepads.initialize(),
             WindowEvent::Focused(false) => {
                 self.fast_forward_key = false;
                 self.blow(false);
