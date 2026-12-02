@@ -171,7 +171,7 @@ static STEPS: [f32; 2048] = {
 
 /// a PICA float with the given mantissa and exponent widths, where a zero
 /// exponent is not denormal but just the smallest one.
-fn pica_float(bits: u32, mantissa: u32, exponent: u32) -> f32 {
+pub(crate) fn pica_float(bits: u32, mantissa: u32, exponent: u32) -> f32 {
     let width = mantissa + exponent + 1;
     let sign = (bits >> (mantissa + exponent)) << 31;
     if bits & ((1 << (width - 1)) - 1) == 0 {
