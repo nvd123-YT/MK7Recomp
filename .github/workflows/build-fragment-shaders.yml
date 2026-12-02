@@ -42,7 +42,10 @@ jobs:
             crates/zakuro-gpu/shaders/raster.frag
 
       - name: Commit updated SPIR-V binaries
-        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) }}
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_BRANCH: ${{ github.head_ref }}
         run: |
           if git diff --quiet -- crates/zakuro-gpu/shaders/raster.frag.spv crates/zakuro-gpu/shaders/raster_depth.frag.spv; then
             echo "Fragment SPIR-V binaries are already up to date."
@@ -52,4 +55,8 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add crates/zakuro-gpu/shaders/raster.frag.spv crates/zakuro-gpu/shaders/raster_depth.frag.spv
           git commit -m "Rebuild Vulkan fragment shader binaries"
-          git push origin HEAD:main
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git push origin "HEAD:$HEAD_BRANCH"
+          else
+            git push origin HEAD:main
+          fi
