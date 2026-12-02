@@ -1086,14 +1086,15 @@ struct PipelineKey {
 }
 
 /// the fragment shader's specialization constants, as raster.frag numbers
-/// them, the last one making it the generic shader.
+/// them. Constant 29 selects the generic fragment shader; 30 selects PICA
+/// shadow rendering.
 const FRAGMENT_CONSTANTS: usize = 31;
 
 /// the generic fragment shader's specialization, which reads what the
 /// others have as constants from the draw's registers.
 const GENERIC: [u32; FRAGMENT_CONSTANTS] = {
     let mut constants = [0; FRAGMENT_CONSTANTS];
-    constants[FRAGMENT_CONSTANTS - 1] = 1;
+    constants[29] = 1;
     constants
 };
 
@@ -6361,7 +6362,7 @@ fn renders_on(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
     // PICA shadow passes use fragment image atomics on a mutable R32_UINT view.
     let shadow_storage = unsafe { instance.get_physical_device_format_properties(device, vk::Format::R32_UINT) }
         .optimal_tiling_features
-        .contains(vk::FormatFeatureFlags::STORAGE_IMAGE);
+        .contains(vk::FormatFeatureFlags::STORAGE_IMAGE | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC);
     properties.api_version >= vk::API_VERSION_1_3
         && features.depth_clamp == vk::TRUE
         && features.fragment_stores_and_atomics == vk::TRUE
