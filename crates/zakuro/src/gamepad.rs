@@ -47,10 +47,35 @@ fn left_out(pad: &Gamepad, reports: &[std::sync::Arc<Report>]) -> bool {
 
 impl Gamepads {
     pub fn new(buttons: PadButtons) -> Gamepads {
-        let gilrs = Gilrs::new()
-            .inspect_err(|error| log::warn!("controllers are not available, {error}"))
-            .ok();
-        Gamepads { gilrs, buttons, axis_event: None, pro: Controllers::new(), pro_held: Vec::new() }
+        Gamepads {
+            // On Windows, gilrs uses Windows Gaming Input by default. WGI
+            // needs a focused window associated with this process, but the
+            // App is built before winit creates its window. Initialize gilrs
+            // from the window's Focused(true) event instead.
+            gilrs: None,
+            buttons,
+            axis_event: None,
+            pro: Controllers::new(),
+            pro_held: Vec::new(),
+        }
+    }
+
+    /// initializes gilrs after the application's window has focus.
+    /// a failed initialization can be retried on the next focus event.
+    pub fn initialize(&mut self) {
+        if self.gilrs.is_some() {
+            return;
+        }
+        match Gilrs::new() {
+            Ok(gilrs) => {
+                for (_, pad) in gilrs.gamepads() {
+                    log::info!("controller already connected, {}", pad.name());
+                }
+                log::info!("controller input initialized");
+                self.gilrs = Some(gilrs);
+            }
+            Err(error) => log::warn!("controllers are not available, {error}"),
+        }
     }
 
     pub fn set_buttons(&mut self, buttons: PadButtons) {
@@ -282,6 +307,12 @@ mod tests {
     fn unmapped_hid_buttons_are_ignored_instead_of_reaching_gilrs_assertions() {
         assert_eq!(supported_button(Button::Unknown), None);
         assert_eq!(supported_button(Button::South), Some(Button::South));
+    }
+
+    #[test]
+    fn controller_backend_is_deferred_until_the_window_has_focus() {
+        let gamepads = Gamepads::new(PadButtons::default());
+        assert!(gamepads.gilrs.is_none());
     }
 
     #[test]
