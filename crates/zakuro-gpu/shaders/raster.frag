@@ -259,7 +259,9 @@ uint update_shadow(uint pixel, uint depth, uint intensity) {
             float constant_bias = uintBitsToFloat(units[1].w);
             float linear_bias = uintBitsToFloat(units[2].w);
             float denominator = constant_bias + linear_bias * float(depth) / float(reference_depth);
-            intensity = uint(clamp(float(intensity) / max(denominator, 1.0e-20), 0.0, 255.0));
+            // Guard a zero divisor without changing the sign of negative bias.
+            float divisor = abs(denominator) < 1.0e-20 ? 1.0e-20 : denominator;
+            intensity = uint(clamp(float(intensity) / divisor, 0.0, 255.0));
             reference_intensity = min(intensity, reference_intensity);
         }
     }
