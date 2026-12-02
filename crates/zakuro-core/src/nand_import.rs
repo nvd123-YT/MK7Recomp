@@ -577,28 +577,18 @@ fn overlay_sibling_essential(path: &Path, prefix: &mut [u8]) -> Result<(), Strin
     let parent = path.parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let mut selected = None;
-    for entry in fs::read_dir(parent)
-        .map_err(|error| format!("could not inspect the NAND backup folder: {error}"))?
-    {
-        let entry = entry.map_err(|error| format!("could not inspect a NAND sidecar file: {error}"))?;
-        if entry.file_name().to_str().is_some_and(|name| name.eq_ignore_ascii_case("essential.exefs")) {
-            if selected.replace(entry.path()).is_some() {
-                return Err("the NAND backup folder contains more than one essential.exefs file".to_owned());
-            }
-        }
-    }
-    let Some(essential_path) = selected else {
-        return Ok(());
+    let essential_path = parent.join("essential.exefs");
+    let mut essential = match File::open(&essential_path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("could not open essential.exefs: {error}")),
     };
-    let size = fs::metadata(&essential_path)
+    if essential.metadata()
         .map_err(|error| format!("could not inspect essential.exefs: {error}"))?
-        .len();
-    if size != ESSENTIAL_SIZE as u64 {
+        .len() != ESSENTIAL_SIZE as u64
+    {
         return Err(format!("essential.exefs must be exactly 0x{ESSENTIAL_SIZE:X} bytes"));
     }
-    let mut essential = File::open(&essential_path)
-        .map_err(|error| format!("could not open essential.exefs: {error}"))?;
     essential.read_exact(&mut prefix[ESSENTIAL_OFFSET..PREFIX_SIZE])
         .map_err(|error| format!("could not read essential.exefs: {error}"))?;
     Ok(())
@@ -855,7 +845,9 @@ mod tests {
             "NAND.bin",
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored),
         ).unwrap();
-        writer.write_all(&fake_nand_prefix()).unwrap();
+        let mut nand = fake_nand_prefix();
+        set_declared_ncsd_sectors(&mut nand, 0x40);
+        writer.write_all(&nand).unwrap();
         let archive = writer.finish().unwrap().into_inner();
         fs::write(&zip_path, archive).unwrap();
 
@@ -874,6 +866,7 @@ mod tests {
         let directory = temp_dir();
         let zip_path = directory.join("NAND.zip");
         let mut nand = fake_nand_prefix();
+        set_declared_ncsd_sectors(&mut nand, 0x40);
         let essential = nand[ESSENTIAL_OFFSET..PREFIX_SIZE].to_vec();
         nand[ESSENTIAL_OFFSET..PREFIX_SIZE].fill(0);
 
@@ -902,6 +895,7 @@ mod tests {
         let directory = temp_dir();
         let nand = directory.join("NAND.bin");
         let mut image = fake_nand_prefix();
+        set_declared_ncsd_sectors(&mut image, 0x40);
         let essential = image[ESSENTIAL_OFFSET..PREFIX_SIZE].to_vec();
         image[ESSENTIAL_OFFSET..PREFIX_SIZE].fill(0);
         fs::write(&nand, image).unwrap();
