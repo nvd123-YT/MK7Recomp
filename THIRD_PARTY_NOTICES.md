@@ -41,6 +41,11 @@ compatible with this project's GPL-3.0-or-later licensing. The corresponding
 upstream copyright and license notices remain applicable to any copied or
 adapted source.
 
+The adapted Vulkan path writes the packed PICA shadow map through an
+`R32_UINT` storage view with atomic updates; the original packed-depth,
+intensity, and bias semantics are based on the upstream software and shader
+implementations listed above.
+
 ## ScarletNX CSND reference
 
 The CSND service behavior was also cross-checked against [ScarletNX](https://github.com/scarletnx/ScarletNX), whose CSND implementation is GPL-3.0-or-later and identifies Azahar as its upstream reference.
