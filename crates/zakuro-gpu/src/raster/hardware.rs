@@ -1575,14 +1575,16 @@ fn compile_pipeline(
         vk::DynamicState::CULL_MODE,
         vk::DynamicState::PRIMITIVE_TOPOLOGY,
     ];
-    if dynamic.blend {
+    // Shadow pipelines have no color attachments, so do not declare color
+    // blend/logic dynamic states for them.
+    if dynamic.blend && key.fragment[30] == 0 {
         dynamic_states.extend([
             vk::DynamicState::COLOR_BLEND_ENABLE_EXT,
             vk::DynamicState::COLOR_BLEND_EQUATION_EXT,
             vk::DynamicState::COLOR_WRITE_MASK_EXT,
         ]);
     }
-    if dynamic.logic_op {
+    if dynamic.logic_op && key.fragment[30] == 0 {
         dynamic_states.extend([vk::DynamicState::LOGIC_OP_ENABLE_EXT, vk::DynamicState::LOGIC_OP_EXT]);
     }
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
@@ -4708,7 +4710,7 @@ impl Hardware {
             if last.blend_constants != set.blend_constants {
                 device.cmd_set_blend_constants(commands, &r.blend_constants);
             }
-            if let Some(state) = &self.blend_state {
+            if let Some(state) = &self.blend_state.filter(|_| !r.shadow_rendering) {
                 if last.blend != set.blend {
                     state.cmd_set_color_blend_enable(commands, 0, &[r.blend.is_some().into()]);
                     state.cmd_set_color_blend_equation(commands, 0, &[blend_equation(r.blend.unwrap_or(0))]);
