@@ -4137,6 +4137,10 @@ impl Hardware {
 
     pub(super) fn draw<M: GpuMemory>(&mut self, memory: &mut M, draw: &Draw) -> Result<(), String> {
         let pass = self.pass;
+        let shadow_rendering = draw.registers[REG_COLOR_OPERATION] & FRAGMENT_OPERATION_MASK == FRAGMENT_OPERATION_SHADOW;
+        // PICA shadow passes write the color surface as an atomic depth map;
+        // they do not attach or modify the ordinary depth/stencil buffer.
+        let draw_depth = if shadow_rendering { None } else { draw.depth };
         if pass == Pass::Twin && !self.twins {
             return Ok(());
         }
@@ -4180,7 +4184,7 @@ impl Hardware {
         // takes the draw, its first rows of memory are the window's top rows,
         // so the window goes up by the rows it lacks
         let height = self.taller(draw.target, Kind::Color(draw.format), draw.width, draw.height);
-        let height = match draw.depth {
+        let height = match draw_depth {
             Some((addr, bytes)) if self.taller(addr, Kind::Depth(bytes), draw.width, draw.height) != height => draw.height,
             _ => height,
         };
@@ -4189,7 +4193,7 @@ impl Hardware {
         let (color, depth) = loop {
             let size = (draw.width, height);
             let color = self.surface_rows(memory, draw.target, size, Kind::Color(draw.format), true, Some(rows))?;
-            let depth = match draw.depth {
+            let depth = match draw_depth {
                 Some((addr, bytes)) => Some(self.surface_rows(memory, addr, size, Kind::Depth(bytes), true, Some(rows))?),
                 None => None,
             };
@@ -4312,7 +4316,12 @@ impl Hardware {
         for (unit, base) in TEXTURE_UNIT_BASES.into_iter().enumerate() {
             // The final word carries PICA's shadow config for texture unit 0:
             // orthographic in bit 0 and the already-shifted bias in bits 1..23.
-            let shadow = if unit == 0 { r[base + 10] } else { 0 };
+            let shadow = match unit {
+                0 => r[base + 10],
+                1 => lighting::pica_float(r[REG_SHADOW_CONFIG] & 0xFFFF, 10, 5).to_bits(),
+                2 => lighting::pica_float(r[REG_SHADOW_CONFIG] >> 16, 10, 5).to_bits(),
+                _ => 0,
+            };
             words.extend([
                 r[base + 2],
                 r[base],
@@ -4327,11 +4336,17 @@ impl Hardware {
         // shading it. a w-buffer is not linear on the screen, the fragment
         // shader works that out as before
         let mapped = (depth_map.offset, depth_map.offset - depth_map.scale);
-        let (writes_depth, depth_range) = match draw.geometry {
-            _ if depth_map.w_buffer => (true, (0.0, 1.0)),
-            Geometry::Placed { .. } => (false, (0.0, 1.0)),
-            Geometry::Shaded(_) if [mapped.0, mapped.1].iter().all(|d| (0.0..=1.0).contains(d)) => (false, mapped),
-            Geometry::Shaded(_) => (true, (0.0, 1.0)),
+        let (writes_depth, depth_range) = if shadow_rendering {
+            // Shadow depth is compared in shader space rather than by a
+            // depth attachment, so always reconstruct the PICA fragment Z.
+            (true, (0.0, 1.0))
+        } else {
+            match draw.geometry {
+                _ if depth_map.w_buffer => (true, (0.0, 1.0)),
+                Geometry::Placed { .. } => (false, (0.0, 1.0)),
+                Geometry::Shaded(_) if [mapped.0, mapped.1].iter().all(|d| (0.0..=1.0).contains(d)) => (false, mapped),
+                Geometry::Shaded(_) => (true, (0.0, 1.0)),
+            }
         };
         words.extend([depth_flags, draw.lighting.is_some() as u32, depth_map.scale.to_bits(), depth_map.offset.to_bits()]);
         match draw.lighting {
@@ -4355,6 +4370,9 @@ impl Hardware {
 
         // what the draw may change
         let color_mask = if r[REG_COLOR_BUFFER_WRITE] != 0 { (r[REG_DEPTH_COLOR_MASK] >> 8) & 0xF } else { 0 };
+        // Shadow passes have no color attachment, but their atomic writes
+        // still dirty the color surface's guest-memory backing.
+        let pipeline_color_mask = if shadow_rendering { 0 } else { color_mask };
         let mask = r[REG_DEPTH_COLOR_MASK];
         let writable = r[REG_DEPTH_STENCIL_WRITE] != 0;
         let depth_test = mask & 1 != 0;
@@ -4368,8 +4386,9 @@ impl Hardware {
         };
         // only the bits compile_pipeline reads, so draws that differ
         // elsewhere share a pipeline
-        let blend = (r[REG_COLOR_OPERATION] & 0x100 != 0).then_some(r[REG_BLEND_FUNC] & 0xFFFF_0707);
-        let mut logic_op = LogicOp::read(r);
+        let blend = (!shadow_rendering && r[REG_COLOR_OPERATION] & 0x100 != 0)
+            .then_some(r[REG_BLEND_FUNC] & 0xFFFF_0707);
+        let mut logic_op = if shadow_rendering { None } else { LogicOp::read(r) };
         let mut color_mask = color_mask;
         if !self.logic_ops {
             // without logic ops, a draw that keeps the colors can still just
@@ -4393,6 +4412,7 @@ impl Hardware {
         fragment[26] = draw.lighting.is_some() as u32;
         fragment[27] = r[REG_ALPHA_TEST] & 0x71;
         fragment[28] = depth_flags | ((writes_depth as u32) * WRITES_DEPTH);
+        fragment[30] = shadow_rendering as u32;
         // what stands in for a translated program's pipeline, the
         // interpreter, has the program staged and bound all the same. what
         // is dynamic is set below rather than held by the pipeline
@@ -4400,7 +4420,7 @@ impl Hardware {
         let key = PipelineKey {
             blend: blend.filter(|_| !dynamic.blend),
             logic_op: logic_op.filter(|_| !dynamic.logic_op),
-            mask: if dynamic.blend { 0xF } else { color_mask },
+            mask: if dynamic.blend { 0xF } else { pipeline_color_mask },
             depth: depth.is_some(),
             vertex,
             fragment,
@@ -4414,12 +4434,12 @@ impl Hardware {
             self.uploads = false;
         }
         if real {
-            if self.rendering != Some((color, depth)) {
+            if self.rendering != Some((color, depth, shadow_rendering)) {
                 self.end_rendering();
                 self.barrier();
-                self.begin_rendering(color, depth);
+                self.begin_rendering(color, depth, shadow_rendering);
             }
-            if color_mask != 0 {
+            if shadow_rendering || color_mask != 0 {
                 self.surfaces[color].drew(rows);
                 self.surfaces[color].guard_writes(memory);
                 self.overdrawn(color, rows, depth);
@@ -4438,7 +4458,7 @@ impl Hardware {
             }
         }
         if twin {
-            if color_mask != 0 {
+            if shadow_rendering || color_mask != 0 {
                 self.surfaces[color].twin_changed();
             }
             if let Some(depth) = depth.filter(|_| depth_write || (stencil_test && writable)) {
@@ -4497,12 +4517,18 @@ impl Hardware {
             writable,
             blend_constants: r[REG_BLEND_COLOR].to_le_bytes().map(|c| c as f32 / 255.0),
             blend,
-            color_mask,
+            color_mask: pipeline_color_mask,
             logic_op,
             views,
             samplers,
             cube_view,
             cube_sampler,
+            shadow_view: if shadow_rendering {
+                self.surfaces[color].image.storage_view
+            } else {
+                self.blank.storage_view
+            },
+            shadow_rendering,
             uniforms: uniform_offset,
             tables,
             shaded,
@@ -4514,7 +4540,19 @@ impl Hardware {
             self.record(&recorded);
         }
         if twin {
-            self.twin_draws.push(Recorded { views: twin_views, ..recorded });
+            let shadow_view = if shadow_rendering {
+                self.surfaces[color].twin.as_ref().map_or(self.blank.storage_view, |image| image.storage_view)
+            } else {
+                self.blank.storage_view
+            };
+            self.twin_draws.push(Recorded { views: twin_views, shadow_view, ..recorded });
+        }
+        // Atomic shadow updates from successive draw calls need an explicit
+        // storage dependency. End this attachment-less rendering before the
+        // barrier, then let the next face/draw begin a fresh rendering scope.
+        if shadow_rendering {
+            self.end_rendering();
+            self.barrier();
         }
         Ok(())
     }
