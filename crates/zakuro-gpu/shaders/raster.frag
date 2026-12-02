@@ -55,11 +55,17 @@ layout(constant_id = 28) const uint DEPTH_MODE = 0u;
 // without when they are off. it masks the rest as hardware.rs masks the
 // constants, so the two draw the same
 layout(constant_id = 29) const uint DYNAMIC = 0u;
+// PICA's fragment-operation mode is part of pipeline state. Shadow mode
+// writes packed depth/intensity into the color surface through an integer view.
+layout(constant_id = 30) const uint SHADOW_RENDERING = 0u;
 
 layout(set = 0, binding = 0) uniform sampler2D texture0;
 layout(set = 0, binding = 1) uniform sampler2D texture1;
 layout(set = 0, binding = 2) uniform sampler2D texture2;
 layout(set = 0, binding = 8) uniform samplerCube texture0_cube;
+// The same RGBA8 color surface has an R32_UINT view while PICA is building
+// a shadow map. This lets fragments update the packed word atomically.
+layout(r32ui, set = 0, binding = 9) uniform uimage2D shadow_buffer;
 
 struct Light {
     vec4 specular0;
@@ -235,9 +241,31 @@ vec4 sample_cube(vec3 direction) {
 // Texture decoding reverses RGBA8 bytes for color use; put them back in their
 // original little-endian order before extracting the packed depth and stencil.
 uint shadow_pixel(ivec2 coordinate) {
+    // PICA stores shadow texels as depth-high, depth-middle, depth-low,
+    // intensity. The RGBA8 sample view presents the same bytes as a
+    // little-endian uint, matching the R32_UINT storage view.
     vec4 rgba = texelFetch(texture0, coordinate, 0);
     uvec4 bytes = uvec4(round(rgba * 255.0));
-    return bytes.a | (bytes.b << 8u) | (bytes.g << 16u) | (bytes.r << 24u);
+    return bytes.r | (bytes.g << 8u) | (bytes.b << 16u) | (bytes.a << 24u);
+}
+
+uint update_shadow(uint pixel, uint depth, uint intensity) {
+    uint reference_depth = pixel >> 8u;
+    uint reference_intensity = pixel & 0xFFu;
+    if (depth < reference_depth) {
+        if (intensity == 0u) {
+            reference_depth = depth;
+        } else {
+            float constant_bias = uintBitsToFloat(units[1].w);
+            float linear_bias = uintBitsToFloat(units[2].w);
+            float denominator = constant_bias + linear_bias * float(depth) / float(reference_depth);
+            // Guard a zero divisor without changing the sign of negative bias.
+            float divisor = abs(denominator) < 1.0e-20 ? 1.0e-20 : denominator;
+            intensity = uint(clamp(float(intensity) / divisor, 0.0, 255.0));
+            reference_intensity = min(intensity, reference_intensity);
+        }
+    }
+    return (reference_depth << 8u) | reference_intensity;
 }
 
 float compare_shadow(uint packed, uint reference_depth) {
@@ -919,8 +947,28 @@ void main() {
         vec3 fog_color = vec3(fog.x & 0xFFu, (fog.x >> 8) & 0xFFu, (fog.x >> 16) & 0xFFu);
         color.rgb = floor(factor * color.rgb + (1.0 - factor) * fog_color);
     }
-    precise vec4 written = color / 255.0;
-    out_color = written;
+    if (SHADOW_RENDERING != 0u) {
+        uint depth = uint(clamp(fragment_depth(), 0.0, 1.0) * 16777215.0);
+        uint intensity = uint(clamp(color.g, 0.0, 255.0));
+        ivec2 image_coord = ivec2(gl_FragCoord.xy);
+
+        // Multiple triangles can overlap the same pixel. Match PICA's
+        // nearest-depth/minimum-intensity update with an atomic compare-swap.
+        uint old_storage = imageLoad(shadow_buffer, image_coord).r;
+        for (;;) {
+            uint new_storage = update_shadow(old_storage, depth, intensity);
+            uint observed = imageAtomicCompSwap(shadow_buffer, image_coord, old_storage, new_storage);
+            if (observed == old_storage) {
+                break;
+            }
+            old_storage = observed;
+        }
+        // Shadow draws have no color attachment; the output is ignored.
+        out_color = vec4(0.0);
+    } else {
+        precise vec4 written = color / 255.0;
+        out_color = written;
+    }
 
 #ifdef WRITES_DEPTH
     gl_FragDepth = fragment_depth();

@@ -175,6 +175,21 @@ mod tests {
     }
 
     #[test]
+    fn rgba8_shadow_texels_match_pica_d24s8_packing() {
+        // PICA shadow memory is big-endian depth followed by intensity.
+        // The RGBA8 decoder presents the same four bytes in reverse channel
+        // order, so a little-endian R32_UINT view yields depth<<8 | intensity.
+        let guest = [0x12, 0x34, 0x56, 0x78];
+        let rgba = ColorFormat::Rgba8.decode(&guest);
+        assert_eq!(rgba, [0x78, 0x56, 0x34, 0x12]);
+        assert_eq!(u32::from_le_bytes(rgba), (0x12_3456 << 8) | 0x78);
+
+        let mut round_trip = [0; 4];
+        ColorFormat::Rgba8.encode(rgba, &mut round_trip);
+        assert_eq!(round_trip, guest);
+    }
+
+    #[test]
     fn morton_covers_a_tile_exactly_once() {
         let mut seen = [false; 64];
         for y in 0..8 {

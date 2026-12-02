@@ -227,7 +227,7 @@ struct Set {
 /// the bindings of the draws' descriptor set, three textures, the
 /// uniforms, the tables, then the program, its uniforms and the inputs of
 /// a draw the GPU shades.
-const BINDINGS: usize = 9;
+const BINDINGS: usize = 10;
 
 /// a vertex array a draw read, what memory gave to tell whether something
 /// wrote over it since, and where the heap has it once it was seen the
@@ -262,6 +262,9 @@ struct Recorded {
     samplers: [vk::Sampler; 3],
     cube_view: vk::ImageView,
     cube_sampler: vk::Sampler,
+    /// storage view of the guest color surface for PICA shadow-map writes.
+    shadow_view: vk::ImageView,
+    shadow_rendering: bool,
     uniforms: u64,
     tables: u64,
     /// what the vertex shader reads, for a draw the GPU shades.
@@ -427,6 +430,8 @@ struct Image {
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
+    /// R32_UINT view of compatible RGBA8 images, used for atomic PICA shadow updates.
+    storage_view: vk::ImageView,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1081,14 +1086,15 @@ struct PipelineKey {
 }
 
 /// the fragment shader's specialization constants, as raster.frag numbers
-/// them, the last one making it the generic shader.
-const FRAGMENT_CONSTANTS: usize = 30;
+/// them. Constant 29 selects the generic fragment shader; 30 selects PICA
+/// shadow rendering.
+const FRAGMENT_CONSTANTS: usize = 31;
 
 /// the generic fragment shader's specialization, which reads what the
 /// others have as constants from the draw's registers.
 const GENERIC: [u32; FRAGMENT_CONSTANTS] = {
     let mut constants = [0; FRAGMENT_CONSTANTS];
-    constants[FRAGMENT_CONSTANTS - 1] = 1;
+    constants[29] = 1;
     constants
 };
 
@@ -1101,6 +1107,7 @@ fn generic(fragment: &[u32; FRAGMENT_CONSTANTS]) -> [u32; FRAGMENT_CONSTANTS] {
     generic[25] = fragment[25] & 0x400;
     generic[26] = fragment[26];
     generic[28] = fragment[28] & WRITES_DEPTH;
+    generic[30] = fragment[30];
     generic
 }
 
@@ -1131,11 +1138,26 @@ fn generic_keys(shades: bool) -> Vec<PipelineKey> {
             for lighting in [0, 1] {
                 for procedural in [0, 0x400] {
                     for writes in [0, WRITES_DEPTH] {
-                        let mut fragment = GENERIC;
-                        fragment[25] = procedural;
-                        fragment[26] = lighting;
-                        fragment[28] = writes;
-                        keys.push(PipelineKey { blend: None, logic_op: None, mask: 0xF, depth, vertex, fragment });
+                        for shadow in [0, 1] {
+                            // Shadow pipelines have no depth attachment; avoid
+                            // creating duplicate keys for both depth variants.
+                            if shadow != 0 && depth {
+                                continue;
+                            }
+                            let mut fragment = GENERIC;
+                            fragment[25] = procedural;
+                            fragment[26] = lighting;
+                            fragment[28] = writes;
+                            fragment[30] = shadow;
+                            keys.push(PipelineKey {
+                                blend: None,
+                                logic_op: None,
+                                mask: 0xF,
+                                depth: depth && shadow == 0,
+                                vertex,
+                                fragment,
+                            });
+                        }
                     }
                 }
             }
@@ -1531,8 +1553,10 @@ fn compile_pipeline(
             .src_alpha_blend_factor(equation.src_alpha_blend_factor)
             .dst_alpha_blend_factor(equation.dst_alpha_blend_factor);
     }
-    let attachments = [attachment];
-    let mut blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&attachments);
+    let color_attachments = [attachment];
+    let color_attachments: &[vk::PipelineColorBlendAttachmentState] =
+        if key.fragment[30] != 0 { &[] } else { &color_attachments };
+    let mut blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(color_attachments);
     if let Some(op) = key.logic_op {
         blend = blend.logic_op_enable(true).logic_op(logic_op(op));
     }
@@ -1551,21 +1575,23 @@ fn compile_pipeline(
         vk::DynamicState::CULL_MODE,
         vk::DynamicState::PRIMITIVE_TOPOLOGY,
     ];
-    if dynamic.blend {
+    // Shadow pipelines have no color attachments, so do not declare color
+    // blend/logic dynamic states for them.
+    if dynamic.blend && key.fragment[30] == 0 {
         dynamic_states.extend([
             vk::DynamicState::COLOR_BLEND_ENABLE_EXT,
             vk::DynamicState::COLOR_BLEND_EQUATION_EXT,
             vk::DynamicState::COLOR_WRITE_MASK_EXT,
         ]);
     }
-    if dynamic.logic_op {
+    if dynamic.logic_op && key.fragment[30] == 0 {
         dynamic_states.extend([vk::DynamicState::LOGIC_OP_ENABLE_EXT, vk::DynamicState::LOGIC_OP_EXT]);
     }
     let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic_states);
-    let color_formats = [COLOR_FORMAT];
+    let color_formats: &[vk::Format] = if key.fragment[30] != 0 { &[] } else { &[COLOR_FORMAT] };
     let depth_format = if key.depth { depth_format } else { vk::Format::UNDEFINED };
     let mut rendering = vk::PipelineRenderingCreateInfo::default()
-        .color_attachment_formats(&color_formats)
+        .color_attachment_formats(color_formats)
         .depth_attachment_format(depth_format)
         .stencil_attachment_format(depth_format);
     let info = vk::GraphicsPipelineCreateInfo::default()
@@ -1723,7 +1749,7 @@ pub struct Hardware {
     /// uploads waiting for a barrier before anything reads them.
     uploads: bool,
     /// the color and depth surfaces being rendered into.
-    rendering: Option<(usize, Option<usize>)>,
+    rendering: Option<(usize, Option<usize>, bool)>,
     /// what the draws do for frame interpolation.
     pub(crate) pass: Pass,
     /// whether draws go into twins at all, which frame interpolation turns
@@ -1822,10 +1848,12 @@ impl Hardware {
                         .descriptor_type(match binding {
                             0..=2 | 8 => vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
                             3 => vk::DescriptorType::UNIFORM_BUFFER,
-                            _ => vk::DescriptorType::STORAGE_BUFFER,
+                            9 => vk::DescriptorType::STORAGE_IMAGE,
+                            4..=7 => vk::DescriptorType::STORAGE_BUFFER,
+                            _ => unreachable!("descriptor binding {binding}"),
                         })
                         .descriptor_count(1)
-                        .stage_flags(if binding < 5 || binding == 8 { vk::ShaderStageFlags::FRAGMENT } else { vk::ShaderStageFlags::VERTEX })
+                        .stage_flags(if binding < 5 || binding == 8 || binding == 9 { vk::ShaderStageFlags::FRAGMENT } else { vk::ShaderStageFlags::VERTEX })
                 })
                 .collect();
             let set_layout = device
@@ -1887,8 +1915,8 @@ impl Hardware {
                 ring: unmade(),
                 in_flight: VecDeque::with_capacity(IN_FLIGHT),
                 free: spares.into_iter().map(|(commands, fence)| Frame { commands, fence, ring: unmade(), pending: None }).collect(),
-                blank: Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null() },
-                blank_cube: Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null() },
+                blank: Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null(), storage_view: vk::ImageView::null() },
+                blank_cube: Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null(), storage_view: vk::ImageView::null() },
                 _shared: shared,
                 direct,
                 device,
@@ -2027,7 +2055,7 @@ impl Hardware {
                 1,
                 1,
                 COLOR_FORMAT,
-                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST,
+                vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::STORAGE,
                 vk::ImageAspectFlags::COLOR,
             )?;
             hardware.blank_cube = hardware.image_cube_levels(
@@ -2161,23 +2189,31 @@ impl Hardware {
         // SAFETY: plain object creation on our device, and a barrier into
         // the command buffer being recorded
         unsafe {
-            let image = self
-                .device
-                .create_image(
-                    &vk::ImageCreateInfo::default()
-                        .image_type(vk::ImageType::TYPE_2D)
-                        .format(format)
-                        .extent(vk::Extent3D { width, height, depth: 1 })
-                        .mip_levels(levels)
-                        .array_layers(1)
-                        .samples(vk::SampleCountFlags::TYPE_1)
-                        .tiling(vk::ImageTiling::OPTIMAL)
-                        .usage(usage)
-                        .sharing_mode(vk::SharingMode::EXCLUSIVE)
-                        .initial_layout(vk::ImageLayout::UNDEFINED),
-                    None,
-                )
-                .map_err(vk_error("create an image"))?;
+            // Color surfaces are also viewed as R32_UINT while PICA shadow
+            // passes atomically update their packed depth/intensity words.
+            // Vulkan requires a mutable image and an explicit compatible-view list.
+            let storage_compatible = format == COLOR_FORMAT
+                && aspect == vk::ImageAspectFlags::COLOR
+                && usage.contains(vk::ImageUsageFlags::STORAGE);
+            let view_formats = [format, vk::Format::R32_UINT];
+            let mut format_list = vk::ImageFormatListCreateInfo::default().view_formats(&view_formats);
+            let mut image_info = vk::ImageCreateInfo::default()
+                .image_type(vk::ImageType::TYPE_2D)
+                .format(format)
+                .extent(vk::Extent3D { width, height, depth: 1 })
+                .mip_levels(levels)
+                .array_layers(1)
+                .samples(vk::SampleCountFlags::TYPE_1)
+                .tiling(vk::ImageTiling::OPTIMAL)
+                .usage(usage)
+                .sharing_mode(vk::SharingMode::EXCLUSIVE)
+                .initial_layout(vk::ImageLayout::UNDEFINED);
+            if storage_compatible {
+                image_info = image_info
+                    .flags(vk::ImageCreateFlags::MUTABLE_FORMAT)
+                    .push_next(&mut format_list);
+            }
+            let image = self.device.create_image(&image_info, None).map_err(vk_error("create an image"))?;
             let requirements = self.device.get_image_memory_requirements(image);
             // what was made goes again when a later step fails
             let memory = match self.allocate(requirements, vk::MemoryPropertyFlags::DEVICE_LOCAL) {
@@ -2208,6 +2244,26 @@ impl Hardware {
                     return Err(error);
                 }
             };
+            let storage_view = if storage_compatible {
+                match self.device.create_image_view(
+                    &vk::ImageViewCreateInfo::default()
+                        .image(image)
+                        .view_type(vk::ImageViewType::TYPE_2D)
+                        .format(vk::Format::R32_UINT)
+                        .subresource_range(range),
+                    None,
+                ) {
+                    Ok(view) => view,
+                    Err(error) => {
+                        self.device.destroy_image_view(view, None);
+                        self.device.destroy_image(image, None);
+                        self.device.free_memory(memory, None);
+                        return Err(format!("create an R32_UINT shadow view: {error}"));
+                    }
+                }
+            } else {
+                vk::ImageView::null()
+            };
             let barrier = [vk::ImageMemoryBarrier2::default()
                 .src_stage_mask(vk::PipelineStageFlags2::NONE)
                 .dst_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
@@ -2217,7 +2273,7 @@ impl Hardware {
                 .image(image)
                 .subresource_range(range)];
             self.device.cmd_pipeline_barrier2(self.commands, &vk::DependencyInfo::default().image_memory_barriers(&barrier));
-            Ok(Image { image, memory, view })
+            Ok(Image { image, memory, view, storage_view })
         }
     }
 
@@ -2288,13 +2344,16 @@ impl Hardware {
                 self.commands,
                 &vk::DependencyInfo::default().image_memory_barriers(&barrier),
             );
-            Ok(Image { image, memory, view })
+            Ok(Image { image, memory, view, storage_view: vk::ImageView::null() })
         }
     }
 
     fn destroy_image(&self, image: &Image) {
         // SAFETY: only called once the GPU is done with the image
         unsafe {
+            if image.storage_view != vk::ImageView::null() {
+                self.device.destroy_image_view(image.storage_view, None);
+            }
             self.device.destroy_image_view(image.view, None);
             self.device.destroy_image(image.image, None);
             self.device.free_memory(image.memory, None);
@@ -2505,7 +2564,7 @@ impl Hardware {
         let draws = std::mem::take(&mut self.twin_draws);
         let mut into = None;
         for recorded in &draws {
-            let buffers = (recorded.color, recorded.depth);
+            let buffers = (recorded.color, recorded.depth, recorded.shadow_rendering);
             if into != Some(buffers) {
                 if into.take().is_some() {
                     // SAFETY: begun below in this command buffer
@@ -2522,10 +2581,18 @@ impl Hardware {
                     },
                     None => None,
                 };
-                self.begin_rendering_into(recorded.color, color, depth);
+                self.begin_rendering_into(recorded.color, color, depth, recorded.shadow_rendering);
                 into = Some(buffers);
             }
             self.record(recorded);
+            if recorded.shadow_rendering {
+                // A subsequent shadow draw may touch the same texels.
+                // Serialize storage-image atomics between render scopes.
+                unsafe { self.device.cmd_end_rendering(self.commands) };
+                self.unfenced = true;
+                self.barrier();
+                into = None;
+            }
         }
         if into.is_some() {
             // SAFETY: begun above in this command buffer
@@ -4093,6 +4160,10 @@ impl Hardware {
 
     pub(super) fn draw<M: GpuMemory>(&mut self, memory: &mut M, draw: &Draw) -> Result<(), String> {
         let pass = self.pass;
+        let shadow_rendering = draw.registers[REG_COLOR_OPERATION] & FRAGMENT_OPERATION_MASK == FRAGMENT_OPERATION_SHADOW;
+        // PICA shadow passes write the color surface as an atomic depth map;
+        // they do not attach or modify the ordinary depth/stencil buffer.
+        let draw_depth = if shadow_rendering { None } else { draw.depth };
         if pass == Pass::Twin && !self.twins {
             return Ok(());
         }
@@ -4136,7 +4207,7 @@ impl Hardware {
         // takes the draw, its first rows of memory are the window's top rows,
         // so the window goes up by the rows it lacks
         let height = self.taller(draw.target, Kind::Color(draw.format), draw.width, draw.height);
-        let height = match draw.depth {
+        let height = match draw_depth {
             Some((addr, bytes)) if self.taller(addr, Kind::Depth(bytes), draw.width, draw.height) != height => draw.height,
             _ => height,
         };
@@ -4145,7 +4216,7 @@ impl Hardware {
         let (color, depth) = loop {
             let size = (draw.width, height);
             let color = self.surface_rows(memory, draw.target, size, Kind::Color(draw.format), true, Some(rows))?;
-            let depth = match draw.depth {
+            let depth = match draw_depth {
                 Some((addr, bytes)) => Some(self.surface_rows(memory, addr, size, Kind::Depth(bytes), true, Some(rows))?),
                 None => None,
             };
@@ -4268,7 +4339,12 @@ impl Hardware {
         for (unit, base) in TEXTURE_UNIT_BASES.into_iter().enumerate() {
             // The final word carries PICA's shadow config for texture unit 0:
             // orthographic in bit 0 and the already-shifted bias in bits 1..23.
-            let shadow = if unit == 0 { r[base + 10] } else { 0 };
+            let shadow = match unit {
+                0 => r[base + 10],
+                1 => lighting::pica_float(r[REG_SHADOW_CONFIG] & 0xFFFF, 10, 5).to_bits(),
+                2 => lighting::pica_float(r[REG_SHADOW_CONFIG] >> 16, 10, 5).to_bits(),
+                _ => 0,
+            };
             words.extend([
                 r[base + 2],
                 r[base],
@@ -4283,11 +4359,17 @@ impl Hardware {
         // shading it. a w-buffer is not linear on the screen, the fragment
         // shader works that out as before
         let mapped = (depth_map.offset, depth_map.offset - depth_map.scale);
-        let (writes_depth, depth_range) = match draw.geometry {
-            _ if depth_map.w_buffer => (true, (0.0, 1.0)),
-            Geometry::Placed { .. } => (false, (0.0, 1.0)),
-            Geometry::Shaded(_) if [mapped.0, mapped.1].iter().all(|d| (0.0..=1.0).contains(d)) => (false, mapped),
-            Geometry::Shaded(_) => (true, (0.0, 1.0)),
+        let (writes_depth, depth_range) = if shadow_rendering {
+            // Shadow depth is compared in shader space rather than by a
+            // depth attachment, so always reconstruct the PICA fragment Z.
+            (true, (0.0, 1.0))
+        } else {
+            match draw.geometry {
+                _ if depth_map.w_buffer => (true, (0.0, 1.0)),
+                Geometry::Placed { .. } => (false, (0.0, 1.0)),
+                Geometry::Shaded(_) if [mapped.0, mapped.1].iter().all(|d| (0.0..=1.0).contains(d)) => (false, mapped),
+                Geometry::Shaded(_) => (true, (0.0, 1.0)),
+            }
         };
         words.extend([depth_flags, draw.lighting.is_some() as u32, depth_map.scale.to_bits(), depth_map.offset.to_bits()]);
         match draw.lighting {
@@ -4311,27 +4393,32 @@ impl Hardware {
 
         // what the draw may change
         let color_mask = if r[REG_COLOR_BUFFER_WRITE] != 0 { (r[REG_DEPTH_COLOR_MASK] >> 8) & 0xF } else { 0 };
+        // Shadow passes have no color attachment, but their atomic writes
+        // still dirty the color surface's guest-memory backing.
+        let mut pipeline_color_mask = if shadow_rendering { 0 } else { color_mask };
         let mask = r[REG_DEPTH_COLOR_MASK];
         let writable = r[REG_DEPTH_STENCIL_WRITE] != 0;
         let depth_test = mask & 1 != 0;
         let depth_write = writable && mask & (1 << 12) != 0;
         // the stencil's operations apply with its test's bit clear too, the
         // test then passing always, see Stencil::read
-        let stencil_test = draw.depth.is_some_and(|(_, bytes)| bytes == 4) && super::Stencil::read(r, writable).is_some();
+        let stencil_test = draw_depth.is_some_and(|(_, bytes)| bytes == 4) && super::Stencil::read(r, writable).is_some();
         let stencil_compare = match r[REG_STENCIL_TEST] & 1 {
             0 => r[REG_STENCIL_TEST] & !0x70 | 0x10,
             _ => r[REG_STENCIL_TEST],
         };
         // only the bits compile_pipeline reads, so draws that differ
         // elsewhere share a pipeline
-        let blend = (r[REG_COLOR_OPERATION] & 0x100 != 0).then_some(r[REG_BLEND_FUNC] & 0xFFFF_0707);
-        let mut logic_op = LogicOp::read(r);
+        let blend = (!shadow_rendering && r[REG_COLOR_OPERATION] & 0x100 != 0)
+            .then_some(r[REG_BLEND_FUNC] & 0xFFFF_0707);
+        let mut logic_op = if shadow_rendering { None } else { LogicOp::read(r) };
         let mut color_mask = color_mask;
         if !self.logic_ops {
             // without logic ops, a draw that keeps the colors can still just
             // not write them
             if logic_op == Some(LogicOp::Noop) {
                 color_mask = 0;
+                pipeline_color_mask = 0;
             }
             logic_op = None;
         }
@@ -4349,6 +4436,7 @@ impl Hardware {
         fragment[26] = draw.lighting.is_some() as u32;
         fragment[27] = r[REG_ALPHA_TEST] & 0x71;
         fragment[28] = depth_flags | ((writes_depth as u32) * WRITES_DEPTH);
+        fragment[30] = shadow_rendering as u32;
         // what stands in for a translated program's pipeline, the
         // interpreter, has the program staged and bound all the same. what
         // is dynamic is set below rather than held by the pipeline
@@ -4356,7 +4444,7 @@ impl Hardware {
         let key = PipelineKey {
             blend: blend.filter(|_| !dynamic.blend),
             logic_op: logic_op.filter(|_| !dynamic.logic_op),
-            mask: if dynamic.blend { 0xF } else { color_mask },
+            mask: if dynamic.blend { 0xF } else { pipeline_color_mask },
             depth: depth.is_some(),
             vertex,
             fragment,
@@ -4370,12 +4458,12 @@ impl Hardware {
             self.uploads = false;
         }
         if real {
-            if self.rendering != Some((color, depth)) {
+            if self.rendering != Some((color, depth, shadow_rendering)) {
                 self.end_rendering();
                 self.barrier();
-                self.begin_rendering(color, depth);
+                self.begin_rendering(color, depth, shadow_rendering);
             }
-            if color_mask != 0 {
+            if shadow_rendering || color_mask != 0 {
                 self.surfaces[color].drew(rows);
                 self.surfaces[color].guard_writes(memory);
                 self.overdrawn(color, rows, depth);
@@ -4394,7 +4482,7 @@ impl Hardware {
             }
         }
         if twin {
-            if color_mask != 0 {
+            if shadow_rendering || color_mask != 0 {
                 self.surfaces[color].twin_changed();
             }
             if let Some(depth) = depth.filter(|_| depth_write || (stencil_test && writable)) {
@@ -4453,12 +4541,18 @@ impl Hardware {
             writable,
             blend_constants: r[REG_BLEND_COLOR].to_le_bytes().map(|c| c as f32 / 255.0),
             blend,
-            color_mask,
+            color_mask: pipeline_color_mask,
             logic_op,
             views,
             samplers,
             cube_view,
             cube_sampler,
+            shadow_view: if shadow_rendering {
+                self.surfaces[color].image.storage_view
+            } else {
+                self.blank.storage_view
+            },
+            shadow_rendering,
             uniforms: uniform_offset,
             tables,
             shaded,
@@ -4470,7 +4564,19 @@ impl Hardware {
             self.record(&recorded);
         }
         if twin {
-            self.twin_draws.push(Recorded { views: twin_views, ..recorded });
+            let shadow_view = if shadow_rendering {
+                self.surfaces[color].twin.as_ref().map_or(self.blank.storage_view, |image| image.storage_view)
+            } else {
+                self.blank.storage_view
+            };
+            self.twin_draws.push(Recorded { views: twin_views, shadow_view, ..recorded });
+        }
+        // Atomic shadow updates from successive draw calls need an explicit
+        // storage dependency. End this attachment-less rendering before the
+        // barrier, then let the next face/draw begin a fresh rendering scope.
+        if shadow_rendering {
+            self.end_rendering();
+            self.barrier();
         }
         Ok(())
     }
@@ -4487,6 +4593,9 @@ impl Hardware {
         let cube_info = [vk::DescriptorImageInfo::default()
             .sampler(r.cube_sampler)
             .image_view(r.cube_view)
+            .image_layout(vk::ImageLayout::GENERAL)];
+        let shadow_info = [vk::DescriptorImageInfo::default()
+            .image_view(r.shadow_view)
             .image_layout(vk::ImageLayout::GENERAL)];
         let uniform_info = [vk::DescriptorBufferInfo::default().buffer(self.ring.buffer).offset(r.uniforms).range(UNIFORM_SIZE)];
         let tables_info = [vk::DescriptorBufferInfo::default().buffer(self.ring.buffer).offset(r.tables).range(TABLES_SIZE)];
@@ -4507,6 +4616,7 @@ impl Hardware {
             *slot = Some([vk::Handle::as_raw(view), vk::Handle::as_raw(sampler), 0]);
         }
         bound[8] = Some([vk::Handle::as_raw(r.cube_view), vk::Handle::as_raw(r.cube_sampler), 0]);
+        bound[9] = Some([vk::Handle::as_raw(r.shadow_view), 0, 0]);
         bound[3] = Some([vk::Handle::as_raw(self.ring.buffer), r.uniforms, UNIFORM_SIZE]);
         bound[4] = Some([vk::Handle::as_raw(self.ring.buffer), r.tables, TABLES_SIZE]);
         if let Some(infos) = &vertex_infos {
@@ -4526,6 +4636,7 @@ impl Hardware {
                 (0..=2, _) => write.descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&image_infos[binding]),
                 (3, _) => write.descriptor_type(vk::DescriptorType::UNIFORM_BUFFER).buffer_info(&uniform_info),
                 (8, _) => write.descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER).image_info(&cube_info),
+                (9, _) => write.descriptor_type(vk::DescriptorType::STORAGE_IMAGE).image_info(&shadow_info),
                 (4, _) => write.descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&tables_info),
                 (_, Some(infos)) => write.descriptor_type(vk::DescriptorType::STORAGE_BUFFER).buffer_info(&infos[binding - 5]),
                 (_, None) => unreachable!("bound only for a draw the GPU shades"),
@@ -4550,8 +4661,11 @@ impl Hardware {
             depth_write: Some(r.depth_write),
             stencil: Some((r.stencil_test, test, op, r.writable)),
             blend_constants: Some(r.blend_constants.map(f32::to_bits)),
-            blend: Some((r.blend, r.color_mask)),
-            logic_op: Some(r.logic_op),
+            // An attachment-less shadow pass has no color blend or logic
+            // state to apply. Preserve the last real color-output state so
+            // the next regular draw still emits the required dynamic commands.
+            blend: if r.shadow_rendering { self.set.blend } else { Some((r.blend, r.color_mask)) },
+            logic_op: if r.shadow_rendering { self.set.logic_op } else { Some(r.logic_op) },
         };
         let last = std::mem::replace(&mut self.set, set);
         // SAFETY: recording inside rendering, with everything the draw
@@ -4599,7 +4713,7 @@ impl Hardware {
             if last.blend_constants != set.blend_constants {
                 device.cmd_set_blend_constants(commands, &r.blend_constants);
             }
-            if let Some(state) = &self.blend_state {
+            if let Some(state) = self.blend_state.as_ref().filter(|_| !r.shadow_rendering) {
                 if last.blend != set.blend {
                     state.cmd_set_color_blend_enable(commands, 0, &[r.blend.is_some().into()]);
                     state.cmd_set_color_blend_equation(commands, 0, &[blend_equation(r.blend.unwrap_or(0))]);
@@ -4631,15 +4745,21 @@ impl Hardware {
         }
     }
 
-    fn begin_rendering(&mut self, color: usize, depth: Option<usize>) {
+    fn begin_rendering(&mut self, color: usize, depth: Option<usize>, shadow_rendering: bool) {
         let views = (self.surfaces[color].image.view, depth.map(|d| self.surfaces[d].image.view));
-        self.begin_rendering_into(color, views.0, views.1);
-        self.rendering = Some((color, depth));
+        self.begin_rendering_into(color, views.0, views.1, shadow_rendering);
+        self.rendering = Some((color, depth, shadow_rendering));
     }
 
-    /// begins rendering into views the size of a color surface, its own
-    /// image and its depth surface's or their twins.
-    fn begin_rendering_into(&mut self, color: usize, color_view: vk::ImageView, depth_view: Option<vk::ImageView>) {
+    /// Begins rendering into a color/depth target, or into no attachments
+    /// for a PICA shadow pass that writes through its R32_UINT storage view.
+    fn begin_rendering_into(
+        &mut self,
+        color: usize,
+        color_view: vk::ImageView,
+        depth_view: Option<vk::ImageView>,
+        shadow_rendering: bool,
+    ) {
         self.renderings += 1;
         let surface = &self.surfaces[color];
         let area = vk::Rect2D {
@@ -4654,8 +4774,13 @@ impl Hardware {
                 .store_op(vk::AttachmentStoreOp::STORE)
         };
         let colors = [attachment(color_view)];
-        let depth_attachment = depth_view.map(attachment);
-        let mut info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&colors);
+        let color_attachments: &[vk::RenderingAttachmentInfo] =
+            if shadow_rendering { &[] } else { &colors };
+        let depth_attachment = if shadow_rendering { None } else { depth_view.map(attachment) };
+        let mut info = vk::RenderingInfo::default()
+            .render_area(area)
+            .layer_count(1)
+            .color_attachments(color_attachments);
         if let Some(depth_attachment) = &depth_attachment {
             info = info.depth_attachment(depth_attachment).stencil_attachment(depth_attachment);
         }
@@ -6239,8 +6364,14 @@ fn renders_on(instance: &ash::Instance, device: vk::PhysicalDevice) -> bool {
         )
     };
     let push = extensions.iter().any(|e| e.extension_name_as_c_str() == Ok(ash::khr::push_descriptor::NAME));
+    // PICA shadow passes use fragment image atomics on a mutable R32_UINT view.
+    let shadow_storage = unsafe { instance.get_physical_device_format_properties(device, vk::Format::R32_UINT) }
+        .optimal_tiling_features
+        .contains(vk::FormatFeatureFlags::STORAGE_IMAGE | vk::FormatFeatureFlags::STORAGE_IMAGE_ATOMIC);
     properties.api_version >= vk::API_VERSION_1_3
         && features.depth_clamp == vk::TRUE
+        && features.fragment_stores_and_atomics == vk::TRUE
+        && shadow_storage
         && depth_format(instance, device).is_some()
         && push
 }
@@ -6307,6 +6438,7 @@ pub(crate) fn render_device(
     let features = vk::PhysicalDeviceFeatures::default()
         .depth_clamp(true)
         .logic_op(logic_ops)
+        .fragment_stores_and_atomics(true)
         .pipeline_statistics_query(statistics);
     // the cache control, to make a pipeline only when the cache on disk
     // has it, every Vulkan 1.3 device does
@@ -6491,7 +6623,12 @@ mod tests {
         let kinds = [Kind::Color(ColorFormat::Rgba8), Kind::Color(ColorFormat::Rgb8), Kind::Color(ColorFormat::Rgb565), Kind::Depth(2), Kind::Depth(3), Kind::Depth(4)];
         for kind in kinds {
             let (width, height) = (16, 24);
-            let nothing = Image { image: vk::Image::null(), memory: vk::DeviceMemory::null(), view: vk::ImageView::null() };
+            let nothing = Image {
+                image: vk::Image::null(),
+                memory: vk::DeviceMemory::null(),
+                view: vk::ImageView::null(),
+                storage_view: vk::ImageView::null(),
+            };
             let mut surface = Surface {
                 image: nothing,
                 addr: 0,
@@ -6593,10 +6730,12 @@ mod tests {
         };
         for _ in 0..1000 {
             let mut fragment: [u32; FRAGMENT_CONSTANTS] = std::array::from_fn(|_| random());
-            // whether the draw is lit
+            // whether the draw is lit or a shadow-map pass
             fragment[26] &= 1;
+            fragment[30] &= 1;
             for vertex in [VertexStage::Placed, VertexStage::Interpreted] {
-                let key = PipelineKey { blend: None, logic_op: None, mask: 0xF, depth: random() & 1 != 0, vertex, fragment };
+                let depth = random() & 1 != 0 && fragment[30] == 0;
+                let key = PipelineKey { blend: None, logic_op: None, mask: 0xF, depth, vertex, fragment };
                 // as pipeline_for asks for it
                 assert!(made.contains(&PipelineKey { fragment: generic(&key.fragment), ..key }));
             }
