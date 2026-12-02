@@ -418,7 +418,7 @@ fn extract_friends_records_from_zip(
     source.read_exact(&mut signature)
         .map_err(|error| format!("could not read NAND backup type: {error}"))?;
     if signature != *b"PK\x03\x04" && signature != *b"PK\x05\x06" && signature != *b"PK\x07\x08" {
-        return Ok(None);
+        return extract_friends_records_from_raw(path, report);
     }
 
     let is_new_3ds = report.serial_number.starts_with('Y')
@@ -501,6 +501,48 @@ fn extract_friends_records_from_zip(
     // The XORpad is no longer needed; release its temporary disk space before
     // reading the decrypted CTRNAND filesystem.
     drop(pad_guard);
+
+    let disa = crate::nand_crypto::extract_friends_disa(
+        File::open(&fat_guard.0)
+            .map_err(|error| format!("could not reopen decrypted CTRNAND: {error}"))?,
+    )?;
+    let records = crate::nand_disa::extract_friend_records(&disa)?;
+    Ok(Some(records))
+}
+
+/// Extracts the Friends save from a raw NAND plus a sibling CTRNAND
+/// XORpad. The NAND remains read-only; only the decrypted FAT16 work file is
+/// written to a private temporary location.
+fn extract_friends_records_from_raw(
+    path: &Path,
+    report: &NandBackupReport,
+) -> Result<Option<crate::nand_disa::FriendRecords>, String> {
+    let parent = path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let xorpad_path = parent.join("nand.fat16.xorpad");
+    let xorpad_size = match fs::metadata(&xorpad_path) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("could not inspect nand.fat16.xorpad: {error}")),
+    };
+    let is_new_3ds = report.serial_number.starts_with('Y')
+        || report.serial_number.starts_with('Q')
+        || report.serial_number.starts_with('N');
+    let layout = crate::nand_crypto::ctrnand_layout(is_new_3ds, xorpad_size)
+        .map_err(|error| format!("{error}. Generate CTRNAND Padgen on the same 3DS and place nand.fat16.xorpad beside nand.bin"))?;
+
+    let mut nand = File::open(path)
+        .map_err(|error| format!("could not reopen NAND image: {error}"))?;
+    let mut xorpad = File::open(&xorpad_path)
+        .map_err(|error| format!("could not open nand.fat16.xorpad: {error}"))?;
+    let (fat_guard, mut fat_output) = create_private_temporary_file("ctrnand-fat16")?;
+    crate::nand_crypto::decrypt_ctrnand(&mut nand, &mut xorpad, &mut fat_output, layout)?;
+    fat_output.sync_all()
+        .map_err(|error| format!("could not flush decrypted CTRNAND: {error}"))?;
+    drop(fat_output);
+    drop(xorpad);
+    drop(nand);
 
     let disa = crate::nand_crypto::extract_friends_disa(
         File::open(&fat_guard.0)
