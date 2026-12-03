@@ -214,7 +214,7 @@ fn install_ctgp_chpacks_inner(data_dir: &Path, source: &Path, replace_existing: 
     for (index, name) in names.iter().enumerate() {
         let destination = directory.join(name);
         match std::fs::symlink_metadata(&destination) {
-            Ok(metadata) if replace_existing && metadata.file_type().is_file() => {
+            Ok(metadata) if metadata.file_type().is_file() && replace_existing => {
                 let backup = staging.join(format!(".backup-{index}"));
                 if let Err(error) = std::fs::rename(&destination, &backup) {
                     for (original, saved) in backups.iter().rev() {
@@ -225,12 +225,16 @@ fn install_ctgp_chpacks_inner(data_dir: &Path, source: &Path, replace_existing: 
                 }
                 backups.push((destination, backup));
             }
+            Ok(metadata) if metadata.file_type().is_file() => {
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!("{name} is already installed. Remove it before importing another copy."));
+            }
             Ok(_) => {
                 for (original, saved) in backups.iter().rev() {
                     let _ = std::fs::rename(saved, original);
                 }
                 let _ = std::fs::remove_dir_all(&staging);
-                return Err(format!("{name} is already installed and is not a regular file."));
+                return Err(format!("{name} exists but is not a regular character-pack file."));
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -239,20 +243,6 @@ fn install_ctgp_chpacks_inner(data_dir: &Path, source: &Path, replace_existing: 
                 }
                 let _ = std::fs::remove_dir_all(&staging);
                 return Err(format!("Could not inspect existing {name}: {error}"));
-            }
-        }
-        if !replace_existing && backups.is_empty() {
-            // The ordinary local import path does not silently replace a pack.
-        }
-    }
-    if !replace_existing {
-        for name in &names {
-            if std::fs::symlink_metadata(directory.join(name)).is_ok() {
-                for (original, saved) in backups.iter().rev() {
-                    let _ = std::fs::rename(saved, original);
-                }
-                let _ = std::fs::remove_dir_all(&staging);
-                return Err(format!("{name} is already installed. Remove it before importing another copy."));
             }
         }
     }
@@ -284,6 +274,20 @@ const GAMEBANANA_CORE_DATA: &str = "https://api.gamebanana.com/Core/Item/Data";
 const GAMEBANANA_DOWNLOAD: &str = "https://gamebanana.com/dl/";
 const GAMEBANANA_RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
 
+/// Encode one UTF-8 query value using application/x-www-form-urlencoded rules.
+/// Kept local because reqwest's optional query feature is not enabled here.
+fn gamebanana_form_value(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => encoded.push(byte as char),
+            b' ' => encoded.push('+'),
+            _ => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    encoded
+}
+
 /// Fetch a visible page of CTGP-7 character packs from GameBanana.
 /// Search is sent to GameBanana and also applied locally for API versions
 /// that ignore the optional search parameter.
@@ -295,15 +299,14 @@ pub fn search_gamebanana_chpacks(query: &str, page: usize) -> Result<GameBananaC
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
-    let mut request = client.get(GAMEBANANA_INDEX).query(&[
-        ("_nPage", page.to_string()),
-        ("_nPerpage", "30".to_owned()),
-        ("_aFilters[Generic_Category]", GAMEBANANA_CTGP_CATEGORY.to_owned()),
-    ]);
+    let mut url = format!(
+        "{GAMEBANANA_INDEX}?_nPage={page}&_nPerpage=30&_aFilters%5BGeneric_Category%5D={GAMEBANANA_CTGP_CATEGORY}"
+    );
     if !query.is_empty() {
-        request = request.query(&[("_sSearchString", query)]);
+        url.push_str("&_sSearchString=");
+        url.push_str(&gamebanana_form_value(query));
     }
-    let value = gamebanana_json(request)?;
+    let value = gamebanana_json(client.get(url))?;
     let total_count = value.get("_aMetadata")
         .and_then(|meta| meta.get("_nRecordCount"))
         .and_then(serde_json::Value::as_u64)
@@ -408,14 +411,10 @@ pub fn download_install_gamebanana_chpack(data_dir: &Path, mod_id: u64) -> Resul
         .timeout(std::time::Duration::from_secs(40))
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
-    let item_id = mod_id.to_string();
-    let details = gamebanana_json(client.get(GAMEBANANA_CORE_DATA).query(&[
-        ("itemtype[0]", "Mod"),
-        ("itemid[0]", item_id.as_str()),
-        ("fields[0]", "Files().aFiles()"),
-        ("return_keys", "1"),
-        ("format", "json"),
-    ]))?;
+    let details_url = format!(
+        "{GAMEBANANA_CORE_DATA}?itemtype%5B0%5D=Mod&itemid%5B0%5D={mod_id}&fields%5B0%5D=Files%28%29.aFiles%28%29&return_keys=1&format=json"
+    );
+    let details = gamebanana_json(client.get(details_url))?;
     let mut files = Vec::new();
     collect_gamebanana_files(&details, &mut files);
     files.sort_by(|left, right| right.added.cmp(&left.added));
