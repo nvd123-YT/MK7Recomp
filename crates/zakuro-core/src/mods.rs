@@ -41,6 +41,25 @@ pub struct ManagedChpack {
     pub bytes: u64,
 }
 
+/// A public CTGP-7 character submission from GameBanana's character-pack category.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameBananaChpack {
+    pub id: u64,
+    pub name: String,
+    pub author: String,
+    pub version: String,
+    pub thumbnail_url: Option<String>,
+    pub profile_url: String,
+}
+
+/// A page of GameBanana submissions and the category's reported record count.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GameBananaChpackFeed {
+    pub items: Vec<GameBananaChpack>,
+    pub total_count: usize,
+    pub page: usize,
+}
+
 /// Where CTGP-7 reads character packs from the guest SD card.
 pub fn ctgp_chpack_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("user").join("sdmc").join("CTGP-7").join("MyStuff").join("Characters")
@@ -89,9 +108,13 @@ pub fn managed_chpacks(data_dir: &Path) -> Vec<ManagedChpack> {
 }
 
 /// Install one .chpack file or every .chpack found in a ZIP from a user-selected source.
-/// The operation stages all files first and commits none if the archive is invalid or a
-/// destination name already exists.
 pub fn install_ctgp_chpacks(data_dir: &Path, source: &Path) -> Result<Vec<String>, String> {
+    install_ctgp_chpacks_inner(data_dir, source, false)
+}
+
+/// Update downloaded character packs, replacing only files with the same filename.
+/// Existing files are backed up inside the staging folder and restored on failure.
+fn install_ctgp_chpacks_inner(data_dir: &Path, source: &Path, replace_existing: bool) -> Result<Vec<String>, String> {
     let extension = source.extension().and_then(|value| value.to_str()).unwrap_or_default();
     if !extension.eq_ignore_ascii_case("chpack") && !extension.eq_ignore_ascii_case("zip") {
         return Err("Choose a .chpack file or a ZIP archive containing .chpack files.".into());
@@ -187,10 +210,50 @@ pub fn install_ctgp_chpacks(data_dir: &Path, source: &Path) -> Result<Vec<String
         }
     };
 
-    for name in &names {
-        if std::fs::symlink_metadata(directory.join(name)).is_ok() {
-            let _ = std::fs::remove_dir_all(&staging);
-            return Err(format!("{name} is already installed. Remove the existing pack before installing an update."));
+    let mut backups = Vec::new();
+    for (index, name) in names.iter().enumerate() {
+        let destination = directory.join(name);
+        match std::fs::symlink_metadata(&destination) {
+            Ok(metadata) if replace_existing && metadata.file_type().is_file() => {
+                let backup = staging.join(format!(".backup-{index}"));
+                if let Err(error) = std::fs::rename(&destination, &backup) {
+                    for (original, saved) in backups.iter().rev() {
+                        let _ = std::fs::rename(saved, original);
+                    }
+                    let _ = std::fs::remove_dir_all(&staging);
+                    return Err(format!("Could not back up the existing {name}: {error}"));
+                }
+                backups.push((destination, backup));
+            }
+            Ok(_) => {
+                for (original, saved) in backups.iter().rev() {
+                    let _ = std::fs::rename(saved, original);
+                }
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!("{name} is already installed and is not a regular file."));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                for (original, saved) in backups.iter().rev() {
+                    let _ = std::fs::rename(saved, original);
+                }
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!("Could not inspect existing {name}: {error}"));
+            }
+        }
+        if !replace_existing && backups.is_empty() {
+            // The ordinary local import path does not silently replace a pack.
+        }
+    }
+    if !replace_existing {
+        for name in &names {
+            if std::fs::symlink_metadata(directory.join(name)).is_ok() {
+                for (original, saved) in backups.iter().rev() {
+                    let _ = std::fs::rename(saved, original);
+                }
+                let _ = std::fs::remove_dir_all(&staging);
+                return Err(format!("{name} is already installed. Remove it before importing another copy."));
+            }
         }
     }
 
@@ -200,14 +263,194 @@ pub fn install_ctgp_chpacks(data_dir: &Path, source: &Path) -> Result<Vec<String
             for previous in &installed {
                 let _ = std::fs::remove_file(directory.join(previous));
             }
+            for (original, saved) in backups.iter().rev() {
+                let _ = std::fs::rename(saved, original);
+            }
             let _ = std::fs::remove_dir_all(&staging);
             return Err(format!("Could not install {name}: {error}"));
         }
         installed.push(name.clone());
     }
     let _ = std::fs::remove_dir_all(&staging);
-    log::info!("installed {} CTGP-7 character pack(s): {}", installed.len(), installed.join(", "));
+    log::info!("installed or updated {} CTGP-7 character pack(s): {}", installed.len(), installed.join(", "));
     Ok(installed)
+}
+
+
+/// GameBanana's category containing CTGP-7 character packs.
+const GAMEBANANA_CTGP_CATEGORY: &str = "10604";
+const GAMEBANANA_INDEX: &str = "https://gamebanana.com/apiv10/Mod/Index";
+const GAMEBANANA_CORE_DATA: &str = "https://api.gamebanana.com/Core/Item/Data";
+const GAMEBANANA_DOWNLOAD: &str = "https://gamebanana.com/dl/";
+const GAMEBANANA_RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// Fetch a visible page of CTGP-7 character packs from GameBanana.
+/// Search is sent to GameBanana and also applied locally for API versions
+/// that ignore the optional search parameter.
+pub fn search_gamebanana_chpacks(query: &str, page: usize) -> Result<GameBananaChpackFeed, String> {
+    let page = page.clamp(1, 200);
+    let query = query.trim();
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("MarioKart7Recomp/1.1.1 (CTGP-7 character pack browser)")
+        .timeout(std::time::Duration::from_secs(25))
+        .build()
+        .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
+    let mut request = client.get(GAMEBANANA_INDEX).query(&[
+        ("_nPage", page.to_string()),
+        ("_nPerpage", "30".to_owned()),
+        ("_aFilters[Generic_Category]", GAMEBANANA_CTGP_CATEGORY.to_owned()),
+    ]);
+    if !query.is_empty() {
+        request = request.query(&[("_sSearchString", query)]);
+    }
+    let value = gamebanana_json(request)?;
+    let total_count = value.get("_aMetadata")
+        .and_then(|meta| meta.get("_nRecordCount"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let records = value.get("_aRecords")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| "GameBanana returned an unexpected character-pack feed.".to_owned())?;
+    let mut items = Vec::new();
+    for record in records {
+        if record.get("_sInitialVisibility").and_then(serde_json::Value::as_str) != Some("show") {
+            continue;
+        }
+        let Some(id) = record.get("_idRow").and_then(serde_json::Value::as_u64).filter(|id| *id > 0) else {
+            continue;
+        };
+        let name = record.get("_sName").and_then(serde_json::Value::as_str)
+            .unwrap_or("Unnamed character pack").trim().to_owned();
+        if !query.is_empty() && !name.to_lowercase().contains(&query.to_lowercase()) {
+            continue;
+        }
+        let author = record.get("_aSubmitter")
+            .and_then(|user| user.get("_sName"))
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("Unknown creator").to_owned();
+        let version = record.get("_sVersion")
+            .and_then(serde_json::Value::as_str).unwrap_or("").to_owned();
+        let profile_url = record.get("_sProfileUrl")
+            .and_then(serde_json::Value::as_str)
+            .filter(|url| url.starts_with("https://gamebanana.com/"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("https://gamebanana.com/mods/{id}"));
+        let thumbnail_url = record.get("_aPreviewMedia")
+            .and_then(|media| media.get("_aImages"))
+            .and_then(serde_json::Value::as_array)
+            .and_then(|images| images.first())
+            .and_then(|image| {
+                let base = image.get("_sBaseUrl")?.as_str()?;
+                let file = image.get("_sFile220").or_else(|| image.get("_sFile"))?.as_str()?;
+                let url = format!("{}/{}", base.trim_end_matches('/'), file.trim_start_matches('/'));
+                url.starts_with("https://").then_some(url)
+            });
+        items.push(GameBananaChpack { id, name, author, version, thumbnail_url, profile_url });
+    }
+    Ok(GameBananaChpackFeed { items, total_count, page })
+}
+
+fn gamebanana_json(request: reqwest::blocking::RequestBuilder) -> Result<serde_json::Value, String> {
+    use std::io::Read;
+    let mut response = request.send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| format!("GameBanana request failed: {error}"))?;
+    let mut bytes = Vec::new();
+    response.by_ref().take(GAMEBANANA_RESPONSE_LIMIT + 1).read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not read GameBanana's response: {error}"))?;
+    if bytes.len() as u64 > GAMEBANANA_RESPONSE_LIMIT {
+        return Err("GameBanana returned a response larger than 8 MiB.".into());
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("GameBanana returned invalid JSON: {error}"))
+}
+
+#[derive(Debug)]
+struct GameBananaFile {
+    id: u64,
+    added: u64,
+    name: String,
+}
+
+fn collect_gamebanana_files(value: &serde_json::Value, files: &mut Vec<GameBananaFile>) {
+    match value {
+        serde_json::Value::Object(object) => {
+            if let (Some(id), Some(name)) = (
+                object.get("_idRow").and_then(serde_json::Value::as_u64),
+                object.get("_sFile").and_then(serde_json::Value::as_str),
+            ) {
+                if id > 0 {
+                    files.push(GameBananaFile {
+                        id,
+                        added: object.get("_tsDateAdded").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                        name: name.to_owned(),
+                    });
+                }
+            }
+            for child in object.values() {
+                collect_gamebanana_files(child, files);
+            }
+        }
+        serde_json::Value::Array(array) => {
+            for child in array {
+                collect_gamebanana_files(child, files);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Download the newest supported GameBanana file for a submission, install
+/// every .chpack in it, and replace older same-named packs transactionally.
+pub fn download_install_gamebanana_chpack(data_dir: &Path, mod_id: u64) -> Result<Vec<String>, String> {
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("MarioKart7Recomp/1.1.1 (CTGP-7 character pack browser)")
+        .timeout(std::time::Duration::from_secs(40))
+        .build()
+        .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
+    let item_id = mod_id.to_string();
+    let details = gamebanana_json(client.get(GAMEBANANA_CORE_DATA).query(&[
+        ("itemtype[0]", "Mod"),
+        ("itemid[0]", item_id.as_str()),
+        ("fields[0]", "Files().aFiles()"),
+        ("return_keys", "1"),
+        ("format", "json"),
+    ]))?;
+    let mut files = Vec::new();
+    collect_gamebanana_files(&details, &mut files);
+    files.sort_by(|left, right| right.added.cmp(&left.added));
+    let file = files.into_iter().find(|file| {
+        let extension = Path::new(&file.name).extension().and_then(|ext| ext.to_str()).unwrap_or("");
+        extension.eq_ignore_ascii_case("zip") || extension.eq_ignore_ascii_case("chpack")
+    }).ok_or_else(|| "This GameBanana submission has no downloadable ZIP or .chpack file. RAR/7z uploads are not supported by the launcher yet.".to_owned())?;
+
+    let url = format!("{GAMEBANANA_DOWNLOAD}{}", file.id);
+    let mut response = client.get(url).send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| format!("Could not download the character pack: {error}"))?;
+    let mut bytes = Vec::new();
+    response.by_ref().take(CHPACK_MAX_TOTAL_BYTES + 1).read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not read the downloaded character pack: {error}"))?;
+    if bytes.is_empty() || bytes.len() as u64 > CHPACK_MAX_TOTAL_BYTES {
+        return Err("The downloaded character-pack archive is empty or larger than 256 MiB.".into());
+    }
+    let extension = Path::new(&file.name).extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let temporary = std::env::temp_dir().join(format!("mk7-ctgp-{mod_id}-{}-{stamp}.{extension}", std::process::id()));
+    let write_result = (|| -> Result<(), String> {
+        let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
+            .map_err(|error| format!("Could not create a temporary download: {error}"))?;
+        std::io::Write::write_all(&mut output, &bytes)
+            .map_err(|error| format!("Could not save the downloaded character pack: {error}"))
+    })();
+    if let Err(error) = write_result {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    let result = install_ctgp_chpacks_inner(data_dir, &temporary, true);
+    let _ = std::fs::remove_file(&temporary);
+    result
 }
 
 /// Remove one character pack by its listed filename, never by an arbitrary path.

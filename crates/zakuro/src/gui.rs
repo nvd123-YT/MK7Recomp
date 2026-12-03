@@ -3,7 +3,7 @@
 
 use egui::epaint::Primitive;
 use egui::{TextureId, ViewportId};
-use winit::event::WindowEvent;
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::window::Window;
 
 use zakuro_gpu::{Overlay, OverlayMesh, OverlayTexture, OverlayVertex};
@@ -11,6 +11,8 @@ use zakuro_gpu::{Overlay, OverlayMesh, OverlayTexture, OverlayVertex};
 pub struct Gui {
     pub ctx: egui::Context,
     state: egui_winit::State,
+    pointer_position: Option<egui::Pos2>,
+    pending_events: Vec<egui::Event>,
 }
 
 impl Gui {
@@ -25,12 +27,37 @@ impl Gui {
             None,
             Some(8192),
         );
-        Gui { ctx, state }
+        Gui { ctx, state, pointer_position: None, pending_events: Vec::new() }
     }
 
     /// hands egui an event, true when it wants it for itself.
     pub fn event(&mut self, window: &Window, event: &WindowEvent) -> bool {
-        self.state.on_window_event(window, event).consumed
+        let consumed = self.state.on_window_event(window, event).consumed;
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                let scale = window.scale_factor().max(1.0);
+                self.pointer_position = Some(egui::pos2(
+                    (position.x / scale) as f32,
+                    (position.y / scale) as f32,
+                ));
+            }
+            // SteamOS may expose a trackpad click as Linux BTN_LEFT (272),
+            // which winit preserves as Other(272). egui-winit intentionally
+            // ignores unknown mouse buttons, so translate this one explicitly.
+            WindowEvent::MouseInput { state, button: MouseButton::Other(272), .. } => {
+                if let Some(pos) = self.pointer_position {
+                    self.pending_events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: *state == ElementState::Pressed,
+                        modifiers: self.ctx.input(|input| input.modifiers),
+                    });
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        consumed
     }
 
     /// whether egui is using the keyboard or the pointer, in which case the
@@ -45,7 +72,8 @@ impl Gui {
 
     /// runs the interface for a frame and returns what to draw.
     pub fn frame(&mut self, window: &Window, ui: impl FnMut(&mut egui::Ui)) -> Overlay {
-        let input = self.state.take_egui_input(window);
+        let mut input = self.state.take_egui_input(window);
+        input.events.append(&mut self.pending_events);
         let mut output = self.ctx.run_ui(input, ui);
         self.state.handle_platform_output(window, output.platform_output);
         let pixels_per_point = output.pixels_per_point;

@@ -40,6 +40,18 @@ use present::Backend;
 use recompile::{Job, Stage, Toolchain, Wanted};
 use settings::{CameraSource, MicrophoneSource, Renderer, Screens, Settings};
 
+enum ChpackTaskMessage {
+    Search {
+        query: String,
+        page: usize,
+        result: Result<zakuro_core::mods::GameBananaChpackFeed, String>,
+    },
+    Install {
+        name: String,
+        result: Result<Vec<String>, String>,
+    },
+}
+
 pub use zakuro_core::memory::Memory;
 pub use zakuro_core::recompiled::Linked;
 
@@ -112,6 +124,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         bring_saves(dir);
     }
 
+    let (chpack_task_tx, chpack_task_rx) = std::sync::mpsc::channel();
     let mut app = App {
         keyboard: Keyboard::new(settings.keys.clone()),
         gamepads: gamepad::Gamepads::new(settings.pad.clone()),
@@ -136,6 +149,14 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         jobs: Vec::new(),
         waiting: Vec::new(),
         download_compiler: false,
+        chpack_task_tx,
+        chpack_task_rx,
+        chpack_feed: Vec::new(),
+        chpack_feed_total: 0,
+        chpack_feed_page: 1,
+        chpack_feed_loading: false,
+        chpack_feed_error: None,
+        chpack_installing: None,
         gui: None,
         backend: None,
         window: None,
@@ -576,6 +597,14 @@ struct App {
     waiting: Vec<Wanted>,
     /// the player said yes to downloading a compiler for the next recompile.
     download_compiler: bool,
+    chpack_task_tx: std::sync::mpsc::Sender<ChpackTaskMessage>,
+    chpack_task_rx: std::sync::mpsc::Receiver<ChpackTaskMessage>,
+    chpack_feed: Vec<zakuro_core::mods::GameBananaChpack>,
+    chpack_feed_total: usize,
+    chpack_feed_page: usize,
+    chpack_feed_loading: bool,
+    chpack_feed_error: Option<String>,
+    chpack_installing: Option<u64>,
     gui: Option<Gui>,
     // backend must be declared (and therefore dropped) before window, Rust
     // drops struct fields in declaration order, and the GL surface's Drop
@@ -780,7 +809,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::KeyboardInput { event, .. } => self.key(event, consumed),
             WindowEvent::MouseInput { state, button, .. } => {
-                if button == MouseButton::Left {
+                if button == MouseButton::Left || matches!(button, MouseButton::Other(272)) {
                     self.mouse_down = state == ElementState::Pressed && !self.pointer_taken(consumed);
                     self.touch();
                 }
@@ -826,6 +855,71 @@ impl App {
         self.menus.managed_chpacks = self.data_dir.as_deref()
             .map(zakuro_core::mods::managed_chpacks)
             .unwrap_or_default();
+    }
+
+    fn search_ctgp_chpacks(&mut self, query: String, page: usize) {
+        if self.chpack_feed_loading {
+            return;
+        }
+        self.chpack_feed_loading = true;
+        self.chpack_feed_error = None;
+        let sender = self.chpack_task_tx.clone();
+        std::thread::spawn(move || {
+            let result = zakuro_core::mods::search_gamebanana_chpacks(&query, page);
+            let _ = sender.send(ChpackTaskMessage::Search { query, page, result });
+        });
+    }
+
+    fn download_ctgp_chpack(&mut self, id: u64, name: String) {
+        if self.chpack_installing.is_some() {
+            return;
+        }
+        let Some(data_dir) = self.data_dir.clone() else {
+            self.menus.message = Some("The application data folder isn't available on this system.".into());
+            return;
+        };
+        self.chpack_installing = Some(id);
+        let sender = self.chpack_task_tx.clone();
+        std::thread::spawn(move || {
+            let result = zakuro_core::mods::download_install_gamebanana_chpack(&data_dir, id);
+            let _ = sender.send(ChpackTaskMessage::Install { name, result });
+        });
+    }
+
+    fn poll_chpack_tasks(&mut self) {
+        while let Ok(message) = self.chpack_task_rx.try_recv() {
+            match message {
+                ChpackTaskMessage::Search { query: _, page, result } => {
+                    self.chpack_feed_loading = false;
+                    match result {
+                        Ok(feed) => {
+                            self.chpack_feed = feed.items;
+                            self.chpack_feed_total = feed.total_count;
+                            self.chpack_feed_page = feed.page;
+                            self.chpack_feed_error = None;
+                        }
+                        Err(error) => {
+                            self.chpack_feed.clear();
+                            self.chpack_feed_error = Some(error);
+                            self.chpack_feed_page = page;
+                        }
+                    }
+                }
+                ChpackTaskMessage::Install { name, result } => {
+                    self.chpack_installing = None;
+                    match result {
+                        Ok(installed) => {
+                            self.refresh_managed_chpacks();
+                            self.menus.toast = Some((
+                                format!("Installed or updated {} character pack(s) from {name}. They take effect the next time the game starts.", installed.len()),
+                                Instant::now(),
+                            ));
+                        }
+                        Err(error) => self.menus.message = Some(format!("Could not install {name}: {error}")),
+                    }
+                }
+            }
+        }
     }
 
     /// the console's settings for a game, from the command line and the
@@ -1590,6 +1684,8 @@ impl App {
                     None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                 }
             }
+            Action::SearchCtgpChpacks(query, page) => self.search_ctgp_chpacks(query, page),
+            Action::DownloadCtgpChpack(id, name) => self.download_ctgp_chpack(id, name),
             Action::CancelRecompile(program_id) => {
                 self.waiting.retain(|waiting| waiting.program_id != program_id);
                 for job in self.jobs.iter().filter(|job| job.program_id == program_id) {
@@ -1811,6 +1907,7 @@ impl App {
         }
         self.library.poll();
         self.poll_jobs();
+        self.poll_chpack_tasks();
         self.poll_gamepads();
         // a room that went away takes the game's local wireless with it
         if self.room.as_ref().is_some_and(|room| !room.open()) {
@@ -2219,6 +2316,12 @@ impl App {
         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
         let managed_mods = self.menus.managed_mods.clone();
         let managed_chpacks = self.menus.managed_chpacks.clone();
+        let chpack_feed = self.chpack_feed.clone();
+        let chpack_feed_total = self.chpack_feed_total;
+        let chpack_feed_page = self.chpack_feed_page;
+        let chpack_feed_loading = self.chpack_feed_loading;
+        let chpack_feed_error = self.chpack_feed_error.clone();
+        let chpack_installing = self.chpack_installing;
         let mods_globally_enabled = self.menus.mods_game.as_ref()
             .map(|(id, _)| self.settings.for_game(Some(*id)).mods_enabled)
             .unwrap_or(self.settings.mods_enabled);
@@ -2240,7 +2343,18 @@ impl App {
             actions.extend(menus.settings(ui.ctx(), settings, own));
             actions.extend(menus.game_settings(ui.ctx(), settings));
             if show_mod_manager {
-                actions.extend(menus.mods(ui.ctx(), &managed_mods, &managed_chpacks, mods_globally_enabled));
+                actions.extend(menus.mods(
+                    ui.ctx(),
+                    &managed_mods,
+                    &managed_chpacks,
+                    &chpack_feed,
+                    chpack_feed_total,
+                    chpack_feed_page,
+                    chpack_feed_loading,
+                    chpack_feed_error.as_deref(),
+                    chpack_installing,
+                    mods_globally_enabled,
+                ));
             }
             if menus.multiplayer_open {
                 actions.extend(menus.multiplayer(ui.ctx(), settings, room.as_ref()));

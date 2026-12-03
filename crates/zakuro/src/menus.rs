@@ -72,6 +72,10 @@ pub enum Action {
     OpenCtgpChpackFolder,
     /// remove one installed CTGP-7 character pack.
     RemoveCtgpChpack(String),
+    /// search the GameBanana CTGP-7 character-pack category.
+    SearchCtgpChpacks(String, usize),
+    /// download and install/update one GameBanana character pack.
+    DownloadCtgpChpack(u64, String),
     /// open the application's saves, logs and tools folder.
     OpenDataFolder,
     /// open this game's savedata archive folder.
@@ -146,6 +150,8 @@ pub struct Menus {
     removing_mod: Option<(u64, String)>,
     /// a CTGP-7 character pack waiting for the player's remove confirmation.
     removing_chpack: Option<String>,
+    /// query typed into the online CTGP-7 character-pack browser.
+    pub chpack_search: String,
     /// the binding waiting for a key, by its place in Keys::all_mut.
     pub rebinding: Option<usize>,
     /// the controller binding waiting for a button, by its place in
@@ -815,6 +821,12 @@ impl Menus {
         ctx: &egui::Context,
         installed: &[zakuro_core::mods::ManagedMod],
         chpacks: &[zakuro_core::mods::ManagedChpack],
+        gamebanana: &[zakuro_core::mods::GameBananaChpack],
+        gamebanana_total: usize,
+        gamebanana_page: usize,
+        gamebanana_loading: bool,
+        gamebanana_error: Option<&str>,
+        gamebanana_installing: Option<u64>,
         globally_enabled: bool,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
@@ -874,16 +886,60 @@ impl Menus {
                 ui.separator();
                 ui.collapsing("CTGP-7 character packs (.chpack)", |ui| {
                     ui.label(RichText::new(
-                        "Install character-pack files or ZIPs into user/sdmc/CTGP-7/MyStuff/Characters. CTGP-7 and its 3GX plugin must already be installed and enabled; packs take effect the next time the game starts."
+                        "Browse GameBanana's CTGP-7 character category or install local .chpack/ZIP files. Downloads are placed in user/sdmc/CTGP-7/MyStuff/Characters; CTGP-7's 3GX plugin must already be installed and enabled."
                     ).weak());
                     ui.horizontal(|ui| {
-                        if ui.button("Install .chpack or ZIP…").clicked() {
+                        if ui.button("Install local .chpack / ZIP…").clicked() {
                             actions.push(Action::InstallCtgpChpacks);
                         }
                         if ui.button("Open character-pack folder").clicked() {
                             actions.push(Action::OpenCtgpChpackFolder);
                         }
                     });
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(&mut self.chpack_search)
+                            .hint_text("Search GameBanana character packs")
+                            .desired_width(250.0));
+                        if ui.button("Search").clicked() {
+                            actions.push(Action::SearchCtgpChpacks(self.chpack_search.clone(), 1));
+                        }
+                    });
+                    ui.horizontal(|ui| {
+                        let pages = gamebanana_total.div_ceil(30).max(1);
+                        ui.label(format!("GameBanana · page {gamebanana_page} of {pages} · {gamebanana_total} entries"));
+                        if ui.add_enabled(!gamebanana_loading && gamebanana_page > 1, egui::Button::new("Previous")).clicked() {
+                            actions.push(Action::SearchCtgpChpacks(self.chpack_search.clone(), gamebanana_page - 1));
+                        }
+                        if ui.add_enabled(!gamebanana_loading && gamebanana_page < pages, egui::Button::new("Next")).clicked() {
+                            actions.push(Action::SearchCtgpChpacks(self.chpack_search.clone(), gamebanana_page + 1));
+                        }
+                        if gamebanana_loading {
+                            ui.spinner();
+                            ui.label("Loading GameBanana…");
+                        }
+                    });
+                    if let Some(error) = gamebanana_error {
+                        ui.colored_label(Color32::LIGHT_RED, error);
+                    }
+                    if gamebanana.is_empty() && !gamebanana_loading && gamebanana_error.is_none() {
+                        ui.label(RichText::new("Search to load the latest public CTGP-7 character packs from GameBanana.").weak().small());
+                    }
+                    for pack in gamebanana {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&pack.name).strong());
+                                ui.label(RichText::new(format!("{} · {}", pack.author, if pack.version.is_empty() { "version not listed" } else { &pack.version })).weak().small());
+                                ui.hyperlink_to("GameBanana page", &pack.profile_url);
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let busy = gamebanana_installing == Some(pack.id);
+                                if ui.add_enabled(!busy && gamebanana_installing.is_none(), egui::Button::new(if busy { "Installing…" } else { "Install / update" })).clicked() {
+                                    actions.push(Action::DownloadCtgpChpack(pack.id, pack.name.clone()));
+                                }
+                            });
+                        });
+                        ui.separator();
+                    }
                     if chpacks.is_empty() {
                         ui.label(RichText::new("No .chpack files installed in CTGP-7's Characters folder.").weak().small());
                     }
