@@ -898,14 +898,14 @@ impl Menus {
                     });
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(&mut self.chpack_search)
-                            .hint_text("Search GameBanana character packs")
+                            .hint_text("Filter this GameBanana page")
                             .desired_width(250.0));
-                        if ui.button("Search").clicked() {
+                        if ui.button("Load / refresh").clicked() {
                             actions.push(Action::SearchCtgpChpacks(self.chpack_search.clone(), 1));
                         }
                     });
                     ui.horizontal(|ui| {
-                        let pages = gamebanana_total.div_ceil(30).max(1);
+                        let pages = gamebanana_total.div_ceil(50).max(1);
                         ui.label(format!("GameBanana · page {gamebanana_page} of {pages} · {gamebanana_total} entries"));
                         if ui.add_enabled(!gamebanana_loading && gamebanana_page > 1, egui::Button::new("Previous")).clicked() {
                             actions.push(Action::SearchCtgpChpacks(self.chpack_search.clone(), gamebanana_page - 1));
@@ -922,9 +922,16 @@ impl Menus {
                         ui.colored_label(Color32::LIGHT_RED, error);
                     }
                     if gamebanana.is_empty() && !gamebanana_loading && gamebanana_error.is_none() {
-                        ui.label(RichText::new("Search to load the latest public CTGP-7 character packs from GameBanana.").weak().small());
+                        ui.label(RichText::new("Load the latest public CTGP-7 character packs from GameBanana.").weak().small());
                     }
+                    let mut matching_packs = 0;
                     for pack in gamebanana {
+                        if !self.chpack_search.trim().is_empty()
+                            && !pack.name.to_lowercase().contains(&self.chpack_search.trim().to_lowercase())
+                        {
+                            continue;
+                        }
+                        matching_packs += 1;
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new(&pack.name).strong());
@@ -939,6 +946,9 @@ impl Menus {
                             });
                         });
                         ui.separator();
+                    }
+                    if !gamebanana.is_empty() && matching_packs == 0 {
+                        ui.label(RichText::new("No packs on this page match that filter. Use Next to check another page.").weak().small());
                     }
                     if chpacks.is_empty() {
                         ui.label(RichText::new("No .chpack files installed in CTGP-7's Characters folder.").weak().small());

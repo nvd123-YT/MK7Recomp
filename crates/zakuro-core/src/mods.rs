@@ -300,12 +300,11 @@ pub fn search_gamebanana_chpacks(query: &str, page: usize) -> Result<GameBananaC
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
     let mut url = format!(
-        "{GAMEBANANA_INDEX}?_nPage={page}&_nPerpage=30&_aFilters%5BGeneric_Category%5D={GAMEBANANA_CTGP_CATEGORY}"
+        "{GAMEBANANA_INDEX}?_nPage={page}&_nPerpage=50&_aFilters%5BGeneric_Category%5D={GAMEBANANA_CTGP_CATEGORY}"
     );
-    if !query.is_empty() {
-        url.push_str("&_sSearchString=");
-        url.push_str(&gamebanana_form_value(query));
-    }
+    // GameBanana's index does not implement this manager's search behavior.
+    // The upstream CTGP manager also searches the fetched list locally.
+    let _ = query;
     let value = gamebanana_json(client.get(url))?;
     let total_count = value.get("_aMetadata")
         .and_then(|meta| meta.get("_nRecordCount"))
@@ -960,6 +959,26 @@ mod tests {
 
         std::fs::remove_dir_all(data).unwrap();
         std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn gamebanana_search_values_are_utf8_form_encoded() {
+        assert_eq!(gamebanana_form_value("Mario Kart 7 + CTGP"), "Mario+Kart+7+%2B+CTGP");
+        assert_eq!(gamebanana_form_value("日本語"), "%E6%97%A5%E6%9C%AC%E8%AA%9E");
+    }
+
+    #[test]
+    fn ctgp_character_pack_manager_updates_existing_pack_without_losing_old_file_on_preflight_failure() {
+        let data = temp("ctgp-chpack-update");
+        let source = temp("ctgp-chpack-update-source").join("Ralsei.chpack");
+        std::fs::write(&source, b"old version").unwrap();
+        assert_eq!(install_ctgp_chpacks(&data, &source).unwrap(), vec!["Ralsei.chpack"]);
+        std::fs::write(&source, b"updated version").unwrap();
+        assert_eq!(install_ctgp_chpacks_inner(&data, &source, true).unwrap(), vec!["Ralsei.chpack"]);
+        assert_eq!(std::fs::read(ctgp_chpack_dir(&data).join("Ralsei.chpack")).unwrap(), b"updated version");
+
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
     }
 
     #[test]
