@@ -2139,6 +2139,20 @@ fn empty_texture() -> BoundTexture {
     }
 }
 
+/// PICA shadow maps are packed 32-bit D24S8 words, not ordinary textures.
+/// Treat them as RGBA8 bytes regardless of the texture-format register so the
+/// Vulkan image can be reinterpreted as R32_UINT, matching the PICA storage view.
+fn texture_format(registers: &[u32], unit: usize) -> crate::texture::TextureFormat {
+    let base = TEXTURE_UNIT_BASES[unit];
+    let texture_type = if unit == 0 { (registers[base + 2] >> 28) & 7 } else { 0 };
+    if unit == 0 && matches!(texture_type, 2 | 4) {
+        crate::texture::TextureFormat::Rgba8
+    } else {
+        let format_register = if unit == 0 { base + 13 } else { base + 5 };
+        crate::texture::TextureFormat::from_raw(registers[format_register])
+    }
+}
+
 /// reads the configuration of one texture unit and copies its image out of
 /// guest memory, or None when the unit is disabled or unusable.
 fn bind_texture<M: GpuMemory>(
@@ -2171,8 +2185,7 @@ fn bind_texture<M: GpuMemory>(
         return Some(empty_texture());
     }
 
-    let format_register = if unit == 0 { base + 13 } else { base + 5 };
-    let format = crate::texture::TextureFormat::from_raw(registers[format_register]);
+    let format = texture_format(registers, unit);
 
     // TextureCube and ShadowCube use six independently addressed square
     // images. Assemble them into a cached mip-preserving atlas; ShadowCube
@@ -2300,8 +2313,7 @@ fn drawn_texture<M: GpuMemory>(registers: &[u32], memory: &M, unit: usize) -> Op
     }
     let dimensions = registers[base + 1];
     let (height, width) = (dimensions & 0x7FF, (dimensions >> 16) & 0x7FF);
-    let format_register = if unit == 0 { base + 13 } else { base + 5 };
-    let format = match TextureFormat::from_raw(registers[format_register]) {
+    let format = match texture_format(registers, unit) {
         TextureFormat::Rgba8 => ColorFormat::Rgba8,
         TextureFormat::Rgb8 => ColorFormat::Rgb8,
         TextureFormat::Rgba5551 => ColorFormat::Rgb5A1,
@@ -2322,8 +2334,7 @@ fn texture_ranges<M: GpuMemory>(registers: &[u32], memory: &M, unit: usize) -> V
     let base = TEXTURE_UNIT_BASES[unit];
     let dimensions = registers[base + 1];
     let (height, width) = (dimensions & 0x7FF, (dimensions >> 16) & 0x7FF);
-    let format_register = if unit == 0 { base + 13 } else { base + 5 };
-    let format = crate::texture::TextureFormat::from_raw(registers[format_register]);
+    let format = texture_format(registers, unit);
     if unit == 0 && matches!((registers[base + 2] >> 28) & 7, 1 | 4) {
         if width == 0 {
             return Vec::new();
@@ -3689,6 +3700,24 @@ fn rasterize<M: GpuMemory>(registers: &[u32], memory: &mut M, resources: &mut Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_textures_use_packed_rgba8_even_when_format_register_differs() {
+        use crate::texture::TextureFormat;
+
+        let mut registers = vec![0; TEXTURE_UNIT_BASES[2] + 14];
+        let base = TEXTURE_UNIT_BASES[0];
+
+        for texture_type in [2, 4] {
+            registers[base + 2] = texture_type << 28;
+            registers[base + 13] = 7; // L8 would be wrong for packed D24S8.
+            assert_eq!(texture_format(&registers, 0), TextureFormat::Rgba8);
+        }
+
+        registers[base + 2] = 0;
+        registers[base + 13] = 7;
+        assert_eq!(texture_format(&registers, 0), TextureFormat::L8);
+    }
 
     #[test]
     fn shadow_map_writes_nearer_zero_intensity_depth_in_big_endian_order() {
