@@ -174,7 +174,17 @@ fn recompile(
     let changes = Changes::read(rom, update, program_id, data_dir);
     let files = |path: &str| changes.as_ref()?.module(path);
     log::info!("recompiling {name} with {}", compiler.describe());
-    let mut options = build::Options { cancel: Some(cancel), compiler: Some(compiler), background: true, ..build::Options::default() };
+    let diagnostic_compiler = compiler.clone();
+    // Use the same cache location as 3dsrecomp's default, but keep installation
+    // here so failed C compilations can be reproduced with stderr captured.
+    let work_dir = build::cache_dir(program_id);
+    let mut options = build::Options {
+        dir: Some(&work_dir),
+        cancel: Some(cancel),
+        compiler: Some(compiler),
+        background: true,
+        ..build::Options::default()
+    };
     if let Some(changes) = &changes {
         log::info!(
             "recompiling {name} with its update or mods, which change {}. the library replaces one made without them, and should they go, the functions they changed run in the interpreter",
@@ -182,7 +192,85 @@ fn recompile(
         );
         options.mods = recomp3ds::Mods { code: changes.code.as_deref(), exheader: changes.exheader.as_deref(), romfs: Some(&files) };
     }
-    build::build(rom, &options, events)
+    let library = match build::build(rom, &options, events) {
+        Ok(library) => library,
+        Err(error) if error.contains("failed to compile") => {
+            let detail = compiler_failure_diagnostic(&diagnostic_compiler, &work_dir, &error);
+            return Err(match detail {
+                Some(detail) => format!("{error}\\n\\nCompiler diagnostic: {detail}"),
+                None => error,
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    let installed = build::install(&library, program_id)?;
+    events(Event::Installed(installed.clone()));
+    Ok(installed)
+}
+
+/// Re-run the first failed generated C source with the exact 3dsrecomp flags,
+/// capturing stderr instead of returning only a list of filenames.
+fn compiler_failure_diagnostic(
+    compiler: &Compiler,
+    directory: &Path,
+    failure: &str,
+) -> Option<String> {
+    use std::io::Read;
+
+    let sources = failure.split_once("failed to compile,")?.1;
+    let source_name = sources.split_whitespace().next()?;
+    let source = directory.join(source_name);
+    if !source.is_file() {
+        return None;
+    }
+    let output_path = source.with_extension("diagnostic.o");
+    let mut command = std::process::Command::new(&compiler.program);
+    command.args(&compiler.leading)
+        .args(["-O2", "-ffp-contract=off", "-fno-math-errno", "-w"]);
+    let version = std::process::Command::new(&compiler.program)
+        .args(&compiler.leading)
+        .arg("--version")
+        .output()
+        .ok()?;
+    let version_text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&version.stdout),
+        String::from_utf8_lossy(&version.stderr)
+    );
+    if version_text.contains("Free Software Foundation") {
+        command.args(["--param", "ggc-min-expand=20", "--param", "ggc-min-heapsize=65536"]);
+    }
+    if !cfg!(windows) {
+        command.args(["-fPIC", "-fvisibility=hidden"]);
+    }
+    command.arg("-I").arg(directory)
+        .arg("-c").arg(&source)
+        .arg("-o").arg(&output_path);
+    let result = command.output();
+    let _ = std::fs::remove_file(&output_path);
+    let output = match result {
+        Ok(output) => output,
+        Err(error) => return Some(format!("could not start {} for {source_name}: {error}", compiler.describe())),
+    };
+    if output.status.success() {
+        return Some(format!(
+            "{} compiled {source_name} successfully on an isolated retry; the original parallel build failed across {} source files. This points to a transient compiler/resource failure rather than a C syntax error in that file.",
+            compiler.describe(),
+            failure.split_whitespace().next().unwrap_or("multiple"),
+        ));
+    }
+    let mut diagnostic = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    if diagnostic.is_empty() {
+        diagnostic = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+    }
+    if diagnostic.is_empty() {
+        diagnostic = format!("compiler exited with {}", output.status);
+    }
+    if diagnostic.len() > 6000 {
+        diagnostic.truncate(6000);
+        diagnostic.push_str("\\n[diagnostic truncated]");
+    }
+    Some(format!("{} compiling {source_name}: {diagnostic}", compiler.describe()))
 }
 
 /// recompiles the game at rom without a window, as the library's Recompile
