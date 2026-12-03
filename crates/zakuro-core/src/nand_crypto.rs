@@ -22,37 +22,38 @@ pub struct CtrNandLayout {
     pub size: u64,
 }
 
-/// Classify both fixed-offset and legacy "unfixed" Decrypt9 CTRNAND pads.
-/// The returned range always begins at the FAT16 partition, so callers get a
-/// mountable FAT volume rather than the padding before it.
+/// Classify fixed-offset and legacy "unfixed" Decrypt9 CTRNAND pads.
+/// Fixed pads begin at the FAT16 volume. Unfixed pads cover the whole CTRNAND
+/// partition, including its MBR, which the FAT16 reader uses to find the volume.
 pub fn ctrnand_layout(is_new_3ds: bool, xorpad_size: u64) -> Result<CtrNandLayout, String> {
-    let (nand_offset, fixed_size, unfixed_size, pad_prefix) = if is_new_3ds {
-        (N3DS_FAT16_OFFSET, N3DS_XORPAD_SIZE, 0x41ED_0000, N3DS_FAT16_OFFSET - 0x0B93_0000)
+    let (fixed_offset, fixed_size, unfixed_size, pad_max, fixed_max) = if is_new_3ds {
+        (N3DS_FAT16_OFFSET, N3DS_XORPAD_SIZE, 0x41ED_0000, 0x4240_0000, 0x41E0_0000)
     } else {
-        (O3DS_FAT16_OFFSET, O3DS_XORPAD_SIZE, 0x2F5D_0000, O3DS_FAT16_OFFSET - 0x0B93_0000)
+        (O3DS_FAT16_OFFSET, O3DS_XORPAD_SIZE, 0x2F5D_0000, 0x2F80_0000, 0x2F40_0000)
     };
-    let pad_max = if is_new_3ds { 0x4240_0000 } else { 0x2F80_0000 };
-    let fixed_max = if is_new_3ds { 0x41E0_0000 } else { 0x2F40_0000 };
     if (fixed_size..=fixed_max).contains(&xorpad_size) {
+        // Fixed-offset padgen output starts at the FAT16 volume itself.
         Ok(CtrNandLayout {
-            nand_offset,
+            nand_offset: fixed_offset,
             xorpad_offset: 0,
             size: fixed_size,
         })
     } else if (unfixed_size..=pad_max).contains(&xorpad_size) {
+        // Legacy/unfixed padgen output covers the complete CTRNAND partition,
+        // including its MBR. Keep that header so Fat16 can locate the volume.
         Ok(CtrNandLayout {
-            nand_offset,
-            xorpad_offset: pad_prefix,
-            size: fixed_size,
+            nand_offset: 0x0B93_0000,
+            xorpad_offset: 0,
+            size: unfixed_size,
         })
     } else {
         Err(format!("the CTRNAND XORpad has an unsupported size of {xorpad_size} bytes"))
     }
 }
 
-/// XOR-decrypt the FAT16 image using a fixed-offset CTRNAND padgen output.
-/// Both readers begin at byte zero. The NAND reader is advanced to the FAT16
-/// partition offset; the xorpad reader is consumed from its first byte.
+/// XOR-decrypt the region described by a CTRNAND pad layout. Fixed pads begin
+/// at the FAT16 volume; legacy pads begin at the CTRNAND partition and retain
+/// its MBR so the FAT16 reader can locate the volume.
 pub fn decrypt_ctrnand<RN: Read, RX: Read, WO: Write>(
     nand: &mut RN,
     xorpad: &mut RX,
@@ -72,7 +73,7 @@ pub fn decrypt_ctrnand<RN: Read, RX: Read, WO: Write>(
     while pad_skip > 0 {
         let count = usize::try_from(pad_skip.min(discard.len() as u64)).unwrap();
         xorpad.read_exact(&mut discard[..count])
-            .map_err(|error| format!("CTRNAND XORpad ended before its FAT16 region: {error}"))?;
+            .map_err(|error| format!("CTRNAND XORpad ended before its selected region: {error}"))?;
         pad_skip -= count as u64;
     }
 
@@ -96,6 +97,17 @@ pub fn decrypt_ctrnand<RN: Read, RX: Read, WO: Write>(
         .map_err(|error| format!("could not flush the decrypted CTRNAND image: {error}"))
 }
 
+#[derive(Debug, Clone, Copy)]
+struct FatGeometry {
+    bytes_per_sector: u64,
+    reserved_sectors: u64,
+    root_start: u64,
+    root_bytes: u64,
+    data_start: u64,
+    cluster_bytes: u64,
+    cluster_count: u64,
+}
+
 #[derive(Debug, Clone)]
 struct FatEntry {
     name: String,
@@ -106,6 +118,8 @@ struct FatEntry {
 
 struct Fat16<R> {
     image: R,
+    volume_start: u64,
+    volume_size: u64,
     bytes_per_sector: u64,
     reserved_sectors: u64,
     root_start: u64,
@@ -117,12 +131,74 @@ struct Fat16<R> {
 
 impl<R: Read + Seek> Fat16<R> {
     fn new(mut image: R) -> Result<Self, String> {
-        let mut boot = [0u8; 512];
-        image.seek(SeekFrom::Start(0)).map_err(io_error("seek to FAT16 boot sector"))?;
-        image.read_exact(&mut boot).map_err(io_error("read FAT16 boot sector"))?;
+        let image_size = image.seek(SeekFrom::End(0)).map_err(io_error("measure decrypted CTRNAND image"))?;
+        if image_size < 512 {
+            return Err("the decrypted CTRNAND image is shorter than one sector".to_owned());
+        }
+        let mut first_sector = [0u8; 512];
+        image.seek(SeekFrom::Start(0)).map_err(io_error("seek to CTRNAND header"))?;
+        image.read_exact(&mut first_sector).map_err(io_error("read CTRNAND header"))?;
 
+        // Fixed-offset pads start at a FAT16 VBR. Older/unfixed Decrypt9 pads
+        // cover the whole CTRNAND partition, whose first sector is an MBR.
+        let (volume_start, volume_size, geometry) = match Self::geometry(&first_sector, image_size) {
+            Ok(geometry) => (0, image_size, geometry),
+            Err(direct_error) => {
+                if first_sector[510..512] != [0x55, 0xAA] {
+                    return Err(direct_error);
+                }
+
+                let mut found = None;
+                for index in 0..4 {
+                    let entry = &first_sector[446 + index * 16..462 + index * 16];
+                    let partition_type = entry[4];
+                    if !matches!(partition_type, 0x04 | 0x06 | 0x0E) {
+                        continue;
+                    }
+                    let start_sector = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as u64;
+                    let sector_count = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as u64;
+                    let start = start_sector.checked_mul(512)
+                        .ok_or_else(|| "MBR FAT16 partition offset overflow".to_owned())?;
+                    let size = sector_count.checked_mul(512)
+                        .ok_or_else(|| "MBR FAT16 partition size overflow".to_owned())?;
+                    let end = start.checked_add(size)
+                        .ok_or_else(|| "MBR FAT16 partition range overflow".to_owned())?;
+                    if start < 512 || size < 512 || end > image_size {
+                        continue;
+                    }
+
+                    let mut boot = [0u8; 512];
+                    image.seek(SeekFrom::Start(start)).map_err(io_error("seek to MBR FAT16 partition"))?;
+                    image.read_exact(&mut boot).map_err(io_error("read MBR FAT16 boot sector"))?;
+                    if let Ok(geometry) = Self::geometry(&boot, size) {
+                        found = Some((start, size, geometry));
+                        break;
+                    }
+                }
+                found.ok_or_else(|| format!(
+                    "the decrypted CTRNAND image has no supported FAT16 volume (direct volume: {direct_error}; no valid primary FAT16 MBR partition was found)"
+                ))?
+            }
+        };
+
+        Ok(Self {
+            image,
+            volume_start,
+            volume_size,
+            bytes_per_sector: geometry.bytes_per_sector,
+            reserved_sectors: geometry.reserved_sectors,
+            root_start: geometry.root_start,
+            root_bytes: geometry.root_bytes,
+            data_start: geometry.data_start,
+            cluster_bytes: geometry.cluster_bytes,
+            cluster_count: geometry.cluster_count,
+        })
+    }
+
+    /// Validate a FAT16 BPB and compute all offsets relative to its volume.
+    fn geometry(boot: &[u8; 512], volume_size: u64) -> Result<FatGeometry, String> {
         if boot[510..512] != [0x55, 0xAA] {
-            return Err("the decrypted CTRNAND image has no valid FAT boot-sector signature".to_owned());
+            return Err("the FAT16 boot sector has no valid signature".to_owned());
         }
         let bytes_per_sector = u16::from_le_bytes([boot[11], boot[12]]) as u64;
         let sectors_per_cluster = boot[13] as u64;
@@ -132,11 +208,7 @@ impl<R: Read + Seek> Fat16<R> {
         let total_sectors_16 = u16::from_le_bytes([boot[19], boot[20]]) as u64;
         let sectors_per_fat_16 = u16::from_le_bytes([boot[22], boot[23]]) as u64;
         let total_sectors_32 = u32::from_le_bytes(boot[32..36].try_into().unwrap()) as u64;
-        let total_sectors = if total_sectors_16 != 0 {
-            total_sectors_16
-        } else {
-            total_sectors_32
-        };
+        let total_sectors = if total_sectors_16 != 0 { total_sectors_16 } else { total_sectors_32 };
 
         if bytes_per_sector != 512
             || sectors_per_cluster == 0
@@ -150,11 +222,19 @@ impl<R: Read + Seek> Fat16<R> {
             return Err("the decrypted CTRNAND boot sector is not a supported FAT16 volume".to_owned());
         }
 
+        let volume_bytes = total_sectors.checked_mul(bytes_per_sector)
+            .ok_or_else(|| "FAT16 volume size overflow".to_owned())?;
+        if volume_bytes > volume_size {
+            return Err("the FAT16 BPB describes data beyond its containing partition".to_owned());
+        }
         let root_start_sector = reserved_sectors
             .checked_add(fat_count.checked_mul(sectors_per_fat_16)
                 .ok_or_else(|| "FAT16 root-directory offset overflow".to_owned())?)
             .ok_or_else(|| "FAT16 root-directory offset overflow".to_owned())?;
-        let root_sectors = (root_entries * 32 + bytes_per_sector - 1) / bytes_per_sector;
+        let root_bytes = root_entries.checked_mul(32)
+            .ok_or_else(|| "FAT16 root-directory size overflow".to_owned())?;
+        let root_sectors = root_bytes.checked_add(bytes_per_sector - 1)
+            .ok_or_else(|| "FAT16 root-directory size overflow".to_owned())? / bytes_per_sector;
         let data_start_sector = root_start_sector
             .checked_add(root_sectors)
             .ok_or_else(|| "FAT16 data-region offset overflow".to_owned())?;
@@ -162,17 +242,17 @@ impl<R: Read + Seek> Fat16<R> {
             return Err("the FAT16 root directory extends beyond the volume".to_owned());
         }
         let cluster_count = (total_sectors - data_start_sector) / sectors_per_cluster;
-        let fat_entries = sectors_per_fat_16 * bytes_per_sector / 2;
+        let fat_entries = sectors_per_fat_16.checked_mul(bytes_per_sector)
+            .ok_or_else(|| "FAT16 table size overflow".to_owned())? / 2;
         if cluster_count < 4 || cluster_count >= 65_525 || fat_entries < cluster_count + 2 {
             return Err("the decrypted CTRNAND volume does not have a valid FAT16 cluster count".to_owned());
         }
 
-        Ok(Self {
-            image,
+        Ok(FatGeometry {
             bytes_per_sector,
             reserved_sectors,
             root_start: root_start_sector * bytes_per_sector,
-            root_bytes: root_entries * 32,
+            root_bytes,
             data_start: data_start_sector * bytes_per_sector,
             cluster_bytes: sectors_per_cluster * bytes_per_sector,
             cluster_count,
@@ -180,7 +260,14 @@ impl<R: Read + Seek> Fat16<R> {
     }
 
     fn read_at(&mut self, offset: u64, output: &mut [u8]) -> Result<(), String> {
-        self.image.seek(SeekFrom::Start(offset)).map_err(io_error("seek in FAT16 volume"))?;
+        let end = offset.checked_add(output.len() as u64)
+            .ok_or_else(|| "FAT16 read range overflow".to_owned())?;
+        if end > self.volume_size {
+            return Err("FAT16 read extends beyond its volume".to_owned());
+        }
+        let absolute = self.volume_start.checked_add(offset)
+            .ok_or_else(|| "FAT16 absolute read offset overflow".to_owned())?;
+        self.image.seek(SeekFrom::Start(absolute)).map_err(io_error("seek in FAT16 volume"))?;
         self.image.read_exact(output).map_err(io_error("read FAT16 volume"))
     }
 
@@ -354,6 +441,10 @@ mod tests {
         decrypt_ctrnand(&mut nand, &mut pad, &mut output, layout).unwrap();
         assert_eq!(output, [4, 4, 4, 12]);
         assert_eq!(ctrnand_layout(false, O3DS_XORPAD_SIZE).unwrap().xorpad_offset, 0);
+        assert_eq!(
+            ctrnand_layout(false, 0x2F5D_0000).unwrap(),
+            CtrNandLayout { nand_offset: 0x0B93_0000, xorpad_offset: 0, size: 0x2F5D_0000 }
+        );
     }
 
     fn directory_entry(name: &str, extension: &str, attributes: u8, cluster: u16, size: u32) -> [u8; 32] {
@@ -366,8 +457,7 @@ mod tests {
         entry
     }
 
-    #[test]
-    fn finds_friends_disa_without_hard_coding_console_id0() {
+    fn synthetic_friends_fat16() -> Vec<u8> {
         const SECTOR: usize = 512;
         const SECTORS: usize = 8192;
         const ROOT_START: usize = 65 * SECTOR;
@@ -402,6 +492,32 @@ mod tests {
             .copy_from_slice(&directory_entry("00000000", "", 0x20, 6, 0x200));
         image[DATA_START + 4 * SECTOR + 0x100..DATA_START + 4 * SECTOR + 0x104]
             .copy_from_slice(b"DISA");
+
+        image
+    }
+
+    #[test]
+    fn finds_friends_disa_without_hard_coding_console_id0() {
+        let disa = extract_friends_disa(Cursor::new(synthetic_friends_fat16())).unwrap();
+        assert_eq!(&disa[0x100..0x104], b"DISA");
+    }
+
+    #[test]
+    fn finds_friends_disa_inside_a_primary_mbr_fat16_partition() {
+        const SECTOR: usize = 512;
+        const PARTITION_START: usize = 128 * SECTOR;
+        let volume = synthetic_friends_fat16();
+        let sectors = (volume.len() / SECTOR) as u32;
+        let mut image = vec![0u8; PARTITION_START + volume.len()];
+
+        // An Old 2DS CTRNAND image starts with an MBR. The FAT16 boot sector
+        // is in the primary partition, not at byte zero of the XOR-decrypted
+        // CTRNAND region.
+        image[446 + 4] = 0x06;
+        image[446 + 8..446 + 12].copy_from_slice(&(PARTITION_START as u32 / SECTOR as u32).to_le_bytes());
+        image[446 + 12..446 + 16].copy_from_slice(&sectors.to_le_bytes());
+        image[510..512].copy_from_slice(&[0x55, 0xAA]);
+        image[PARTITION_START..].copy_from_slice(&volume);
 
         let disa = extract_friends_disa(Cursor::new(image)).unwrap();
         assert_eq!(&disa[0x100..0x104], b"DISA");

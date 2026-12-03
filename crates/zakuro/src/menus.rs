@@ -66,6 +66,12 @@ pub enum Action {
     ToggleManagedMod(u64, String, bool),
     /// remove one package installed by the in-app mod manager.
     RemoveManagedMod(u64, String),
+    /// install a .chpack file or ZIP of CTGP-7 character packs.
+    InstallCtgpChpacks,
+    /// open CTGP-7's MyStuff/Characters folder.
+    OpenCtgpChpackFolder,
+    /// remove one installed CTGP-7 character pack.
+    RemoveCtgpChpack(String),
     /// open the application's saves, logs and tools folder.
     OpenDataFolder,
     /// open this game's savedata archive folder.
@@ -132,10 +138,14 @@ pub struct Menus {
     pub game_settings: Option<(u64, String)>,
     /// the title whose LayeredFS packages are being managed in the library.
     pub mods_game: Option<(u64, String)>,
-    /// The current mod list, refreshed only after a change rather than every frame.
+    /// The current LayeredFS list, refreshed only after a change rather than every frame.
     pub managed_mods: Vec<zakuro_core::mods::ManagedMod>,
+    /// CTGP-7 character packs installed in the guest SD card.
+    pub managed_chpacks: Vec<zakuro_core::mods::ManagedChpack>,
     /// a managed package waiting for the player's remove confirmation.
     removing_mod: Option<(u64, String)>,
+    /// a CTGP-7 character pack waiting for the player's remove confirmation.
+    removing_chpack: Option<String>,
     /// the binding waiting for a key, by its place in Keys::all_mut.
     pub rebinding: Option<usize>,
     /// the controller binding waiting for a button, by its place in
@@ -800,7 +810,13 @@ impl Menus {
 
 
     /// The in-app LayeredFS mod manager, available from each game's library row.
-    pub fn mods(&mut self, ctx: &egui::Context, installed: &[zakuro_core::mods::ManagedMod], globally_enabled: bool) -> Vec<Action> {
+    pub fn mods(
+        &mut self,
+        ctx: &egui::Context,
+        installed: &[zakuro_core::mods::ManagedMod],
+        chpacks: &[zakuro_core::mods::ManagedChpack],
+        globally_enabled: bool,
+    ) -> Vec<Action> {
         let mut actions = Vec::new();
         let Some((program_id, name)) = self.mods_game.clone() else { return actions };
         let mut open = true;
@@ -854,10 +870,42 @@ impl Menus {
                     ui.separator();
                 }
                 ui.label(RichText::new("Manual files placed directly in the title-ID mods folder remain active and are not listed here.").weak().small());
+
+                ui.separator();
+                ui.collapsing("CTGP-7 character packs (.chpack)", |ui| {
+                    ui.label(RichText::new(
+                        "Install character-pack files or ZIPs into user/sdmc/CTGP-7/MyStuff/Characters. CTGP-7 and its 3GX plugin must already be installed and enabled; packs take effect the next time the game starts."
+                    ).weak());
+                    ui.horizontal(|ui| {
+                        if ui.button("Install .chpack or ZIP…").clicked() {
+                            actions.push(Action::InstallCtgpChpacks);
+                        }
+                        if ui.button("Open character-pack folder").clicked() {
+                            actions.push(Action::OpenCtgpChpackFolder);
+                        }
+                    });
+                    if chpacks.is_empty() {
+                        ui.label(RichText::new("No .chpack files installed in CTGP-7's Characters folder.").weak().small());
+                    }
+                    for pack in chpacks {
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&pack.filename).strong());
+                                ui.label(RichText::new(format!("{:.1} MiB", pack.bytes as f64 / (1024.0 * 1024.0))).weak().small());
+                            });
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button("Remove").on_hover_text("Remove only this .chpack file from CTGP-7's Characters folder.").clicked() {
+                                    self.removing_chpack = Some(pack.filename.clone());
+                                }
+                            });
+                        });
+                    }
+                });
             });
         if !open {
             self.mods_game = None;
             self.removing_mod = None;
+            self.removing_chpack = None;
         }
 
         if let Some((remove_id, folder)) = self.removing_mod.clone() {
@@ -886,6 +934,34 @@ impl Menus {
                 self.removing_mod = None;
             } else if cancelled || !confirm_open {
                 self.removing_mod = None;
+            }
+        }
+        if let Some(filename) = self.removing_chpack.clone() {
+            let mut confirm_open = true;
+            let mut confirmed = false;
+            let mut cancelled = false;
+            egui::Window::new("Remove CTGP-7 character pack?")
+                .id(egui::Id::new(("mk7-remove-ctgp-chpack", filename.clone())))
+                .collapsible(false)
+                .resizable(false)
+                .open(&mut confirm_open)
+                .show(ctx, |ui| {
+                    ui.label(format!("Remove {filename} from CTGP-7's Characters folder?"));
+                    ui.label(RichText::new("This does not affect game saves or LayeredFS mods.").weak());
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("Remove pack").color(Color32::LIGHT_RED)).clicked() {
+                            confirmed = true;
+                        }
+                        if ui.button("Keep pack").clicked() {
+                            cancelled = true;
+                        }
+                    });
+                });
+            if confirmed {
+                actions.push(Action::RemoveCtgpChpack(filename));
+                self.removing_chpack = None;
+            } else if cancelled || !confirm_open {
+                self.removing_chpack = None;
             }
         }
         actions

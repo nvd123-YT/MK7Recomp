@@ -1,6 +1,7 @@
 //! mods, kept in the data directory's mods folder under the title's id, laid
 //! out the way Luma3DS and Citra take them.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use zakuro_common::memory_map::PAGE_SIZE;
@@ -32,6 +33,194 @@ const EXHEADER: &str = "exheader.bin";
 /// The marker managed by RecompLauncher for one independently switchable mod.
 const LAUNCHER_ENABLED: &str = ".recomplauncher-enabled";
 const LAUNCHER_MANAGED: &str = ".recomp-managed-mod";
+
+/// A CTGP-7 character pack installed in the guest SD card's MyStuff folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManagedChpack {
+    pub filename: String,
+    pub bytes: u64,
+}
+
+/// Where CTGP-7 reads character packs from the guest SD card.
+pub fn ctgp_chpack_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("user").join("sdmc").join("CTGP-7").join("MyStuff").join("Characters")
+}
+
+const CHPACK_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const CHPACK_MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+const CHPACK_MAX_FILES: usize = 64;
+const CHPACK_MAX_ARCHIVE_ENTRIES: usize = 20_000;
+
+/// Keep only a single, portable .chpack filename; directory components are never accepted.
+fn safe_chpack_name(name: &str) -> Option<String> {
+    let path = Path::new(name);
+    let extension = path.extension()?.to_str()?;
+    if !extension.eq_ignore_ascii_case("chpack") {
+        return None;
+    }
+    let stem = path.file_stem()?.to_str()?;
+    let clean: String = stem.chars()
+        .map(|ch| if ch.is_alphanumeric() || " -_.()[]".contains(ch) { ch } else { '_' })
+        .take(120)
+        .collect();
+    let clean = clean.trim_matches(|ch: char| ch == '.' || ch == ' ').to_owned();
+    if clean.is_empty() {
+        return None;
+    }
+    let filename = format!("{clean}.chpack");
+    safe_folder_name(&filename)?;
+    Some(filename)
+}
+
+/// List regular .chpack files. Symlinks and non-pack files are deliberately ignored.
+pub fn managed_chpacks(data_dir: &Path) -> Vec<ManagedChpack> {
+    let Ok(entries) = std::fs::read_dir(ctgp_chpack_dir(data_dir)) else { return Vec::new() };
+    let mut result: Vec<ManagedChpack> = entries.flatten().filter_map(|entry| {
+        if !entry.file_type().ok()?.is_file() {
+            return None;
+        }
+        let filename = entry.file_name().into_string().ok()?;
+        let filename = safe_chpack_name(&filename)?;
+        let bytes = entry.metadata().ok()?.len();
+        Some(ManagedChpack { filename, bytes })
+    }).collect();
+    result.sort_by(|left, right| left.filename.to_lowercase().cmp(&right.filename.to_lowercase()));
+    result
+}
+
+/// Install one .chpack file or every .chpack found in a ZIP from a user-selected source.
+/// The operation stages all files first and commits none if the archive is invalid or a
+/// destination name already exists.
+pub fn install_ctgp_chpacks(data_dir: &Path, source: &Path) -> Result<Vec<String>, String> {
+    let extension = source.extension().and_then(|value| value.to_str()).unwrap_or_default();
+    if !extension.eq_ignore_ascii_case("chpack") && !extension.eq_ignore_ascii_case("zip") {
+        return Err("Choose a .chpack file or a ZIP archive containing .chpack files.".into());
+    }
+    let directory = ctgp_chpack_dir(data_dir);
+    std::fs::create_dir_all(&directory)
+        .map_err(|error| format!("Could not create CTGP-7's MyStuff/Characters folder: {error}"))?;
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let staging = directory.join(format!(".chpack-install-{}-{stamp}", std::process::id()));
+    std::fs::create_dir(&staging)
+        .map_err(|error| format!("Could not create a temporary character-pack folder: {error}"))?;
+
+    let staged = (|| -> Result<Vec<String>, String> {
+        let mut names = Vec::new();
+        let mut total_bytes = 0u64;
+        if extension.eq_ignore_ascii_case("chpack") {
+            let name = source.file_name().and_then(|value| value.to_str())
+                .and_then(safe_chpack_name)
+                .ok_or_else(|| "The selected file does not have a safe .chpack filename.".to_owned())?;
+            let metadata = std::fs::metadata(source)
+                .map_err(|error| format!("Could not inspect the selected character pack: {error}"))?;
+            if !metadata.is_file() || metadata.len() == 0 || metadata.len() > CHPACK_MAX_FILE_BYTES {
+                return Err("A character pack must be a non-empty regular file no larger than 64 MiB.".into());
+            }
+            let mut input = std::fs::File::open(source)
+                .map_err(|error| format!("Could not open the selected character pack: {error}"))?;
+            let mut output = std::fs::OpenOptions::new().write(true).create_new(true)
+                .open(staging.join(&name))
+                .map_err(|error| format!("Could not stage {name}: {error}"))?;
+            let copied = std::io::copy(&mut input.by_ref().take(CHPACK_MAX_FILE_BYTES + 1), &mut output)
+                .map_err(|error| format!("Could not copy {name}: {error}"))?;
+            if copied != metadata.len() {
+                return Err("The selected character pack changed or exceeded the 64 MiB install limit while copying.".into());
+            }
+            names.push(name);
+        } else {
+            let file = std::fs::File::open(source)
+                .map_err(|error| format!("Could not open the character-pack ZIP: {error}"))?;
+            let mut archive = zip::ZipArchive::new(file)
+                .map_err(|error| format!("That file is not a readable ZIP archive: {error}"))?;
+            if archive.len() == 0 || archive.len() > CHPACK_MAX_ARCHIVE_ENTRIES {
+                return Err("The ZIP must contain between 1 and 20,000 entries.".into());
+            }
+            for index in 0..archive.len() {
+                let mut entry = archive.by_index(index)
+                    .map_err(|error| format!("Could not read ZIP entry {index}: {error}"))?;
+                if !entry.is_file() {
+                    continue;
+                }
+                let Some(relative) = entry.enclosed_name() else { continue };
+                let Some(raw_name) = relative.file_name().and_then(|value| value.to_str()) else { continue };
+                if !raw_name.to_ascii_lowercase().ends_with(".chpack") {
+                    continue;
+                }
+                let name = safe_chpack_name(raw_name)
+                    .ok_or_else(|| format!("The archive contains an unsafe character-pack filename: {raw_name}"))?;
+                let expected = entry.size();
+                if expected == 0 || expected > CHPACK_MAX_FILE_BYTES {
+                    return Err(format!("{name} must be non-empty and no larger than 64 MiB."));
+                }
+                if names.len() >= CHPACK_MAX_FILES {
+                    return Err("The ZIP contains more than 64 character packs.".into());
+                }
+                total_bytes = total_bytes.checked_add(expected)
+                    .ok_or_else(|| "The archive's total character-pack size overflowed.".to_owned())?;
+                if total_bytes > CHPACK_MAX_TOTAL_BYTES {
+                    return Err("The ZIP contains more than 256 MiB of character packs.".into());
+                }
+                let target = staging.join(&name);
+                let mut output = std::fs::OpenOptions::new().write(true).create_new(true)
+                    .open(&target)
+                    .map_err(|_| format!("The archive contains duplicate character-pack filename {name}."))?;
+                let copied = std::io::copy(&mut entry.by_ref().take(CHPACK_MAX_FILE_BYTES + 1), &mut output)
+                    .map_err(|error| format!("Could not extract {name}: {error}"))?;
+                if copied != expected || copied > CHPACK_MAX_FILE_BYTES {
+                    return Err(format!("{name} did not extract to its declared size."));
+                }
+                names.push(name);
+            }
+            if names.is_empty() {
+                return Err("The ZIP contains no .chpack files.".into());
+            }
+        }
+        Ok(names)
+    })();
+
+    let names = match staged {
+        Ok(names) => names,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(error);
+        }
+    };
+
+    for name in &names {
+        if std::fs::symlink_metadata(directory.join(name)).is_ok() {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("{name} is already installed. Remove the existing pack before installing an update."));
+        }
+    }
+
+    let mut installed = Vec::new();
+    for name in &names {
+        if let Err(error) = std::fs::rename(staging.join(name), directory.join(name)) {
+            for previous in &installed {
+                let _ = std::fs::remove_file(directory.join(previous));
+            }
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("Could not install {name}: {error}"));
+        }
+        installed.push(name.clone());
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+    log::info!("installed {} CTGP-7 character pack(s): {}", installed.len(), installed.join(", "));
+    Ok(installed)
+}
+
+/// Remove one character pack by its listed filename, never by an arbitrary path.
+pub fn remove_ctgp_chpack(data_dir: &Path, filename: &str) -> Result<(), String> {
+    let name = safe_chpack_name(filename).ok_or_else(|| "That character-pack filename is invalid.".to_owned())?;
+    let path = ctgp_chpack_dir(data_dir).join(name);
+    let metadata = std::fs::symlink_metadata(&path)
+        .map_err(|error| format!("Could not find that installed character pack: {error}"))?;
+    if !metadata.file_type().is_file() {
+        return Err("That character pack is not a regular file.".into());
+    }
+    std::fs::remove_file(path).map_err(|error| format!("Could not remove the character pack: {error}"))
+}
 
 /// A mod the built-in library UI can switch independently of other mods.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -499,6 +688,51 @@ mod tests {
 
 
 
+
+    #[test]
+    fn ctgp_character_pack_manager_installs_lists_and_removes_chpacks() {
+        use std::io::Write;
+        let data = temp("ctgp-chpacks");
+        let archive_path = temp("ctgp-chpacks-source").join("characters.zip");
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("Downloads/Ralsei.chpack", options).unwrap();
+        archive.write_all(b"character pack").unwrap();
+        archive.start_file("Another.chpack", options).unwrap();
+        archive.write_all(b"another pack").unwrap();
+        archive.start_file("../outside.chpack", options).unwrap();
+        archive.write_all(b"must not escape").unwrap();
+        archive.finish().unwrap();
+
+        let installed = install_ctgp_chpacks(&data, &archive_path).unwrap();
+        assert_eq!(installed, vec!["Ralsei.chpack", "Another.chpack"]);
+        let listed = managed_chpacks(&data);
+        assert_eq!(listed.len(), 2);
+        assert!(ctgp_chpack_dir(&data).join("Ralsei.chpack").is_file());
+        assert!(!data.join("user/sdmc/CTGP-7/MyStuff/outside.chpack").exists());
+
+        remove_ctgp_chpack(&data, "Ralsei.chpack").unwrap();
+        assert_eq!(managed_chpacks(&data).len(), 1);
+        assert!(remove_ctgp_chpack(&data, "../outside.chpack").is_err());
+
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn ctgp_character_pack_installs_reject_existing_names_without_overwriting() {
+        let data = temp("ctgp-chpack-collision");
+        let source = temp("ctgp-chpack-source-file").join("Ralsei.chpack");
+        std::fs::write(&source, b"first").unwrap();
+        assert_eq!(install_ctgp_chpacks(&data, &source).unwrap(), vec!["Ralsei.chpack"]);
+        std::fs::write(&source, b"replacement").unwrap();
+        assert!(install_ctgp_chpacks(&data, &source).is_err());
+        assert_eq!(std::fs::read(ctgp_chpack_dir(&data).join("Ralsei.chpack")).unwrap(), b"first");
+
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
+    }
 
     #[test]
     fn refuses_to_install_a_folder_from_inside_its_own_mod_directory() {

@@ -821,6 +821,13 @@ impl App {
             .unwrap_or_default();
     }
 
+    /// Refresh the CTGP-7 character-pack list after an install or removal.
+    fn refresh_managed_chpacks(&mut self) {
+        self.menus.managed_chpacks = self.data_dir.as_deref()
+            .map(zakuro_core::mods::managed_chpacks)
+            .unwrap_or_default();
+    }
+
     /// the console's settings for a game, from the command line and the
     /// settings it plays with.
     fn config(&self, settings: &Settings) -> Config {
@@ -1466,6 +1473,7 @@ impl App {
                 if let Some(game) = self.library.games.iter().find(|game| game.program_id == program_id) {
                     self.menus.mods_game = Some((program_id, game.name.clone()));
                     self.refresh_managed_mods(program_id);
+                    self.refresh_managed_chpacks();
                 } else {
                     self.menus.message = Some("That game is no longer in the library. Refresh the game list and try again.".into());
                 }
@@ -1537,6 +1545,48 @@ impl App {
                         self.menus.toast = Some((format!("Removed {folder}."), Instant::now()));
                     }
                     Some(Err(error)) => self.menus.message = Some(format!("The mod could not be removed: {error}")),
+                    None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
+                }
+            }
+            Action::InstallCtgpChpacks => {
+                let selected = rfd::FileDialog::new()
+                    .set_title("Select a CTGP-7 .chpack or ZIP containing character packs")
+                    .add_filter("CTGP-7 character packs", &["chpack", "zip"])
+                    .pick_file();
+                if let Some(source) = selected {
+                    let result = self.data_dir.as_deref()
+                        .map(|data_dir| zakuro_core::mods::install_ctgp_chpacks(data_dir, &source));
+                    match result {
+                        Some(Ok(names)) => {
+                            self.refresh_managed_chpacks();
+                            self.menus.toast = Some((format!("Installed {} CTGP-7 character pack(s). They will be available next time the game starts.", names.len()), Instant::now()));
+                        }
+                        Some(Err(error)) => self.menus.message = Some(format!("The CTGP-7 character pack could not be installed: {error}")),
+                        None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
+                    }
+                }
+            }
+            Action::OpenCtgpChpackFolder => {
+                match self.data_dir.as_deref() {
+                    Some(data_dir) => {
+                        let folder = zakuro_core::mods::ctgp_chpack_dir(data_dir);
+                        match std::fs::create_dir_all(&folder) {
+                            Ok(()) => show_folder(&folder),
+                            Err(error) => self.menus.message = Some(format!("CTGP-7's character-pack folder can't be opened: {error}")),
+                        }
+                    }
+                    None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
+                }
+            }
+            Action::RemoveCtgpChpack(filename) => {
+                let result = self.data_dir.as_deref()
+                    .map(|data_dir| zakuro_core::mods::remove_ctgp_chpack(data_dir, &filename));
+                match result {
+                    Some(Ok(())) => {
+                        self.refresh_managed_chpacks();
+                        self.menus.toast = Some((format!("Removed {filename} from CTGP-7."), Instant::now()));
+                    }
+                    Some(Err(error)) => self.menus.message = Some(format!("The CTGP-7 character pack could not be removed: {error}")),
                     None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                 }
             }
@@ -2168,6 +2218,7 @@ impl App {
         });
         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
         let managed_mods = self.menus.managed_mods.clone();
+        let managed_chpacks = self.menus.managed_chpacks.clone();
         let mods_globally_enabled = self.menus.mods_game.as_ref()
             .map(|(id, _)| self.settings.for_game(Some(*id)).mods_enabled)
             .unwrap_or(self.settings.mods_enabled);
@@ -2189,7 +2240,7 @@ impl App {
             actions.extend(menus.settings(ui.ctx(), settings, own));
             actions.extend(menus.game_settings(ui.ctx(), settings));
             if show_mod_manager {
-                actions.extend(menus.mods(ui.ctx(), &managed_mods, mods_globally_enabled));
+                actions.extend(menus.mods(ui.ctx(), &managed_mods, &managed_chpacks, mods_globally_enabled));
             }
             if menus.multiplayer_open {
                 actions.extend(menus.multiplayer(ui.ctx(), settings, room.as_ref()));

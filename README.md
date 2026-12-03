@@ -1,3 +1,10 @@
+## Version 1.1.1 changes
+
+- Fixes legacy/unfixed Decrypt9 CTRNAND imports that include an MBR before the FAT16 volume. The importer now decrypts from the CTRNAND partition start, detects a supported primary FAT16 partition, bounds reads to that volume, and includes a regression test for an MBR-backed Old 2DS-style image.
+- Adds local CTGP-7 character-pack management to the in-app Mods window. Install a downloaded `.chpack` file or a ZIP containing packs, list installed packs, open the guest Characters folder, and remove a pack without touching saves or LayeredFS mods. Imports are size/count limited and do not download from GameBanana; CTGP-7 and its plugin must already be installed and enabled.
+- Keeps unknown HID buttons filtered before they reach Gilrs, so controllers and wheels with unmapped controls are ignored rather than triggering an unknown-button lookup.
+- The Rainbow Road rendering report, Steam Deck trackpad click report, no-HUD request, and the reported 239-file recompilation failure remain under investigation. The latter needs the actual C compiler diagnostics to identify the failing source or toolchain issue; no unverified rendering change or game-memory cheat is included.
+
 ## Version 1.1.0 changes
 
 - Fixes NAND import for trimmed GodMode9 SysNAND dumps: the NCSD media-capacity field is no longer mistaken for the actual file length when all declared partitions are present. Imports still reject missing/truncated partition data. Raw `nand.bin` imports can use sibling `essential.exefs` and, when present, `nand.fat16.xorpad` to extract the Friends save.
@@ -11,7 +18,7 @@
 
 **Mod installation and switching:** Open Mario Kart 7 Recompiled directly to its game library, choose **Mods** on the Mario Kart 7 row, and use **Install ZIP archive…** or **Install extracted folder…**. The manager accepts one LayeredFS package containing files under `romfs/` or `romfs_ext/`, or supported code files such as `exefs/code.bin`, `exefs/code.ips`, `exefs/code.bps`, or `exefs/exheader.bin`. Each package is stored separately under `mods/<title ID>/<mod folder>`; turn it on/off or remove it from that window. Changes apply on the next game start. Manual files placed directly in the title-ID folder remain supported and are not managed individually.
 
-The RecompLauncher profile keeps its **Open game mods folder** shortcut. Its current public manifest format does not expose a custom Nintendo 3DS LayeredFS installer or per-mod switches, so the in-app manager is the supported management UI in this repository. CTGP-7 `.chpack` downloads and `.3gx` plugins use separate installers and are not installed by this LayeredFS manager.
+The RecompLauncher profile keeps its **Open game mods folder** shortcut. Its current public manifest format does not expose a custom Nintendo 3DS LayeredFS installer or per-mod switches, so the in-app manager is the supported LayeredFS management UI. The separate CTGP-7 character-pack section imports already-downloaded `.chpack` files and ZIP archives into `user/sdmc/CTGP-7/MyStuff/Characters/`; it does not browse or download GameBanana packs. CTGP-7 `.3gx` plugins remain a separate, experimental feature.
 
 # Mario Kart 7 Recompiled
 
@@ -173,7 +180,7 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 1.1.0 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 1.1.1 mario-kart-7-macos-arm64.zip
 ~~~
 
 For a normal user, the prebuilt packages on the Releases page are the easiest option.
@@ -182,17 +189,17 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 
 - **CI** runs on pushes and pull requests. It builds and tests the Rust workspace on Windows, macOS, and Linux. It also keeps a Windows executable as a temporary Actions artifact. Main-branch pushes run this CI without launching duplicate package builds.
 - **macOS Test Build** runs for pull requests or when started manually from Actions. The normal CI matrix already builds and tests the macOS target on main pushes.
-- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter the release tag (for example `v1.1.0`), leave `build_ref` as `main`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
+- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter the release tag (for example `v1.1.1`), leave `build_ref` as `main`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
 - For a non-publishing branch test, enter the branch name (such as `main`) in `tag` and set `publish` to `false`.
 
-### Creating version 1.1.0 on GitHub
+### Creating version 1.1.1 on GitHub
 
 1. Open the repository and select **Releases → Draft a new release**.
-2. In **Choose a tag**, type `v1.1.0`, then select **Create new tag: v1.1.0**.
+2. In **Choose a tag**, type `v1.1.1`, then select **Create new tag: v1.1.1**.
 3. Set **Target** to `main` so the release tag points to the 1.1.0 implementation.
-4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.1.0`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
+4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.1.1`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
 
-The Rust workspace version is `1.1.0`. The matching release tag is `v1.1.0`; leave all previous version tags unchanged.
+The Rust workspace version is `1.1.1`. The matching release tag is `v1.1.1`; leave all previous version tags unchanged.
 
 ## Attribution and legal notes
 
