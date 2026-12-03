@@ -274,24 +274,10 @@ const GAMEBANANA_CORE_DATA: &str = "https://api.gamebanana.com/Core/Item/Data";
 const GAMEBANANA_DOWNLOAD: &str = "https://gamebanana.com/dl/";
 const GAMEBANANA_RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
 
-/// Encode one UTF-8 query value using application/x-www-form-urlencoded rules.
-/// Kept local because reqwest's optional query feature is not enabled here.
-fn gamebanana_form_value(value: &str) -> String {
-    let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => encoded.push(byte as char),
-            b' ' => encoded.push('+'),
-            _ => encoded.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    encoded
-}
-
 /// Fetch a visible page of CTGP-7 character packs from GameBanana.
 /// Search is sent to GameBanana and also applied locally for API versions
 /// that ignore the optional search parameter.
-pub fn search_gamebanana_chpacks(query: &str, page: usize) -> Result<GameBananaChpackFeed, String> {
+pub fn search_gamebanana_chpacks(_query: &str, page: usize) -> Result<GameBananaChpackFeed, String> {
     let page = page.clamp(1, 200);
     let query = query.trim();
     let client = reqwest::blocking::Client::builder()
@@ -302,9 +288,8 @@ pub fn search_gamebanana_chpacks(query: &str, page: usize) -> Result<GameBananaC
     let mut url = format!(
         "{GAMEBANANA_INDEX}?_nPage={page}&_nPerpage=50&_aFilters%5BGeneric_Category%5D={GAMEBANANA_CTGP_CATEGORY}"
     );
-    // GameBanana's index does not implement this manager's search behavior.
-    // The upstream CTGP manager also searches the fetched list locally.
-    let _ = query;
+    // The upstream CTGP manager searches the fetched index list locally.
+    // The UI applies that same local filter over the page after it is loaded.
     let value = gamebanana_json(client.get(url))?;
     let total_count = value.get("_aMetadata")
         .and_then(|meta| meta.get("_nRecordCount"))
@@ -323,9 +308,6 @@ pub fn search_gamebanana_chpacks(query: &str, page: usize) -> Result<GameBananaC
         };
         let name = record.get("_sName").and_then(serde_json::Value::as_str)
             .unwrap_or("Unnamed character pack").trim().to_owned();
-        if !query.is_empty() && !name.to_lowercase().contains(&query.to_lowercase()) {
-            continue;
-        }
         let author = record.get("_aSubmitter")
             .and_then(|user| user.get("_sName"))
             .and_then(serde_json::Value::as_str)
@@ -959,12 +941,6 @@ mod tests {
 
         std::fs::remove_dir_all(data).unwrap();
         std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
-    }
-
-    #[test]
-    fn gamebanana_search_values_are_utf8_form_encoded() {
-        assert_eq!(gamebanana_form_value("Mario Kart 7 + CTGP"), "Mario+Kart+7+%2B+CTGP");
-        assert_eq!(gamebanana_form_value("日本語"), "%E6%97%A5%E6%9C%AC%E8%AA%9E");
     }
 
     #[test]
