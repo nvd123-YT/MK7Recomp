@@ -274,18 +274,16 @@ const GAMEBANANA_CORE_DATA: &str = "https://api.gamebanana.com/Core/Item/Data";
 const GAMEBANANA_DOWNLOAD: &str = "https://gamebanana.com/dl/";
 const GAMEBANANA_RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
 
-/// Fetch a visible page of CTGP-7 character packs from GameBanana.
-/// Search is sent to GameBanana and also applied locally for API versions
-/// that ignore the optional search parameter.
+/// Fetch one visible page of CTGP-7 character packs from GameBanana.
+/// Search filtering is applied by the UI to the loaded page, like the upstream manager.
 pub fn search_gamebanana_chpacks(_query: &str, page: usize) -> Result<GameBananaChpackFeed, String> {
     let page = page.clamp(1, 200);
-    let query = query.trim();
     let client = reqwest::blocking::Client::builder()
         .user_agent("MarioKart7Recomp/1.1.1 (CTGP-7 character pack browser)")
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
-    let mut url = format!(
+    let url = format!(
         "{GAMEBANANA_INDEX}?_nPage={page}&_nPerpage=50&_aFilters%5BGeneric_Category%5D={GAMEBANANA_CTGP_CATEGORY}"
     );
     // The upstream CTGP manager searches the fetched index list locally.
