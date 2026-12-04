@@ -1415,7 +1415,17 @@ pub fn poll(system: &mut System) {
         match result {
             Ok(data) => {
                 if data.nasc_result == 1 {
-                    log::info!("frd:u Pretendo NASC LOGIN accepted (HTTP {})", data.http_status);
+                    let address = String::from_utf8_lossy(&data.server_address)
+                        .trim_end_matches('\0')
+                        .trim()
+                        .to_owned();
+                    log::info!(
+                        "frd:u Pretendo NASC LOGIN accepted (HTTP {}); game endpoint {}:{} (authentication token present: {}, value redacted)",
+                        data.http_status,
+                        address,
+                        data.server_port,
+                        !data.token.is_empty()
+                    );
                 } else {
                     log::warn!(
                         "frd:u Pretendo NASC LOGIN rejected: returncd {} ({}), HTTP {}",
@@ -1452,7 +1462,17 @@ pub fn poll(system: &mut System) {
         match result {
             Ok(data) => {
                 if data.nasc_result == 7 {
-                    log::info!("frd:u Pretendo NASC SVCLOC accepted (HTTP {})", data.http_status);
+                    let host = String::from_utf8_lossy(&data.service_host)
+                        .trim_end_matches('\0')
+                        .trim()
+                        .to_owned();
+                    log::info!(
+                        "frd:u Pretendo NASC SVCLOC accepted (HTTP {}); service host '{}' statusdata='{}' (service token present: {}, value redacted)",
+                        data.http_status,
+                        host,
+                        data.status_data as char,
+                        !data.service_token.is_empty()
+                    );
                 } else {
                     log::warn!(
                         "frd:u Pretendo NASC SVCLOC rejected: returncd {} ({}), HTTP {}",
@@ -1728,6 +1748,15 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
         // the event only after NASC has returned.
         0x0028 => {
             let server_id = buffer.get(&mut system.memory, 1);
+            let title_info = system.title.as_ref().map(|title| {
+                (title.program_id(), title.media_type, current_title_version(title))
+            });
+            log::info!(
+                "frd:u RequestGameAuthentication server_id=0x{server_id:08X}, title={:?}, SDK={}.{}",
+                title_info,
+                buffer.get(&mut system.memory, 8),
+                buffer.get(&mut system.memory, 9)
+            );
             let mut ingamesn = Vec::with_capacity(12);
             for index in 2..8 {
                 ingamesn.extend_from_slice(&buffer.get(&mut system.memory, index).to_le_bytes());
