@@ -1759,8 +1759,31 @@ impl App {
                         .map(|data_dir| zakuro_core::mods::install_ctgp_chpacks(data_dir, &source));
                     match result {
                         Some(Ok(names)) => {
+
                             self.refresh_managed_chpacks();
-                            self.menus.toast = Some((format!("Installed {} CTGP-7 character pack(s). They will be available next time the game starts.", names.len()), Instant::now()));
+
+                            let plugin_available = self.data_dir.as_deref()
+
+                                .is_some_and(zakuro_core::mods::ctgp_plugin_available);
+
+                            let plugin_enabled_now = plugin_available && self.enable_ctgp_plugins_after_pack_install();
+
+                            let next_step = if !plugin_available {
+
+                                "CTGP-7.3gx was not found, so the packs cannot load until the CTGP-7 plugin/resources are installed."
+
+                            } else if plugin_enabled_now {
+
+                                "3GX plugin loading was enabled automatically; restart the game to load them."
+
+                            } else {
+
+                                "Restart the game to load them through CTGP-7."
+
+                            };
+
+                            self.menus.toast = Some((format!("Installed {} CTGP-7 character pack(s). {next_step}", names.len()), Instant::now()));
+
                         }
                         Some(Err(error)) => self.menus.message = Some(format!("The CTGP-7 character pack could not be installed: {error}")),
                         None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
