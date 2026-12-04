@@ -1335,7 +1335,7 @@ fn get_process_list(system: &mut System) {
         return;
     }
 
-    let count = i32::from(max_count > 0);
+    let count: i32 = if max_count > 0 { 1 } else { 0 };
     if !process_output_is_writable(&system.memory, count_output, 4)
         || (count > 0 && !process_output_is_writable(&system.memory, ids_output, 4))
     {
