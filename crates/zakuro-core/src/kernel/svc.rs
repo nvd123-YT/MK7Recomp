@@ -1237,8 +1237,6 @@ fn get_process_info(system: &mut System) {
             u64::from(title.exheader.rodata.num_pages.saturating_mul(PAGE_SIZE))
         }),
         0x1_0004 => system.title.as_ref().map_or(0, |title| {
-            let data = title.exheader.data.num_pages.saturating_mul(PAGE_SIZE);
-            let bss = title.exheader.bss_size.saturating_add(PAGE_MASK) & !PAGE_MASK;
             u64::from(azahar_rw_region_size(title.exheader.data.num_pages, title.exheader.bss_size))
         }),
         0x1_0005 => system.title.as_ref().map_or(0, |title| u64::from(title.exheader.text.address)),
@@ -1655,7 +1653,7 @@ mod tests {
         assert_eq!(system.cpu.regs[0], errors::INVALID_ADDRESS.0);
     }
 
-        #[test]
+    #[test]
     fn map_process_memory_ex_aliases_discontiguous_executable_segments() {
         let mut system = System::new(crate::Config::default());
         let text = system.memory.phys.allocate(crate::memory::MemoryRegion::Application, PAGE_SIZE * 2).unwrap();
