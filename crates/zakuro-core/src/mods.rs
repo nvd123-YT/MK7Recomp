@@ -1247,6 +1247,46 @@ mod tests {
 
 
     #[test]
+    fn gamebanana_category_browser_flattens_nested_categories_with_paths() {
+        let tree = serde_json::json!({
+            "_aChildren": [{
+                "_idRow": 10,
+                "_sName": "Skins",
+                "_nItemCount": 24,
+                "_aChildren": [
+                    {
+                        "_idRow": 11,
+                        "_sName": "Custom Characters",
+                        "_nItemCount": 12,
+                        "_aChildren": [{
+                            "_idRow": 12,
+                            "_sName": "Characters",
+                            "_nItemCount": 8
+                        }]
+                    },
+                    {
+                        "_idRow": 13,
+                        "_sName": "Custom Karts",
+                        "_nItemCount": 12
+                    }
+                ]
+            }]
+        });
+        let mut categories = Vec::new();
+        collect_gamebanana_category_tree(&tree, "", &mut categories);
+        assert_eq!(
+            categories.iter().map(|category| category.name.as_str()).collect::<Vec<_>>(),
+            [
+                "Skins",
+                "Skins / Custom Characters",
+                "Skins / Custom Characters / Characters",
+                "Skins / Custom Karts",
+            ]
+        );
+        assert_eq!(categories.iter().map(|category| category.id).collect::<Vec<_>>(), [10, 11, 12, 13]);
+    }
+
+    #[test]
     fn ctgp_character_pack_manager_installs_lists_and_removes_chpacks() {
         use std::io::Write;
         let data = temp("ctgp-chpacks");
