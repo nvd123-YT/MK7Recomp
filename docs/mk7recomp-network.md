@@ -64,6 +64,23 @@ The remaining end-to-end online work is after the local import:
 3. Complete secure-server connection, PRUDP sessions, matchmaking, VS/battle room creation and joining, peer connectivity/NAT traversal, and real gameplay packet flow.
 4. Verify two independent clients can enter the same race, finish it, and leave cleanly. A successful HTTP probe or authenticated account alone is not a race test.
 
+## Pretendo runtime diagnostics
+
+With Pretendo selected, FRD records the RequestGameAuthentication title/server/media-type handoff, the NASC LOGIN/SVCLOC return code and HTTP status, and the game endpoint returned by NASC. Authentication and service tokens are never written to the log.
+
+The SOC UDP bridge records at most twelve outbound and twelve inbound UDP packet-header summaries per guest socket. For PRUDP these summaries identify SYN, CONNECT, DATA, or DISCONNECT packets, stream/virtual ports, session and packet IDs, and datagram length. For other UDP traffic they only say that the datagram is not PRUDP. Payloads, packet signatures, passwords, device certificates, PrincipalIDs, UID-HMACs, and tokens are not logged.
+
+Use the sequence in the log to isolate the failing layer:
+
+- No RequestGameAuthentication entry: the game did not reach FRD's game-auth request.
+- NASC LOGIN rejected or could not start: inspect the reported return code or local validation error before investigating NEX.
+- NASC LOGIN accepted but no UDP packets follow: the guest did not begin the returned NEX endpoint connection.
+- Outbound SYN with no inbound SYN acknowledgement: investigate endpoint reachability, host networking, or the transport.
+- SYN/CONNECT succeeds but DATA exchanges stop: investigate NEX authentication/RMC.
+- Authentication progresses but room search/join or peer probes fail: investigate secure-session, matchmaking, NAT, and PIA separately.
+
+For a support report, share only the relevant sanitized zakuro.log section around RequestGameAuthentication, NASC LOGIN/SVCLOC, and the PRUDP packet summaries. Never share the NAND, Friends account file, LocalFriendCodeSeed_B, passwords, HMACs, or token values.
+
 The importer must never upload the raw NAND or system saves to a server. Extraction stays local. Only the protocol fields needed for a connection are sent to Pretendo over HTTPS, as the original service protocol requires.
 
 References for the NAND preparation flow:
