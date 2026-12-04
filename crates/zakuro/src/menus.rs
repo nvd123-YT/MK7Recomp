@@ -922,7 +922,7 @@ impl Menus {
                     .id_salt(("mk7-mod-manager-content", program_id))
                     .max_height(scroll_height)
                     .auto_shrink([false, false])
-                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                    .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::AlwaysVisible)
                     .show(ui, |ui| {
                         ui.label(RichText::new("Manage local game mods and browse the complete Mario Kart 7 catalog on GameBanana.").weak());
                         ui.add_space(8.0);
