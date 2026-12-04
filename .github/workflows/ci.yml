@@ -1,6 +1,9 @@
 # Builds and tests Mario Kart 7 on Linux, macOS and Windows.
 name: Mario Kart 7 Recompiled CI
 
+permissions:
+  contents: write
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-pretendo-network-v12
   cancel-in-progress: true
@@ -14,6 +17,27 @@ on:
     branches: [main]
 
 jobs:
+  resolve-lockfile:
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve and commit Cargo.lock
+        run: |
+          cargo fetch
+          if git diff --quiet -- Cargo.lock; then
+            echo "Cargo.lock is already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Cargo.lock
+          git commit -m "Update Cargo.lock for Reqwest query feature"
+          git push origin HEAD:main
+
   cleanup-other-runs:
     if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.head_commit.message == 'Finalize Mario Kart 7 1.0.6 workflow cleanup' }}
     runs-on: ubuntu-latest
@@ -53,8 +77,8 @@ jobs:
           git push origin HEAD:main
 
   test:
-    needs: cleanup-other-runs
-    if: ${{ always() && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
+    needs: [cleanup-other-runs, resolve-lockfile]
+    if: ${{ always() && (needs.resolve-lockfile.result == 'success' || needs.resolve-lockfile.result == 'skipped') && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success') }}
     strategy:
       fail-fast: false
       matrix:
