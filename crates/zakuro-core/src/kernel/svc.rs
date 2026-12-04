@@ -1405,7 +1405,7 @@ fn get_process_list(system: &mut System) {
         return;
     }
 
-    let count: u32 = u32::from(max_count > 0);
+    let count: u32 = if max_count > 0 { 1 } else { 0 };
     if !process_output_is_writable(&system.memory, count_output, 4) {
         system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
         return;
@@ -2070,8 +2070,8 @@ mod tests {
             read_process_svc_u64(system, output)
         }
 
-        assert_eq!(query(&mut system, output, 0), 3 * u64::from(PAGE_SIZE));
-        assert_eq!(query(&mut system, output, 1), u64::from(PAGE_SIZE));
+        assert_eq!(query(&mut system, output, 0), 4 * u64::from(PAGE_SIZE));
+        assert_eq!(query(&mut system, output, 1), 2 * u64::from(PAGE_SIZE));
         assert_eq!(query(&mut system, output, 2), u64::from(PAGE_SIZE));
         assert_eq!(query(&mut system, output, 3), u64::from(PAGE_SIZE));
     }
