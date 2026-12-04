@@ -904,7 +904,7 @@ impl Menus {
         globally_enabled: bool,
         plugins_enabled: bool,
         ctgp_plugin_available: bool,
-        legacy_mod_present: bool,
+        manual_mod_count: usize,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let Some((program_id, name)) = self.mods_game.clone() else { return actions };
@@ -945,19 +945,18 @@ impl Menus {
                                 actions.push(Action::OpenGameBanana("https://gamebanana.com/mods/games/5955".to_owned()));
                             }
                         });
-                        let legacy_count = if legacy_mod_present { 1 } else { 0 };
-                        let total_installed = installed.len() + chpacks.len() + legacy_count;
+                        let total_installed = installed.len() + chpacks.len() + manual_mod_count;
                         ui.label(RichText::new(format!(
-                            "{total_installed} installed content item(s): {} managed LayeredFS package(s), {} CTGP-7 character pack(s){}",
+                            "{total_installed} installed content item(s): {} managed LayeredFS package(s), {} CTGP-7 character pack(s), {} manual LayeredFS package(s)",
                             installed.len(),
                             chpacks.len(),
-                            if legacy_mod_present { ", plus manual title-ID content" } else { "" },
+                            manual_mod_count,
                         )).weak().small());
                         if !globally_enabled {
                             ui.colored_label(Color32::YELLOW, "Game mods are disabled in Settings. Turn on the global Game mods setting before launching to apply LayeredFS packages.");
                         }
-                        if legacy_mod_present {
-                            ui.label(RichText::new("Manual LayeredFS files were detected directly in the title-ID folder. They are active when Game mods is enabled, but are not individually switchable or removable here.").weak().small());
+                        if manual_mod_count > 0 {
+                            ui.label(RichText::new("Manual LayeredFS content was detected in the title-ID folder or its subfolders. It is active when Game mods is enabled, but is not individually switchable or removable here.").weak().small());
                         }
 
                         ui.separator();
