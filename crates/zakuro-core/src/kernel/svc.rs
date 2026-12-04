@@ -41,7 +41,7 @@ fn invalid_handle(system: &mut System, handle: u32, what: &str) -> u32 {
 /// reach services, which load code, or that nothing implements stop the
 /// code, and the step runs them.
 pub fn in_place(number: u32) -> bool {
-    matches!(number, 0x02 | 0x0A..=0x0C | 0x11 | 0x13..=0x1D | 0x21..=0x25 | 0x27 | 0x28 | 0x2A | 0x2B | 0x35 | 0x37..=0x3A | 0x3D | 0x54..=0x56 | 0x7C | 0x94 | 0xB3)
+    matches!(number, 0x02 | 0x0A..=0x0C | 0x11 | 0x13..=0x1D | 0x21..=0x25 | 0x27 | 0x28 | 0x2A | 0x2B | 0x35 | 0x37..=0x3A | 0x3D | 0x54..=0x56 | 0x64..=0x65 | 0x7C | 0x94 | 0xB3)
 }
 
 /// runs one supervisor call.
@@ -97,6 +97,7 @@ pub fn dispatch(system: &mut System, number: u32) {
         0x2D => connect_to_port(system),
         0x32 => send_sync_request(system),
         0x33 => open_process(system),
+        0x64 => get_thread_list(system),
         0x65 => get_process_list(system),
         0x35 => get_process_id(system),
         0x37 => get_thread_id(system),
@@ -1328,6 +1329,51 @@ fn get_process_list(system: &mut System) {
     system.cpu.regs[1] = count as u32;
 }
 
+/// svcGetThreadList(r0 = count output pointer, r1 = thread ID array,
+/// r2 = maximum IDs, r3 = process handle). As with GetProcessList, libctru's
+/// wrapper stores the returned count from r1 through r0 after the SVC.
+fn get_thread_list(system: &mut System) {
+    let ids_output = system.cpu.regs[1];
+    let max_count = system.cpu.regs[2] as i32;
+    let process = system.cpu.regs[3];
+
+    if !is_process_handle(system, process) {
+        system.cpu.regs[0] = invalid_handle(system, process, "svcGetThreadList");
+        return;
+    }
+    if max_count < 0 {
+        system.cpu.regs[0] = errors::OUT_OF_RANGE.0;
+        return;
+    }
+
+    let thread_ids: Vec<u32> = system
+        .kernel
+        .threads
+        .iter()
+        .filter(|thread| thread.status != ThreadStatus::Dead)
+        .map(|thread| thread.guest_id)
+        .take(max_count as usize)
+        .collect();
+    let Some(byte_count) = thread_ids.len().checked_mul(std::mem::size_of::<u32>()) else {
+        system.cpu.regs[0] = errors::OUT_OF_RANGE.0;
+        return;
+    };
+    if byte_count > 0 {
+        if !process_output_is_writable(&system.memory, ids_output, byte_count) {
+            system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+            return;
+        }
+        let mut bytes = Vec::with_capacity(byte_count);
+        for id in &thread_ids {
+            bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        system.memory.write_bytes(ids_output, &bytes);
+    }
+
+    system.cpu.regs[0] = 0;
+    system.cpu.regs[1] = thread_ids.len() as u32;
+}
+
 /// Luma svcMapProcessMemoryEx. Its custom ABI puts the first four arguments
 /// in r0-r3 and stack arguments in r4-r7. V2 is selected by a marker in r0;
 /// the destination process handle is then in r6.
@@ -1682,6 +1728,40 @@ mod tests {
         // No IDs are returned for a zero-capacity request.
         system.cpu.regs[..3].copy_from_slice(&[output, output + 4, 0]);
         dispatch(&mut system, 0x65);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert_eq!(system.cpu.regs[1], 0);
+    }
+
+    #[test]
+    fn get_thread_list_returns_live_thread_ids_and_count_in_r1() {
+        let mut system = System::new(crate::Config::default());
+        let output = map_process_svc_output(&mut system);
+        let first = system.kernel.create_thread("main", 0x0010_0000, 0x0030_0000, 0, 0x18, 0);
+        let second = system.kernel.create_thread("worker", 0x0010_1000, 0x0030_0000, 0, 0x19, 0);
+        let dead = system.kernel.create_thread("finished", 0x0010_2000, 0x0030_0000, 0, 0x1A, 0);
+        system.kernel.thread_mut(dead).status = ThreadStatus::Dead;
+
+        let process_id = system.kernel.process_id;
+        system.cpu.regs[0] = output;
+        system.cpu.regs[1] = process_id;
+        dispatch(&mut system, 0x33);
+        assert_eq!(system.cpu.regs[0], 0);
+        let process_handle = system.cpu.regs[1];
+
+        // The kernel fills the ID array and returns the number copied in r1.
+        system.cpu.regs[..4].copy_from_slice(&[output, output + 4, 16, process_handle]);
+        dispatch(&mut system, 0x64);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert_eq!(system.cpu.regs[1], 2);
+
+        let mut bytes = [0u8; 8];
+        system.memory.read_bytes(output + 4, &mut bytes);
+        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), system.kernel.thread(first).guest_id);
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), system.kernel.thread(second).guest_id);
+
+        // A zero-capacity call succeeds and reports that it copied no IDs.
+        system.cpu.regs[..4].copy_from_slice(&[output, output + 4, 0, process_handle]);
+        dispatch(&mut system, 0x64);
         assert_eq!(system.cpu.regs[0], 0);
         assert_eq!(system.cpu.regs[1], 0);
     }
