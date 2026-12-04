@@ -2477,8 +2477,9 @@ impl App {
         let gamebanana_feed_error = self.gamebanana_feed_error.clone();
         let gamebanana_installing = self.gamebanana_installing;
         let mods_program_id = self.menus.mods_game.as_ref().map(|(id, _)| *id);
-        let legacy_mod_present = self.data_dir.as_deref().zip(mods_program_id)
-            .is_some_and(|(data, id)| zakuro_core::mods::legacy_mod_present(data, id));
+        let manual_mod_count = self.data_dir.as_deref().zip(mods_program_id)
+            .map(|(data, id)| zakuro_core::mods::unmanaged_mod_count(data, id))
+            .unwrap_or(0);
         let ctgp_plugin_available = self.data_dir.as_deref()
             .is_some_and(zakuro_core::mods::ctgp_plugin_available);
         let plugins_enabled = self.settings.plugins_3gx_enabled;
@@ -2520,7 +2521,7 @@ impl App {
                     mods_globally_enabled,
                     plugins_enabled,
                     ctgp_plugin_available,
-                    legacy_mod_present,
+                    manual_mod_count,
                 ));
             }
             if menus.multiplayer_open {
