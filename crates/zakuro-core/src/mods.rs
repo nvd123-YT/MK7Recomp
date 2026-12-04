@@ -96,10 +96,29 @@ pub fn ctgp_plugin_available(data_dir: &Path) -> bool {
     ].iter().any(|path| path.is_file())
 }
 
-/// Whether manual LayeredFS files exist directly in the title-ID folder.
-/// This legacy root is active, but is intentionally not switchable as a managed package.
-pub fn legacy_mod_present(data_dir: &Path, program_id: u64) -> bool {
-    has_mod_contents(&dir(data_dir, program_id))
+/// Count unmarked LayeredFS packages that the user placed in the title-ID folder.
+/// The legacy title-ID root itself is one package; child folders are counted separately.
+pub fn unmanaged_mod_count(data_dir: &Path, program_id: u64) -> usize {
+    let root = dir(data_dir, program_id);
+    let mut count = usize::from(has_mod_contents(&root));
+    let Ok(entries) = std::fs::read_dir(&root) else { return count };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let path = entry.path();
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|name| name.starts_with('.'))
+            || path.join(LAUNCHER_MANAGED).is_file()
+            || path.join(LAUNCHER_ENABLED).is_file()
+        {
+            continue;
+        }
+        if has_mod_contents(&path) {
+            count += 1;
+        }
+    }
+    count
 }
 
 const CHPACK_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
