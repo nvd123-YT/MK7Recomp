@@ -41,7 +41,7 @@ fn invalid_handle(system: &mut System, handle: u32, what: &str) -> u32 {
 /// reach services, which load code, or that nothing implements stop the
 /// code, and the step runs them.
 pub fn in_place(number: u32) -> bool {
-    matches!(number, 0x02 | 0x0A..=0x0C | 0x11 | 0x13..=0x1D | 0x21..=0x25 | 0x27 | 0x28 | 0x2A | 0x2B | 0x35 | 0x37..=0x3A | 0x3D | 0x54..=0x56 | 0x64..=0x65 | 0x7C | 0x94 | 0xB3)
+    matches!(number, 0x02 | 0x0A..=0x0C | 0x11 | 0x13..=0x1D | 0x21..=0x25 | 0x27 | 0x28 | 0x2A | 0x2B | 0x35 | 0x37..=0x3A | 0x3D | 0x54..=0x56 | 0x65..=0x66 | 0x7C | 0x94 | 0xB3)
 }
 
 /// runs one supervisor call.
@@ -97,7 +97,7 @@ pub fn dispatch(system: &mut System, number: u32) {
         0x2D => connect_to_port(system),
         0x32 => send_sync_request(system),
         0x33 => open_process(system),
-        0x64 => get_thread_list(system),
+        0x66 => get_thread_list(system),
         0x65 => get_process_list(system),
         0x35 => get_process_id(system),
         0x37 => get_thread_id(system),
@@ -1750,7 +1750,7 @@ mod tests {
 
         // The kernel fills the ID array and returns the number copied in r1.
         system.cpu.regs[..4].copy_from_slice(&[output, output + 4, 16, process_handle]);
-        dispatch(&mut system, 0x64);
+        dispatch(&mut system, 0x66);
         assert_eq!(system.cpu.regs[0], 0);
         assert_eq!(system.cpu.regs[1], 2);
 
@@ -1761,7 +1761,7 @@ mod tests {
 
         // A zero-capacity call succeeds and reports that it copied no IDs.
         system.cpu.regs[..4].copy_from_slice(&[output, output + 4, 0, process_handle]);
-        dispatch(&mut system, 0x64);
+        dispatch(&mut system, 0x66);
         assert_eq!(system.cpu.regs[0], 0);
         assert_eq!(system.cpu.regs[1], 0);
     }
