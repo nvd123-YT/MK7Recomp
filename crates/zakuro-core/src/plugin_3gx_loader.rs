@@ -89,6 +89,7 @@ fn plugin_roots(sdmc_root: &Path, data_dir: &Path) -> [PathBuf; 4] {
 /// Looks for title-specific plugins first, then a default plugin. Returns the
 /// bootloader entry point when a plugin was successfully installed.
 pub fn load_for_title(system: &mut System, title: &Title, game_entry: u32) -> Option<u32> {
+    system.services.plgldr.load_error = None;
     if !system.config.plugins_3gx_enabled || !system.services.plgldr.enabled || system.services.plgldr.plugin_loaded {
         return None;
     }
@@ -120,10 +121,11 @@ pub fn load_for_title(system: &mut System, title: &Title, game_entry: u32) -> Op
             if path.is_file() {
                 match load_path(system, title, game_entry, &path, false) {
                     Ok(()) => {
+                        system.services.plgldr.load_error = None;
                         system.services.plgldr.use_user_load_parameters = false;
                         return Some(BOOTLOADER_ADDRESS);
                     }
-                    Err(error) => log::warn!("configured 3GX plugin {} was not loaded: {error}", path.display()),
+                    Err(error) => record_load_failure(system, &path, error),
                 }
             }
         }
@@ -140,8 +142,11 @@ pub fn load_for_title(system: &mut System, title: &Title, game_entry: u32) -> Op
     for ctgp_plugin in ctgp_plugin_paths {
         if ctgp_plugin.is_file() {
             match load_path(system, title, game_entry, &ctgp_plugin, false) {
-                Ok(()) => return Some(BOOTLOADER_ADDRESS),
-                Err(error) => log::warn!("CTGP-7 plugin {} was not loaded: {error}", ctgp_plugin.display()),
+                Ok(()) => {
+                    system.services.plgldr.load_error = None;
+                    return Some(BOOTLOADER_ADDRESS);
+                }
+                Err(error) => record_load_failure(system, &ctgp_plugin, error),
             }
         }
     }
@@ -158,8 +163,11 @@ pub fn load_for_title(system: &mut System, title: &Title, game_entry: u32) -> Op
     candidates.dedup();
     for path in candidates {
         match load_path(system, title, game_entry, &path, false) {
-            Ok(()) => return Some(BOOTLOADER_ADDRESS),
-            Err(error) => log::warn!("3GX plugin {} was not loaded: {error}", path.display()),
+            Ok(()) => {
+                system.services.plgldr.load_error = None;
+                return Some(BOOTLOADER_ADDRESS);
+            }
+            Err(error) => record_load_failure(system, &path, error),
         }
     }
 
@@ -167,12 +175,28 @@ pub fn load_for_title(system: &mut System, title: &Title, game_entry: u32) -> Op
         let default = root.join("default.3gx");
         if default.is_file() {
             match load_path(system, title, game_entry, &default, true) {
-                Ok(()) => return Some(BOOTLOADER_ADDRESS),
-                Err(error) => log::warn!("default 3GX plugin {} was not loaded: {error}", default.display()),
+                Ok(()) => {
+                    system.services.plgldr.load_error = None;
+                    return Some(BOOTLOADER_ADDRESS);
+                }
+                Err(error) => record_load_failure(system, &default, error),
             }
         }
     }
+    if system.services.plgldr.load_error.is_none()
+        && !crate::mods::managed_chpacks(&data_dir).is_empty()
+    {
+        let message = "CTGP-7 character packs are installed, but no compatible 3GX plugin was found in the configured plugin folders.".to_owned();
+        log::warn!("{message}");
+        system.services.plgldr.load_error = Some(message);
+    }
     None
+}
+
+fn record_load_failure(system: &mut System, path: &Path, error: impl std::fmt::Display) {
+    let message = format!("{}: {error}", path.display());
+    log::warn!("3GX plugin was not loaded: {message}");
+    system.services.plgldr.load_error = Some(message);
 }
 
 fn load_path(system: &mut System, title: &Title, game_entry: u32, path: &Path, is_default: bool) -> Result<(), LoadError> {
