@@ -997,21 +997,29 @@ impl Menus {
                         ui.heading("Browse Mario Kart 7 mods");
                         ui.label(RichText::new("Browse all public GameBanana submissions for Mario Kart 7, not just character skins. Select a category or search across the game's catalog.").weak().small());
                         ui.horizontal_wrapped(|ui| {
+                            let mut category_changed = false;
                             egui::ComboBox::from_id_salt(("mk7-gamebanana-category", program_id))
                                 .selected_text(self.gamebanana_category
                                     .and_then(|id| categories.iter().find(|category| category.id == id).map(|category| category.name.clone()))
                                     .unwrap_or_else(|| "All MK7 mods".to_owned()))
-                                .width(190.0)
+                                .width(260.0)
                                 .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut self.gamebanana_category, None, "All MK7 mods");
+                                    category_changed |= ui.selectable_value(&mut self.gamebanana_category, None, "All MK7 mods").changed();
                                     for category in categories {
-                                        ui.selectable_value(
+                                        category_changed |= ui.selectable_value(
                                             &mut self.gamebanana_category,
                                             Some(category.id),
                                             format!("{} ({})", category.name, category.count),
-                                        );
+                                        ).changed();
                                     }
                                 });
+                            if category_changed {
+                                actions.push(Action::SearchGameBananaMods(
+                                    self.gamebanana_search.trim().to_owned(),
+                                    self.gamebanana_category,
+                                    1,
+                                ));
+                            }
                             if categories_loading {
                                 ui.spinner();
                                 ui.label("Loading categories…");
