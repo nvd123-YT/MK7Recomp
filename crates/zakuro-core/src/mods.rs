@@ -736,7 +736,9 @@ pub fn download_install_gamebanana_mod(
             for index in 0..archive.len() {
                 let entry = archive.by_index(index)
                     .map_err(|error| format!("Could not inspect downloaded ZIP entry {index}: {error}"))?;
-                if entry.name().to_ascii_lowercase().ends_with(".chpack") {
+                let entry_name = entry.name()
+                    .map_err(|error| format!("Could not read downloaded ZIP entry name {index}: {error}"))?;
+                if entry_name.to_ascii_lowercase().ends_with(".chpack") {
                     return Ok(true);
                 }
             }
