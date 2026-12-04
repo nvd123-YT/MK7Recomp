@@ -462,7 +462,14 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
             let result = if system.services.soc.sockets.contains_key(&id) { 0 } else { -8 };
             buffer.reply(&mut system.memory, command, &[result as u32]);
         }
-        _ => return false,
+        _ => {
+            if system.config.network_provider == NetworkProvider::Pretendo {
+                log::warn!(
+                    "soc:U Pretendo guest requested unsupported socket-service command 0x{command:04X}"
+                );
+            }
+            return false;
+        }
     }
     true
 }
