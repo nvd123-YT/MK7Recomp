@@ -1,3 +1,10 @@
+## Version 1.1.3 changes
+
+- Fixes custom-track ZIP imports that contain a raw `Course/` folder instead of a complete LayeredFS root. A single raw course folder is now wrapped as `romfs/Course/`; normal `RomFS`, `RomFS.ext`, and `ExeFS` casing from Windows-created ZIPs is recognized and normalized to runtime-compatible directory names.
+- Makes the Mods inventory report managed LayeredFS packages, manually installed title-ID content, and CTGP-7 character packs separately. Unmanaged folders are no longer silently represented as an empty installed-mod list.
+- Improves CTGP-7 character-pack readiness. After an explicit character-pack install, 3GX loading is enabled automatically only when the CTGP-7 plugin file is present; otherwise the manager clearly reports the missing plugin. The 3GX option remains off by default on a fresh install.
+- Adds regression tests for raw `Course/` imports, case-insensitive LayeredFS directory names, and manual-mod inventory detection.
+
 ## Version 1.1.2 changes
 
 - Reworks the in-app GameBanana browser to browse the full Mario Kart 7 mod hub instead of a single skin/character category. It uses GameBanana's v11 API, loads the complete nested category tree, searches the game's catalog, supports category filtering and page navigation with the API-reported page size, and shows thumbnails and category/author details.
@@ -27,7 +34,7 @@
 - Adds an in-app LayeredFS mod manager: install one mod from a ZIP archive or extracted folder, turn individual packages on/off, and remove packages without touching saves. Multiple enabled packages layer in stable order; the global **Game mods** switch remains the master switch, and 3GX loading stays off by default.
 - Keeps the existing save data and configuration paths unchanged.
 
-**Mod installation and switching:** Open Mario Kart 7 Recompiled directly to its game library, choose **Mods** on the Mario Kart 7 row, and use **Install ZIP archive…** or **Install extracted folder…**. The manager accepts one LayeredFS package containing files under `romfs/` or `romfs_ext/`, or supported code files such as `exefs/code.bin`, `exefs/code.ips`, `exefs/code.bps`, or `exefs/exheader.bin`. Each package is stored separately under `mods/<title ID>/<mod folder>`; turn it on/off or remove it from that window. Changes apply on the next game start. Manual files placed directly in the title-ID folder remain supported and are not managed individually.
+**Mod installation and switching:** Open Mario Kart 7 Recompiled directly to its game library, choose **Mods** on the Mario Kart 7 row, and use **Install ZIP archive…** or **Install extracted folder…**. The manager accepts one LayeredFS package containing files under `romfs/` or `romfs_ext/`, supported code files such as `exefs/code.bin`, `exefs/code.ips`, `exefs/code.bps`, or `exefs/exheader.bin`, and a raw single `Course/` folder (automatically wrapped as `romfs/Course/`). Common uppercase `RomFS`/`ExeFS` directory names are normalized during import. Each managed package is stored separately under `mods/<title ID>/<mod folder>`; turn it on/off or remove it from that window. Changes apply on the next game start. Manual packages placed directly in the title-ID folder or in unmarked child folders remain active and are identified separately in the inventory, but are not individually switchable or removable here.
 
 The RecompLauncher profile keeps its **Open game mods folder** shortcut. Its current public manifest format does not expose a custom Nintendo 3DS LayeredFS installer or per-mod switches, so the in-app manager is the supported LayeredFS management UI. The separate CTGP-7 character-pack section browses the GameBanana character category and downloads supported ZIP/`.chpack` submissions into `user/sdmc/CTGP-7/MyStuff/Characters/`, alongside local imports. RAR and 7z archives are not supported by the launcher yet. CTGP-7 `.3gx` plugins remain a separate, experimental feature.
 
@@ -149,7 +156,7 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 
 The title-specific recompiled output stays on the user's computer. It is not included in this repository, CI artifacts, or GitHub Releases.
 
-3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Enable it manually in Settings only when you intend to use a plugin.
+3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Installing a CTGP-7 character pack explicitly opts in automatically only when `CTGP-7.3gx` is present; otherwise the Mods window reports that the plugin/resources are missing. You can also enable it manually in Settings. CTGP-7 remains experimental and has not been validated end-to-end in this runtime.
 
 ## RecompLauncher
 
@@ -200,17 +207,17 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 
 - **CI** runs on pushes and pull requests. It builds and tests the Rust workspace on Windows, macOS, and Linux. It also keeps a Windows executable as a temporary Actions artifact. Main-branch pushes run this CI without launching duplicate package builds.
 - **macOS Test Build** runs for pull requests or when started manually from Actions. The normal CI matrix already builds and tests the macOS target on main pushes.
-- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter the release tag (for example `v1.1.1`), leave `build_ref` as `main`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
+- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter the release tag (for example `v1.1.3`), leave `build_ref` as `main`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
 - For a non-publishing branch test, enter the branch name (such as `main`) in `tag` and set `publish` to `false`.
 
 ### Creating version 1.1.1 on GitHub
 
 1. Open the repository and select **Releases → Draft a new release**.
-2. In **Choose a tag**, type `v1.1.1`, then select **Create new tag: v1.1.1**.
+2. In **Choose a tag**, type `v1.1.3`, then select **Create new tag: v1.1.1**.
 3. Set **Target** to `main` so the release tag points to the 1.1.0 implementation.
-4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.1.1`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
+4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.1.3`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
 
-The Rust workspace version is `1.1.1`. The matching release tag is `v1.1.1`; leave all previous version tags unchanged.
+The Rust workspace version is `1.1.3`. The matching release tag is `v1.1.3`; leave all previous version tags unchanged.
 
 ## Attribution and legal notes
 
