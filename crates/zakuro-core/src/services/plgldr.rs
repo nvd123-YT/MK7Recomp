@@ -16,6 +16,8 @@ pub struct PluginLoaderState {
     pub plugin_loaded: bool,
     pub is_default_path: bool,
     pub plugin_path: String,
+    /// Most recent reason a discovered 3GX plugin could not be loaded.
+    pub load_error: Option<String>,
     pub requested_path: String,
     pub plugin_process_id: u32,
     pub memory_region: u8,
@@ -42,6 +44,7 @@ impl Default for PluginLoaderState {
             plugin_loaded: false,
             is_default_path: false,
             plugin_path: String::new(),
+            load_error: None,
             requested_path: String::new(),
             plugin_process_id: u32::MAX,
             memory_region: 0,
