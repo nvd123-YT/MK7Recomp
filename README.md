@@ -1,11 +1,10 @@
-## Version 1.1.3 changes
+## Version 1.1.2 changes
 
 - Reworks the in-app GameBanana browser to browse the full Mario Kart 7 mod hub instead of a single skin/character category. It uses GameBanana's v11 API, loads the complete nested category tree, searches the game's catalog, supports category filtering and page navigation with the API-reported page size, and shows thumbnails and category/author details.
 - The entire Mods window now has one always-visible vertical scroll bar, keeping local LayeredFS controls, GameBanana browsing and CTGP-7 pack management reachable on shorter displays. Adds a local installed-mod filter and quick actions to clear searches, refresh the catalog and open the GameBanana hub.
 - Online GameBanana ZIP submissions are routed by content: archives containing `.chpack` files install into CTGP-7's Characters folder; supported LayeredFS ZIPs install as independently switchable game mods. Installed state persists for both, with Update buttons and regression coverage for installed-state detection. Updating a LayeredFS item replaces its previous managed folder after the new folder is installed.
 - RAR/7z and standalone patch uploads remain outside the in-app online installer. ZIPs and direct `.chpack` files are supported; local LayeredFS folder/ZIP imports and local character-pack ZIP imports remain available.
 
-## Version 1.1.2 changes
 
 - Fixes the Old 2DS CTRNAND Friends-save import path by checking every bounded MBR partition candidate instead of trusting only a small list of partition-type values, then validating the documented Old/New 3DS FAT16 offsets as a fallback. FAT16 `. ` and `.. ` navigation entries are ignored so they cannot be mistaken for real folders. Adds regression coverage for unusual MBR type bytes, the documented Old 3DS offset, and dot entries.
 - Improves the CTGP-7 GameBanana browser with submission thumbnails, a clearer card-based layout, a direct open-in-browser action that works through the Linux desktop opener, and persistent per-submission installed/update status. A submission is shown as installed only while all of its tracked `.chpack` files still exist.
