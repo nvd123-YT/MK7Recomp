@@ -100,7 +100,7 @@ pub fn ctgp_plugin_available(data_dir: &Path) -> bool {
 /// The legacy title-ID root itself is one package; child folders are counted separately.
 pub fn unmanaged_mod_count(data_dir: &Path, program_id: u64) -> usize {
     let root = dir(data_dir, program_id);
-    let mut count = usize::from(has_mod_contents(&root));
+    let mut count = if has_mod_contents(&root) { 1 } else { 0 };
     let Ok(entries) = std::fs::read_dir(&root) else { return count };
     for entry in entries.flatten() {
         if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
