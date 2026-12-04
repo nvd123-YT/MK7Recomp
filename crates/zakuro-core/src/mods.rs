@@ -88,6 +88,20 @@ pub fn ctgp_chpack_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("user").join("sdmc").join("CTGP-7").join("MyStuff").join("Characters")
 }
 
+/// Whether the CTGP-7 plugin is present at one of the paths the runtime searches.
+pub fn ctgp_plugin_available(data_dir: &Path) -> bool {
+    [
+        data_dir.join("user").join("sdmc").join("CTGP-7").join("resources").join("CTGP-7.3gx"),
+        data_dir.join("CTGP-7").join("resources").join("CTGP-7.3gx"),
+    ].iter().any(|path| path.is_file())
+}
+
+/// Whether manual LayeredFS files exist directly in the title-ID folder.
+/// This legacy root is active, but is intentionally not switchable as a managed package.
+pub fn legacy_mod_present(data_dir: &Path, program_id: u64) -> bool {
+    has_mod_contents(&dir(data_dir, program_id))
+}
+
 const CHPACK_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
 const CHPACK_MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const CHPACK_MAX_FILES: usize = 64;
@@ -795,14 +809,40 @@ pub struct ManagedMod {
     pub enabled: bool,
 }
 
+fn find_directory_case_insensitive(parent: &Path, name: &str) -> Option<PathBuf> {
+    let direct = parent.join(name);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    std::fs::read_dir(parent).ok()?.filter_map(Result::ok).find_map(|entry| {
+        let matches = entry.file_name().to_str()
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name));
+        (matches && entry.file_type().ok()?.is_dir()).then(|| entry.path())
+    })
+}
+
+fn find_file_case_insensitive(parent: &Path, name: &str) -> Option<PathBuf> {
+    let direct = parent.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+    std::fs::read_dir(parent).ok()?.filter_map(Result::ok).find_map(|entry| {
+        let matches = entry.file_name().to_str()
+            .is_some_and(|candidate| candidate.eq_ignore_ascii_case(name));
+        (matches && entry.file_type().ok()?.is_file()).then(|| entry.path())
+    })
+}
+
 fn has_entries(path: &Path) -> bool {
     std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_some())
 }
 
 /// Whether one LayeredFS root contains files the runtime knows how to apply.
+/// Luma ZIPs are commonly produced on Windows, so recognize RomFS/ExeFS casing too.
 fn has_mod_contents(root: &Path) -> bool {
-    ["romfs", "romfs_ext"].iter().any(|part| has_entries(&root.join(part)))
-        || CODE.iter().any(|name| find(root, name).is_some())
+    ["romfs", "romfs_ext"].iter().any(|part| {
+        find_directory_case_insensitive(root, part).is_some_and(|path| has_entries(&path))
+    }) || CODE.iter().any(|name| find(root, name).is_some())
         || find(root, EXHEADER).is_some()
 }
 
@@ -938,7 +978,33 @@ pub fn install_managed_mod_archive(data_dir: &Path, program_id: u64, archive_pat
     let result = if roots.len() == 1 {
         install_managed_mod(data_dir, program_id, &roots[0])
     } else if roots.is_empty() {
-        Err("This ZIP contains no supported LayeredFS package. It needs files under romfs/ or romfs_ext/, or exefs/code.bin, exefs/code.ips, exefs/code.bps, or exefs/exheader.bin. CTGP .chpack files and .3gx plugins use separate loaders.".into())
+        // Some custom-track uploads contain only a Course/ folder and expect
+        // the user to place it under LayeredFS romfs/Course manually. Normalize
+        // that common track-only layout into a complete, managed LayeredFS mod.
+        let mut courses = Vec::new();
+        course_roots(&unpacked, 0, &mut courses);
+        if courses.len() == 1 {
+            let normalized = unpacked.join(".mk7-course-normalized");
+            let target = normalized.join("romfs").join("Course");
+            let staged = (|| -> Result<(), String> {
+                let mut files = 0usize;
+                let mut bytes = 0u64;
+                copy_managed_dir(&courses[0], &target, 0, &mut files, &mut bytes)
+            })();
+            match staged {
+                Ok(()) => {
+                    let name = archive_path.file_stem().and_then(|value| value.to_str())
+                        .filter(|value| !value.trim().is_empty())
+                        .unwrap_or("Custom Track");
+                    install_managed_mod_named(data_dir, program_id, &normalized, Some(name))
+                }
+                Err(error) => Err(format!("The raw Course/ track folder could not be prepared as LayeredFS: {error}")),
+            }
+        } else if courses.len() > 1 {
+            Err("This ZIP contains several separate Course/ folders but no LayeredFS romfs/ root. Package them together under one romfs/Course/ folder, or install one track at a time.".into())
+        } else {
+            Err("This ZIP contains no supported LayeredFS package. It needs files under romfs/ or romfs_ext/, exefs/code.bin/code.ips/code.bps/exheader.bin, or a raw Course/ folder (which is wrapped as romfs/Course/). CTGP .chpack files and .3gx plugins use separate loaders.".into())
+        }
     } else {
         Err("This ZIP contains several mod folders. Extract it and install the specific mod folder you want.".into())
     };
@@ -968,6 +1034,46 @@ fn layeredfs_roots(folder: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
     }
 }
 
+/// True only when a Course/ folder contains at least one regular file.
+fn course_has_files(folder: &Path, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else { return false };
+    entries.filter_map(Result::ok).any(|entry| {
+        match entry.file_type() {
+            Ok(kind) if kind.is_file() => true,
+            Ok(kind) if kind.is_dir() => course_has_files(&entry.path(), depth + 1),
+            _ => false,
+        }
+    })
+}
+
+/// Find raw Course/ directories, stopping at the folder itself so nested
+/// course assets are not mistaken for independent packages.
+fn course_roots(folder: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
+    if depth > 12 || roots.len() > 1 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut children: Vec<PathBuf> = entries.flatten()
+        .filter_map(|entry| entry.file_type().ok().filter(|kind| kind.is_dir()).map(|_| entry.path()))
+        .collect();
+    children.sort();
+    for child in children {
+        let is_course = child.file_name().and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("Course"));
+        if is_course && course_has_files(&child, 0) {
+            roots.push(child);
+        } else {
+            course_roots(&child, depth + 1, roots);
+        }
+        if roots.len() > 1 {
+            return;
+        }
+    }
+}
+
 /// Remove one managed mod folder. The caller supplies its folder name, never an arbitrary path.
 pub fn remove_managed_mod(data_dir: &Path, program_id: u64, folder: &str) -> Result<(), String> {
     let path = managed_path(data_dir, program_id, folder).ok_or_else(|| "That mod folder name is invalid.".to_owned())?;
@@ -981,6 +1087,16 @@ pub fn remove_managed_mod(data_dir: &Path, program_id: u64, folder: &str) -> Res
 
 /// Copy a selected LayeredFS folder into a fresh, independent managed package.
 pub fn install_managed_mod(data_dir: &Path, program_id: u64, source: &Path) -> Result<String, String> {
+    install_managed_mod_named(data_dir, program_id, source, None)
+}
+
+/// Install a LayeredFS folder, optionally preserving the archive's display name.
+fn install_managed_mod_named(
+    data_dir: &Path,
+    program_id: u64,
+    source: &Path,
+    preferred_name: Option<&str>,
+) -> Result<String, String> {
     if !source.is_dir() || !has_mod_contents(source) {
         return Err("Choose a mod folder containing files under romfs/ or romfs_ext/, or exefs/code.bin, exefs/code.ips, exefs/code.bps, or exefs/exheader.bin.".into());
     }
@@ -992,7 +1108,9 @@ pub fn install_managed_mod(data_dir: &Path, program_id: u64, source: &Path) -> R
         return Err("Choose an extracted mod folder outside Mario Kart 7's own mods directory.".into());
     }
 
-    let raw_name = source.file_name().and_then(|name| name.to_str()).unwrap_or("Mario Kart 7 Mod");
+    let raw_name = preferred_name
+        .or_else(|| source.file_name().and_then(|name| name.to_str()))
+        .unwrap_or("Mario Kart 7 Mod");
     let clean: String = raw_name.chars()
         .map(|ch| if ch.is_alphanumeric() || " -_.()[]".contains(ch) { ch } else { ' ' })
         .collect();
@@ -1047,7 +1165,19 @@ fn copy_managed_dir(from: &Path, to: &Path, depth: usize, files: &mut usize, byt
     for entry in entries {
         let kind = entry.file_type().map_err(|error| error.to_string())?;
         let source = entry.path();
-        let target = to.join(entry.file_name());
+        let mut target_name = entry.file_name();
+        if depth == 0 {
+            if let Some(name) = target_name.to_str() {
+                if name.eq_ignore_ascii_case("romfs") {
+                    target_name = "romfs".into();
+                } else if name.eq_ignore_ascii_case("romfs_ext") {
+                    target_name = "romfs_ext".into();
+                } else if name.eq_ignore_ascii_case("exefs") {
+                    target_name = "exefs".into();
+                }
+            }
+        }
+        let target = to.join(target_name);
         if kind.is_dir() {
             copy_managed_dir(&source, &target, depth + 1, files, bytes)?;
         } else if kind.is_file() {
@@ -1134,7 +1264,9 @@ pub fn exheader(title: &Title, data_dir: &Path) -> Option<(Vec<u8>, ExHeader)> {
 }
 
 fn find(dir: &Path, name: &str) -> Option<PathBuf> {
-    [dir.join("exefs").join(name), dir.join(name)].into_iter().find(|path| path.is_file())
+    find_directory_case_insensitive(dir, "exefs")
+        .and_then(|exefs| find_file_case_insensitive(&exefs, name))
+        .or_else(|| find_file_case_insensitive(dir, name))
 }
 
 /// a patch format, applying a patch to data.
@@ -1408,6 +1540,50 @@ mod tests {
     }
 
     #[test]
+    fn zip_mod_import_normalizes_case_insensitive_romfs_directory_names() {
+        use std::io::Write;
+        let data = temp("zip-case-normalization");
+        let archive_path = temp("zip-case-normalization-source").join("GCN Luigi Circuit.zip");
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("GCN Luigi Circuit/RomFS/Course/track.szs", options).unwrap();
+        archive.write_all(b"track data").unwrap();
+        archive.finish().unwrap();
+
+        let id = 0x0004_0000_0003_0800;
+        let name = install_managed_mod_archive(&data, id, &archive_path).unwrap();
+        let installed = dir(&data, id).join(&name);
+        assert!(installed.join("romfs/Course/track.szs").is_file());
+        assert!(!installed.join("RomFS").exists());
+
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn zip_mod_import_wraps_a_raw_course_folder_as_romfs() {
+        use std::io::Write;
+        let data = temp("zip-raw-course");
+        let archive_path = temp("zip-raw-course-source").join("GCN Luigi Circuit.zip");
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("GCN Luigi Circuit/Course/track.szs", options).unwrap();
+        archive.write_all(b"track data").unwrap();
+        archive.finish().unwrap();
+
+        let id = 0x0004_0000_0003_0800;
+        let name = install_managed_mod_archive(&data, id, &archive_path).unwrap();
+        let installed = dir(&data, id).join(&name);
+        assert!(installed.join("romfs/Course/track.szs").is_file());
+        assert_eq!(managed_mods(&data, id), vec![ManagedMod { folder: name, enabled: true }]);
+
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
     fn zip_mod_import_installs_only_a_real_layeredfs_root() {
         use std::io::Write;
         let data = temp("zip-manager");
@@ -1469,6 +1645,7 @@ mod tests {
         std::fs::create_dir_all(title.join("romfs/Data")).unwrap();
         std::fs::write(title.join("romfs/Data/legacy.bin"), b"legacy").unwrap();
         assert_eq!(active_dirs(&data, id), vec![title.clone()]);
+        assert!(legacy_mod_present(&data, id));
 
         // A launcher-managed directory is not applied until its marker is present.
         let first = title.join("A Mod (1)");
