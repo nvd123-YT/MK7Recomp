@@ -1215,6 +1215,32 @@ fn get_process_info(system: &mut System) {
     system.cpu.regs[2] = (value >> 32) as u32;
 }
 
+/// Citra/Azahar's extension SVC used by CTGP-7 to set emulation speed.
+/// The emulator acknowledges the setting and records it for GetSystemInfo.
+fn kernel_set_state(system: &mut System) {
+    const KERNEL_STATE_REBOOT: u32 = 7;
+    const KERNEL_STATE_CITRA_EMULATION_SPEED: u32 = 0x0002_0000;
+
+    let state = system.cpu.regs[0];
+    let value = system.cpu.regs[1];
+    match state {
+        KERNEL_STATE_CITRA_EMULATION_SPEED => {
+            let requested = value as u16;
+            // Citra/Azahar use 0xFFFF as a reset-to-normal sentinel.
+            system.emulation_speed = if requested == u16::MAX { 100 } else { requested };
+            log::info!(
+                "svcKernelSetState: emulation speed is now {}%",
+                system.emulation_speed
+            );
+        }
+        KERNEL_STATE_REBOOT => {
+            log::warn!("svcKernelSetState requested a reboot; reboot is not implemented");
+        }
+        _ => log::debug!("svcKernelSetState({state}, {value}, {})", system.cpu.regs[2]),
+    }
+    system.cpu.regs[0] = 0;
+}
+
 /// svcGetProcessId(r0 = output pointer, r1 = process handle).
 /// The result is returned in r1 for the guest wrapper to store through r0.
 fn get_process_id(system: &mut System) {
