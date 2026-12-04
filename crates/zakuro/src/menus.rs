@@ -68,6 +68,8 @@ pub enum Action {
     RemoveManagedMod(u64, String),
     /// install a .chpack file or ZIP of CTGP-7 character packs.
     InstallCtgpChpacks,
+    /// explicitly enable 3GX loading after the user chooses to use CTGP-7 packs.
+    Enable3gxPlugins,
     /// open CTGP-7's MyStuff/Characters folder.
     OpenCtgpChpackFolder,
     /// remove one installed CTGP-7 character pack.
@@ -900,6 +902,9 @@ impl Menus {
         gamebanana_error: Option<&str>,
         gamebanana_installing: Option<u64>,
         globally_enabled: bool,
+        plugins_enabled: bool,
+        ctgp_plugin_available: bool,
+        legacy_mod_present: bool,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let Some((program_id, name)) = self.mods_game.clone() else { return actions };
@@ -940,8 +945,19 @@ impl Menus {
                                 actions.push(Action::OpenGameBanana("https://gamebanana.com/mods/games/5955".to_owned()));
                             }
                         });
+                        let legacy_count = if legacy_mod_present { 1 } else { 0 };
+                        let total_installed = installed.len() + chpacks.len() + legacy_count;
+                        ui.label(RichText::new(format!(
+                            "{total_installed} installed content item(s): {} managed LayeredFS package(s), {} CTGP-7 character pack(s){}",
+                            installed.len(),
+                            chpacks.len(),
+                            if legacy_mod_present { ", plus manual title-ID content" } else { "" },
+                        )).weak().small());
                         if !globally_enabled {
                             ui.colored_label(Color32::YELLOW, "Game mods are disabled in Settings. Turn on the global Game mods setting before launching to apply LayeredFS packages.");
+                        }
+                        if legacy_mod_present {
+                            ui.label(RichText::new("Manual LayeredFS files were detected directly in the title-ID folder. They are active when Game mods is enabled, but are not individually switchable or removable here.").weak().small());
                         }
 
                         ui.separator();
@@ -1116,8 +1132,18 @@ impl Menus {
                         }
 
                         ui.separator();
-                        ui.heading("CTGP-7 character packs");
+                        ui.heading(format!("CTGP-7 character packs · {} installed", chpacks.len()));
                         ui.label(RichText::new("Local .chpack files used by CTGP-7 live in user/sdmc/CTGP-7/MyStuff/Characters. CTGP-7 and its 3GX plugin must already be installed and enabled.").weak().small());
+                        if !ctgp_plugin_available {
+                            ui.colored_label(Color32::YELLOW, "CTGP-7.3gx was not found in the application's SD-card data folder. The .chpack files can be stored here, but CTGP-7 cannot load the custom characters until its plugin/resources are installed.");
+                        } else if !plugins_enabled {
+                            ui.colored_label(Color32::YELLOW, "CTGP-7.3gx was found, but 3GX loading is disabled. Custom characters will not appear until plugin loading is enabled and the game is restarted.");
+                            if ui.button("Enable CTGP-7 3GX plugin loading").clicked() {
+                                actions.push(Action::Enable3gxPlugins);
+                            }
+                        } else {
+                            ui.colored_label(Color32::LIGHT_GREEN, "CTGP-7.3gx is present and 3GX loading is enabled. Restart the game after installing or updating character packs.");
+                        }
                         ui.horizontal_wrapped(|ui| {
                             if ui.button("Install local .chpack / ZIP…").clicked() {
                                 actions.push(Action::InstallCtgpChpacks);
