@@ -1099,7 +1099,7 @@ fn host_tick() -> u64 {
         .min(u128::from(u64::MAX)) as u64
 }
 
-/// svcGetSystemInfo, r1 = type, r2 = parameter.
+/// svcGetSystemInfo(r0 = s64 output pointer, r1 = type, r2 = parameter).
 fn get_system_info(system: &mut System) {
     let output = system.cpu.regs[0];
     let kind = system.cpu.regs[1];
@@ -1197,8 +1197,7 @@ fn write_process_output(system: &mut System, address: u32, bytes: &[u8]) -> bool
 }
 
 /// svcGetProcessInfo(r0 = output pointer, r1 = process handle, r2 = type).
-/// The 64-bit result is returned in r1:r2; libctru/Luma's wrapper stores it
-/// through the output pointer after the SVC returns.
+/// The 64-bit result is written through the guest output pointer in r0.
 fn get_process_info(system: &mut System) {
     let output = system.cpu.regs[0];
     let handle = system.cpu.regs[1];
@@ -1305,7 +1304,7 @@ fn kernel_set_state(system: &mut System) {
 }
 
 /// svcGetProcessId(r0 = output pointer, r1 = process handle).
-/// The result is returned in r1 for the guest wrapper to store through r0.
+/// The process ID is written to the guest output pointer in r0.
 fn get_process_id(system: &mut System) {
     let output = system.cpu.regs[0];
     let handle = system.cpu.regs[1];
@@ -1339,7 +1338,7 @@ fn get_process_id_of_thread(system: &mut System) {
 }
 
 /// svcOpenProcess(r0 = output pointer, r1 = process ID).
-/// The handle is returned in r1 for the guest wrapper to store through r0.
+/// The new process handle is written to the guest output pointer in r0.
 fn open_process(system: &mut System) {
     let output = system.cpu.regs[0];
     let process_id = system.cpu.regs[1];
@@ -1396,8 +1395,7 @@ fn open_thread(system: &mut System) {
 }
 
 /// svcGetProcessList(r0 = count output pointer, r1 = PID array, r2 = max IDs).
-/// libctru's SVC wrapper stores the returned count from r1 through r0 after
-/// the SVC returns; the kernel fills the caller's PID array in place.
+/// The kernel writes both the PID array and count through guest memory.
 fn get_process_list(system: &mut System) {
     let count_output = system.cpu.regs[0];
     let ids_output = system.cpu.regs[1];
@@ -1426,8 +1424,8 @@ fn get_process_list(system: &mut System) {
 }
 
 /// svcGetThreadList(r0 = count output pointer, r1 = thread ID array,
-/// r2 = maximum IDs, r3 = process handle). As with GetProcessList, libctru's
-/// wrapper stores the returned count from r1 through r0 after the SVC.
+/// r2 = maximum IDs, r3 = process handle). The kernel writes the IDs and
+/// copied count through the guest pointers.
 fn get_thread_list(system: &mut System) {
     let count_output = system.cpu.regs[0];
     let ids_output = system.cpu.regs[1];
@@ -1817,7 +1815,7 @@ mod tests {
         assert_eq!(read_process_svc_u64(&system, output + 16), 0);
     }
 
-#[test]
+    #[test]
     fn get_process_list_writes_pid_array_and_count_through_guest_pointers() {
         let mut system = System::new(crate::Config::default());
         let output = map_process_svc_output(&mut system);
@@ -1835,7 +1833,7 @@ mod tests {
         assert_eq!(read_process_svc_u32(&system, output), 0);
     }
 
-#[test]
+    #[test]
     fn get_thread_list_writes_live_ids_and_count_through_guest_pointers() {
         let mut system = System::new(crate::Config::default());
         let output = map_process_svc_output(&mut system);
@@ -1863,7 +1861,7 @@ mod tests {
         assert_eq!(read_process_svc_u32(&system, output), 0);
     }
 
-#[test]
+    #[test]
     fn open_thread_and_thread_metadata_use_guest_output_pointers() {
         let mut system = System::new(crate::Config::default());
         let output = map_process_svc_output(&mut system);
@@ -1907,7 +1905,7 @@ mod tests {
         assert_eq!(read_process_svc_u32(&system, output + 20), guest_thread_id);
     }
 
-#[test]
+    #[test]
     fn map_process_memory_ex_aliases_discontiguous_executable_segments() {
         let mut system = System::new(crate::Config::default());
         let text = system.memory.phys.allocate(crate::memory::MemoryRegion::Application, PAGE_SIZE * 2).unwrap();
@@ -1973,7 +1971,7 @@ mod tests {
     }
 
     #[test]
-    fn luma_process_info_returns_the_running_title_executable_layout_in_registers() {
+    fn luma_process_info_writes_the_running_title_executable_layout_to_guest_memory() {
         use zakuro_fs::testing::{ncch, write};
 
         const PROGRAM_ID: u64 = 0x0004_0000_0003_0800;
@@ -1981,16 +1979,15 @@ mod tests {
         image_bytes[0x23C..0x240].copy_from_slice(&0x1001u32.to_le_bytes());
         let image = write("luma-process-info", "game.cxi", &image_bytes);
         let mut system = System::new(crate::Config::default());
+        let output = map_process_svc_output(&mut system);
         system.title = Some(zakuro_fs::Title::load(&image).unwrap());
         system.kernel.program_id = PROGRAM_ID;
 
-        // OpenProcess returns its handle in r1; libctru writes that to the
-        // C output pointer after the SVC returns.
-        system.cpu.regs[0] = 0x0030_0000;
-        system.cpu.regs[1] = system.kernel.process_id;
+        // OpenProcess writes the handle into the caller's output buffer.
+        system.cpu.regs[..2].copy_from_slice(&[output, system.kernel.process_id]);
         dispatch(&mut system, 0x33);
         assert_eq!(system.cpu.regs[0], 0);
-        let handle = system.cpu.regs[1];
+        let handle = read_process_svc_u32(&system, output);
 
         for (kind, expected) in [
             (0x1_0001, PROGRAM_ID),
@@ -1998,19 +1995,20 @@ mod tests {
             (0x1_0004, 0x2000), // 0x1001 bytes of BSS rounds up to two pages.
             (0x1_0005, 0x0010_0000),
         ] {
-            system.cpu.regs[0] = 0x0030_0008; // wrapper-owned output pointer
-            system.cpu.regs[1] = handle;
-            system.cpu.regs[2] = kind;
+            system.cpu.regs[..3].copy_from_slice(&[output + 8, handle, kind]);
             dispatch(&mut system, 0x2B);
-            let actual = u64::from(system.cpu.regs[1]) | (u64::from(system.cpu.regs[2]) << 32);
             assert_eq!(system.cpu.regs[0], 0);
-            assert_eq!(actual, expected, "Luma process-info type 0x{kind:X}");
+            assert_eq!(
+                read_process_svc_u64(&system, output + 8),
+                expected,
+                "Luma process-info type 0x{kind:X}"
+            );
         }
 
         std::fs::remove_file(image).unwrap();
     }
 
-        #[test]
+    #[test]
     fn azahar_rw_region_size_rounds_bss_separately_from_data() {
         assert_eq!(azahar_rw_region_size(2, 0x1801), 0x4000);
         assert_eq!(azahar_rw_region_size(2, 0), 0x2000);
@@ -2078,7 +2076,7 @@ mod tests {
         assert_eq!(query(&mut system, output, 3), u64::from(PAGE_SIZE));
     }
 
-#[test]
+    #[test]
     fn get_system_info_reports_azahar_compatibility_for_ctgp() {
         let mut system = System::new(crate::Config::default());
         let output = map_process_svc_output(&mut system);
@@ -2089,7 +2087,7 @@ mod tests {
         assert_eq!(read_process_svc_u64(&system, output), 2, "CTGP-7 expects the Azahar compatibility identifier");
     }
 
-#[test]
+    #[test]
     fn citra_host_tick_is_monotonic_and_emulation_speed_is_reported() {
         let mut system = System::new(crate::Config::default());
         let output = map_process_svc_output(&mut system);
@@ -2108,7 +2106,7 @@ mod tests {
         assert_eq!(read_process_svc_u64(&system, output), 100);
     }
 
-#[test]
+    #[test]
     fn kernel_set_state_accepts_ctgp_emulation_speed_reset() {
         let mut system = System::new(crate::Config::default());
         system.cpu.regs[..3].copy_from_slice(&[0x0002_0000, 65_535, 0]);
