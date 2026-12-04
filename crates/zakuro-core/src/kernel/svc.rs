@@ -1425,6 +1425,7 @@ fn map_process_memory_ex(system: &mut System) {
     } else {
         MemoryState::Shared
     };
+    let fragment_count = aliases.len();
     for (destination, source_paddr, fragment_size) in aliases {
         system.memory.map(
             destination,
@@ -1435,7 +1436,7 @@ fn map_process_memory_ex(system: &mut System) {
         );
     }
     system.cpu.regs[0] = 0;
-    log::info!("svcMapProcessMemoryEx: mapped 0x{size:X} bytes across {} source fragments", aliases.len());
+    log::info!("svcMapProcessMemoryEx: mapped 0x{size:X} bytes across {fragment_count} source fragments");
 }
 
 /// Luma svcUnmapProcessMemoryEx, r0 = process handle, r1 = address, r2 = size.
