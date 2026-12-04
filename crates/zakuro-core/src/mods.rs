@@ -69,7 +69,7 @@ pub struct GameBananaModFeed {
 }
 
 /// What kind of content an online GameBanana install placed in the game.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GameBananaInstallKind {
     LayeredFs,
     CharacterPacks,
@@ -662,9 +662,10 @@ pub fn download_install_gamebanana_mod(
     let download_result = (|| -> Result<(), String> {
         let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&temporary)
             .map_err(|error| format!("Could not create a temporary GameBanana download: {error}"))?;
-        let copied = response.by_ref().take(GAMEBANANA_MOD_DOWNLOAD_LIMIT + 1)
-            .copy(&mut output)
-            .map_err(|error| format!("Could not save the GameBanana download: {error}"))?;
+        let copied = std::io::copy(
+            &mut response.by_ref().take(GAMEBANANA_MOD_DOWNLOAD_LIMIT + 1),
+            &mut output,
+        ).map_err(|error| format!("Could not save the GameBanana download: {error}"))?;
         if copied == 0 || copied > GAMEBANANA_MOD_DOWNLOAD_LIMIT {
             return Err("The GameBanana download is empty or larger than the 1 GiB safety limit.".into());
         }
