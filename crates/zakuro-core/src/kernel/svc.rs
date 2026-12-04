@@ -97,6 +97,7 @@ pub fn dispatch(system: &mut System, number: u32) {
         0x2D => connect_to_port(system),
         0x32 => send_sync_request(system),
         0x33 => open_process(system),
+        0x65 => get_process_list(system),
         0x35 => get_process_id(system),
         0x37 => get_thread_id(system),
         0x38 => get_resource_limit(system),
@@ -1322,6 +1323,34 @@ fn open_process(system: &mut System) {
     system.cpu.regs[0] = 0;
 }
 
+/// svcGetProcessList(r0 = process-count output pointer, r1 = PID array, r2 = max IDs).
+/// The desktop runtime currently models the one game process; system services
+/// are HLE components rather than separate guest processes.
+fn get_process_list(system: &mut System) {
+    let count_output = system.cpu.regs[0];
+    let ids_output = system.cpu.regs[1];
+    let max_count = system.cpu.regs[2] as i32;
+    if max_count < 0 {
+        system.cpu.regs[0] = errors::OUT_OF_RANGE.0;
+        return;
+    }
+
+    let count = i32::from(max_count > 0);
+    if !process_output_is_writable(&system.memory, count_output, 4)
+        || (count > 0 && !process_output_is_writable(&system.memory, ids_output, 4))
+    {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
+
+    system.memory.write_bytes(count_output, &count.to_le_bytes());
+    if count > 0 {
+        let process_id = system.kernel.process_id;
+        system.memory.write_bytes(ids_output, &process_id.to_le_bytes());
+    }
+    system.cpu.regs[0] = 0;
+}
+
 /// Luma svcMapProcessMemoryEx. Its custom ABI puts the first four arguments
 /// in r0-r3 and stack arguments in r4-r7. V2 is selected by a marker in r0;
 /// the destination process handle is then in r6.
@@ -1642,6 +1671,30 @@ mod tests {
         assert_eq!(system.cpu.regs[0], 0);
         system.memory.read_bytes(output + 4, &mut bytes);
         assert_eq!(u32::from_le_bytes(bytes), process_id);
+    }
+
+    #[test]
+    fn get_process_list_writes_the_running_game_process_id() {
+        let mut system = System::new(crate::Config::default());
+        let output = map_process_svc_output(&mut system);
+        let process_id = system.kernel.process_id;
+
+        system.cpu.regs[..3].copy_from_slice(&[output, output + 4, 0x40]);
+        dispatch(&mut system, 0x65);
+
+        assert_eq!(system.cpu.regs[0], 0);
+        let mut count_bytes = [0u8; 4];
+        let mut id_bytes = [0u8; 4];
+        system.memory.read_bytes(output, &mut count_bytes);
+        system.memory.read_bytes(output + 4, &mut id_bytes);
+        assert_eq!(i32::from_le_bytes(count_bytes), 1);
+        assert_eq!(u32::from_le_bytes(id_bytes), process_id);
+
+        // A zero-sized request succeeds and returns no process IDs.
+        system.cpu.regs[..3].copy_from_slice(&[output, output + 4, 0]);
+        dispatch(&mut system, 0x65);
+        system.memory.read_bytes(output, &mut count_bytes);
+        assert_eq!(i32::from_le_bytes(count_bytes), 0);
     }
 
     #[test]
