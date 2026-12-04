@@ -1979,6 +1979,8 @@ mod tests {
 
         const PROGRAM_ID: u64 = 0x0004_0000_0003_0800;
         let mut image_bytes = ncch(PROGRAM_ID, Some(&[0xEA; 0x1800]), &[]);
+        // This fixture has 0x1800 bytes of text, so its mapped text region spans two pages.
+        image_bytes[0x214..0x218].copy_from_slice(&2u32.to_le_bytes());
         image_bytes[0x23C..0x240].copy_from_slice(&0x1001u32.to_le_bytes());
         let image = write("luma-process-info", "game.cxi", &image_bytes);
         let mut system = System::new(crate::Config::default());
