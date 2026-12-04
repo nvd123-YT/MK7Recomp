@@ -5,7 +5,7 @@ permissions:
   contents: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-pretendo-network-v12
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-pretendo-network-v13
   cancel-in-progress: true
 
 on:
