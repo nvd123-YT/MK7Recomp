@@ -1,6 +1,6 @@
 ## Version 1.1.3 changes
 
-- Fixes a Vulkan shadow-map visibility gap: after PICA shadow-map atomics, the runtime now issues an image-specific fragment-write to shader-sample/transfer-read dependency for both normal and feedback/twin surfaces. This addresses a rendering path that can leave shadowed geometry (including the Rainbow Road surface) darker than intended on affected Vulkan drivers.
+- Adds an image-specific Vulkan dependency after PICA shadow-map atomics, ensuring later shader samples, writes and transfers see completed shadow-map data. The dependency is applied to both normal render targets and feedback/twin surfaces.
 - Fixes custom-track ZIP imports that contain a raw `Course/` folder instead of a complete LayeredFS root. A single raw course folder is now wrapped as `romfs/Course/`; normal `RomFS`, `RomFS.ext`, and `ExeFS` casing from Windows-created ZIPs is recognized and normalized to runtime-compatible directory names.
 - Makes the Mods inventory report managed LayeredFS packages, manually installed title-ID content, and CTGP-7 character packs separately. Unmanaged folders are no longer silently represented as an empty installed-mod list.
 - Improves CTGP-7 character-pack readiness. After an explicit character-pack install, 3GX loading is enabled automatically only when the CTGP-7 plugin file is present; otherwise the manager clearly reports the missing plugin. The 3GX option remains off by default on a fresh install.
