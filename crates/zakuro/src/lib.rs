@@ -901,6 +901,20 @@ impl App {
             .unwrap_or_default();
     }
 
+    /// Opt into CTGP's 3GX loader only after a character-pack install explicitly
+    /// requests it, and only when the CTGP plugin is actually present.
+    fn enable_ctgp_plugins_after_pack_install(&mut self) -> bool {
+        let plugin_available = self.data_dir.as_deref()
+            .is_some_and(zakuro_core::mods::ctgp_plugin_available);
+        if plugin_available && !self.settings.plugins_3gx_enabled {
+            self.settings.plugins_3gx_enabled = true;
+            self.settings.save();
+            true
+        } else {
+            false
+        }
+    }
+
     fn load_gamebanana_categories(&mut self) {
         if self.gamebanana_categories_loading || !self.gamebanana_categories.is_empty() {
             return;
@@ -982,14 +996,27 @@ impl App {
                                 self.refresh_managed_mods(program_id);
                             }
                             self.refresh_managed_chpacks();
+                            let is_character_pack = report.kind == zakuro_core::mods::GameBananaInstallKind::CharacterPacks;
                             let location = match report.kind {
                                 zakuro_core::mods::GameBananaInstallKind::LayeredFs =>
                                     "LayeredFS mods folder".to_owned(),
                                 zakuro_core::mods::GameBananaInstallKind::CharacterPacks =>
                                     "CTGP-7 Characters folder".to_owned(),
                             };
+                            let plugin_available = is_character_pack && self.data_dir.as_deref()
+                                .is_some_and(zakuro_core::mods::ctgp_plugin_available);
+                            let plugin_enabled_now = plugin_available && self.enable_ctgp_plugins_after_pack_install();
+                            let next_step = if !is_character_pack {
+                                "The mod takes effect next time the game starts."
+                            } else if !plugin_available {
+                                "CTGP-7.3gx was not found, so the pack is stored but cannot be loaded until the CTGP-7 plugin/resources are installed."
+                            } else if plugin_enabled_now {
+                                "3GX plugin loading was enabled automatically; restart the game to load the character."
+                            } else {
+                                "Restart the game to load the character through CTGP-7."
+                            };
                             self.menus.toast = Some((
-                                format!("Installed or updated {} file(s) from {name} in {location}. The content takes effect the next time the game starts.", report.installed.len()),
+                                format!("Installed or updated {} file(s) from {name} in {location}. {next_step}", report.installed.len()),
                                 Instant::now(),
                             ));
                         }
@@ -1740,6 +1767,17 @@ impl App {
                     }
                 }
             }
+            Action::Enable3gxPlugins => {
+                let plugin_available = self.data_dir.as_deref()
+                    .is_some_and(zakuro_core::mods::ctgp_plugin_available);
+                if !plugin_available {
+                    self.menus.message = Some("CTGP-7.3gx was not found in the application's SD-card data folder. Install the complete CTGP-7 resources folder first.".into());
+                } else {
+                    self.settings.plugins_3gx_enabled = true;
+                    self.settings.save();
+                    self.menus.toast = Some(("Enabled 3GX plugin loading for CTGP-7. Restart Mario Kart 7 to load its character packs.".into(), Instant::now()));
+                }
+            }
             Action::OpenCtgpChpackFolder => {
                 match self.data_dir.as_deref() {
                     Some(data_dir) => {
@@ -2415,8 +2453,14 @@ impl App {
         let gamebanana_feed_loading = self.gamebanana_feed_loading;
         let gamebanana_feed_error = self.gamebanana_feed_error.clone();
         let gamebanana_installing = self.gamebanana_installing;
-        let mods_globally_enabled = self.menus.mods_game.as_ref()
-            .map(|(id, _)| self.settings.for_game(Some(*id)).mods_enabled)
+        let mods_program_id = self.menus.mods_game.as_ref().map(|(id, _)| *id);
+        let legacy_mod_present = self.data_dir.as_deref().zip(mods_program_id)
+            .is_some_and(|(data, id)| zakuro_core::mods::legacy_mod_present(data, id));
+        let ctgp_plugin_available = self.data_dir.as_deref()
+            .is_some_and(zakuro_core::mods::ctgp_plugin_available);
+        let plugins_enabled = self.settings.plugins_3gx_enabled;
+        let mods_globally_enabled = mods_program_id
+            .map(|id| self.settings.for_game(Some(id)).mods_enabled)
             .unwrap_or(self.settings.mods_enabled);
         // Never expose install, toggle, or remove actions while the runtime may be reading mod files.
         let show_mod_manager = game.is_none() && self.menus.mods_game.is_some();
@@ -2451,6 +2495,9 @@ impl App {
                     gamebanana_feed_error.as_deref(),
                     gamebanana_installing,
                     mods_globally_enabled,
+                    plugins_enabled,
+                    ctgp_plugin_available,
+                    legacy_mod_present,
                 ));
             }
             if menus.multiplayer_open {
