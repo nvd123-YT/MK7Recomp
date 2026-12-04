@@ -1806,7 +1806,8 @@ mod tests {
         system.cpu.regs[..3].copy_from_slice(&[output + 8, handle, 0x1_0001]);
         dispatch(&mut system, 0x2B);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u64(&mut system, output + 8), system.kernel.program_id);
+        let expected_program_id = system.kernel.program_id;
+        assert_eq!(read_process_svc_u64(&mut system, output + 8), expected_program_id);
 
         system.memory.write_bytes(output + 16, &[0xAA; 8]);
         system.cpu.regs[..3].copy_from_slice(&[output + 16, handle, 0x1_0000]);
@@ -1852,8 +1853,10 @@ mod tests {
         dispatch(&mut system, 0x66);
         assert_eq!(system.cpu.regs[0], 0);
         assert_eq!(read_process_svc_u32(&mut system, output), 2);
-        assert_eq!(read_process_svc_u32(&mut system, output + 4), system.kernel.thread(first).guest_id);
-        assert_eq!(read_process_svc_u32(&mut system, output + 8), system.kernel.thread(second).guest_id);
+        let first_guest_thread_id = system.kernel.thread(first).guest_id;
+        let second_guest_thread_id = system.kernel.thread(second).guest_id;
+        assert_eq!(read_process_svc_u32(&mut system, output + 4), first_guest_thread_id);
+        assert_eq!(read_process_svc_u32(&mut system, output + 8), second_guest_thread_id);
 
         system.cpu.regs[..4].copy_from_slice(&[output, output + 4, 0, process_handle]);
         dispatch(&mut system, 0x66);
