@@ -1769,13 +1769,13 @@ mod tests {
         address
     }
 
-    fn read_process_svc_u32(system: &System, address: u32) -> u32 {
+    fn read_process_svc_u32(system: &mut System, address: u32) -> u32 {
         let mut bytes = [0u8; 4];
         system.memory.read_bytes(address, &mut bytes);
         u32::from_le_bytes(bytes)
     }
 
-    fn read_process_svc_u64(system: &System, address: u32) -> u64 {
+    fn read_process_svc_u64(system: &mut System, address: u32) -> u64 {
         let mut bytes = [0u8; 8];
         system.memory.read_bytes(address, &mut bytes);
         u64::from_le_bytes(bytes)
@@ -1795,24 +1795,24 @@ mod tests {
         system.cpu.regs[..2].copy_from_slice(&[output, process_id]);
         dispatch(&mut system, 0x33);
         assert_eq!(system.cpu.regs[0], 0);
-        let handle = read_process_svc_u32(&system, output);
+        let handle = read_process_svc_u32(&mut system, output);
         assert!(is_process_handle(&mut system, handle));
 
         system.cpu.regs[..2].copy_from_slice(&[output + 4, handle]);
         dispatch(&mut system, 0x35);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u32(&system, output + 4), process_id);
+        assert_eq!(read_process_svc_u32(&mut system, output + 4), process_id);
 
         system.cpu.regs[..3].copy_from_slice(&[output + 8, handle, 0x1_0001]);
         dispatch(&mut system, 0x2B);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u64(&system, output + 8), system.kernel.program_id);
+        assert_eq!(read_process_svc_u64(&mut system, output + 8), system.kernel.program_id);
 
         system.memory.write_bytes(output + 16, &[0xAA; 8]);
         system.cpu.regs[..3].copy_from_slice(&[output + 16, handle, 0x1_0000]);
         dispatch(&mut system, 0x2B);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u64(&system, output + 16), 0);
+        assert_eq!(read_process_svc_u64(&mut system, output + 16), 0);
     }
 
     #[test]
@@ -1824,13 +1824,13 @@ mod tests {
         system.cpu.regs[..3].copy_from_slice(&[output, output + 4, 0x40]);
         dispatch(&mut system, 0x65);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u32(&system, output), 1);
-        assert_eq!(read_process_svc_u32(&system, output + 4), process_id);
+        assert_eq!(read_process_svc_u32(&mut system, output), 1);
+        assert_eq!(read_process_svc_u32(&mut system, output + 4), process_id);
 
         system.cpu.regs[..3].copy_from_slice(&[output, output + 4, 0]);
         dispatch(&mut system, 0x65);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u32(&system, output), 0);
+        assert_eq!(read_process_svc_u32(&mut system, output), 0);
     }
 
     #[test]
@@ -1846,19 +1846,19 @@ mod tests {
         system.cpu.regs[..2].copy_from_slice(&[output + 0x40, process_id]);
         dispatch(&mut system, 0x33);
         assert_eq!(system.cpu.regs[0], 0);
-        let process_handle = read_process_svc_u32(&system, output + 0x40);
+        let process_handle = read_process_svc_u32(&mut system, output + 0x40);
 
         system.cpu.regs[..4].copy_from_slice(&[output, output + 4, 16, process_handle]);
         dispatch(&mut system, 0x66);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u32(&system, output), 2);
-        assert_eq!(read_process_svc_u32(&system, output + 4), system.kernel.thread(first).guest_id);
-        assert_eq!(read_process_svc_u32(&system, output + 8), system.kernel.thread(second).guest_id);
+        assert_eq!(read_process_svc_u32(&mut system, output), 2);
+        assert_eq!(read_process_svc_u32(&mut system, output + 4), system.kernel.thread(first).guest_id);
+        assert_eq!(read_process_svc_u32(&mut system, output + 8), system.kernel.thread(second).guest_id);
 
         system.cpu.regs[..4].copy_from_slice(&[output, output + 4, 0, process_handle]);
         dispatch(&mut system, 0x66);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u32(&system, output), 0);
+        assert_eq!(read_process_svc_u32(&mut system, output), 0);
     }
 
     #[test]
@@ -1880,29 +1880,29 @@ mod tests {
         system.cpu.regs[..2].copy_from_slice(&[output + 0x40, process_id]);
         dispatch(&mut system, 0x33);
         assert_eq!(system.cpu.regs[0], 0);
-        let process_handle = read_process_svc_u32(&system, output + 0x40);
+        let process_handle = read_process_svc_u32(&mut system, output + 0x40);
 
         system.cpu.regs[..3].copy_from_slice(&[output, process_handle, guest_thread_id]);
         dispatch(&mut system, 0x34);
         assert_eq!(system.cpu.regs[0], 0);
-        let thread_handle = read_process_svc_u32(&system, output);
+        let thread_handle = read_process_svc_u32(&mut system, output);
         let object = system.kernel.handles.resolve(thread_handle).unwrap();
         assert!(matches!(system.kernel.objects.get(object), Some(KObject::Thread(id)) if *id == thread_id));
 
         system.cpu.regs[..3].copy_from_slice(&[output + 8, thread_handle, 0x1_0000]);
         dispatch(&mut system, 0x2C);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u64(&system, output + 8), u64::from(expected_tls));
+        assert_eq!(read_process_svc_u64(&mut system, output + 8), u64::from(expected_tls));
 
         system.cpu.regs[..2].copy_from_slice(&[output + 16, thread_handle]);
         dispatch(&mut system, 0x36);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u32(&system, output + 16), process_id);
+        assert_eq!(read_process_svc_u32(&mut system, output + 16), process_id);
 
         system.cpu.regs[..2].copy_from_slice(&[output + 20, thread_handle]);
         dispatch(&mut system, 0x37);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u32(&system, output + 20), guest_thread_id);
+        assert_eq!(read_process_svc_u32(&mut system, output + 20), guest_thread_id);
     }
 
     #[test]
@@ -1987,7 +1987,7 @@ mod tests {
         system.cpu.regs[..2].copy_from_slice(&[output, system.kernel.process_id]);
         dispatch(&mut system, 0x33);
         assert_eq!(system.cpu.regs[0], 0);
-        let handle = read_process_svc_u32(&system, output);
+        let handle = read_process_svc_u32(&mut system, output);
 
         for (kind, expected) in [
             (0x1_0001, PROGRAM_ID),
@@ -1999,7 +1999,7 @@ mod tests {
             dispatch(&mut system, 0x2B);
             assert_eq!(system.cpu.regs[0], 0);
             assert_eq!(
-                read_process_svc_u64(&system, output + 8),
+                read_process_svc_u64(&mut system, output + 8),
                 expected,
                 "Luma process-info type 0x{kind:X}"
             );
@@ -2084,7 +2084,7 @@ mod tests {
         dispatch(&mut system, 0x2A);
 
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(read_process_svc_u64(&system, output), 2, "CTGP-7 expects the Azahar compatibility identifier");
+        assert_eq!(read_process_svc_u64(&mut system, output), 2, "CTGP-7 expects the Azahar compatibility identifier");
     }
 
     #[test]
@@ -2094,16 +2094,16 @@ mod tests {
 
         system.cpu.regs[..3].copy_from_slice(&[output, 0x0002_0000, 1]);
         dispatch(&mut system, 0x2A);
-        let first = read_process_svc_u64(&system, output);
+        let first = read_process_svc_u64(&mut system, output);
 
         system.cpu.regs[..3].copy_from_slice(&[output, 0x0002_0000, 1]);
         dispatch(&mut system, 0x2A);
-        let second = read_process_svc_u64(&system, output);
+        let second = read_process_svc_u64(&mut system, output);
         assert!(second >= first);
 
         system.cpu.regs[..3].copy_from_slice(&[output, 0x0002_0000, 2]);
         dispatch(&mut system, 0x2A);
-        assert_eq!(read_process_svc_u64(&system, output), 100);
+        assert_eq!(read_process_svc_u64(&mut system, output), 100);
     }
 
     #[test]
