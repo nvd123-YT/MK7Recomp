@@ -46,6 +46,8 @@ struct SocketEntry {
     accepted: VecDeque<(TcpStream, SocketAddr)>,
     first_send_logged: bool,
     first_receive_logged: bool,
+    prudp_outgoing_logged: u8,
+    prudp_incoming_logged: u8,
 }
 
 impl SocketEntry {
@@ -56,6 +58,8 @@ impl SocketEntry {
             accepted: VecDeque::new(),
             first_send_logged: false,
             first_receive_logged: false,
+            prudp_outgoing_logged: 0,
+            prudp_incoming_logged: 0,
         }
     }
 
@@ -105,6 +109,42 @@ impl SocState {
         self.initialized = false;
         self.next_socket = 3;
     }
+}
+
+/// Return header-only PRUDP diagnostics. Packet payloads contain encrypted
+/// authentication/session material and are deliberately never logged.
+fn prudp_header_summary(bytes: &[u8]) -> String {
+    if bytes.len() < 12 {
+        return format!("non-PRUDP/truncated datagram ({} bytes)", bytes.len());
+    }
+
+    let source = bytes[0];
+    let destination = bytes[1];
+    let type_flags = u16::from_le_bytes([bytes[2], bytes[3]]);
+    let packet_type = (type_flags & 0x0F) as u8;
+    let flags = (type_flags >> 4) as u8;
+    let source_type = source >> 4;
+    let destination_type = destination >> 4;
+    let packet_name = match packet_type {
+        0 => "SYN",
+        1 => "CONNECT",
+        2 => "DATA",
+        3 => "DISCONNECT",
+        _ => "UNKNOWN",
+    };
+    let packet_id = u16::from_le_bytes([bytes[9], bytes[10]]);
+    let fragment = if packet_type == 2 && bytes.len() > 11 {
+        format!(" fragment={}", bytes[11])
+    } else {
+        String::new()
+    };
+    format!(
+        "{packet_name} stream={source_type} source_port={} destination_port={} destination_stream={destination_type} flags=0x{flags:02X} session={} packet={packet_id}{fragment} datagram_bytes={}",
+        source & 0x0F,
+        destination & 0x0F,
+        bytes[4],
+        bytes.len()
+    )
 }
 
 /// Handles the commands exposed by libctru's soc:U service.
@@ -685,6 +725,7 @@ fn send_data(
         };
     }
     let first_send_logged = &mut entry.first_send_logged;
+    let prudp_outgoing_logged = &mut entry.prudp_outgoing_logged;
     match &mut entry.socket {
         HostSocket::UdpUnbound => unreachable!("UDP-unbound socket was materialized above"),
         HostSocket::Udp { socket, peer } => {
@@ -701,6 +742,17 @@ fn send_data(
                             destination
                         );
                         *first_send_logged = true;
+                    }
+                    if provider == NetworkProvider::Pretendo
+                        && *prudp_outgoing_logged < 12
+                    {
+                        *prudp_outgoing_logged += 1;
+                        log::info!(
+                            "soc:U Pretendo UDP packet #{} to {}: {}",
+                            *prudp_outgoing_logged,
+                            destination,
+                            prudp_header_summary(payload)
+                        );
                     }
                     sent as i32
                 }
@@ -841,6 +893,7 @@ fn receive(system: &mut System, buffer: &CommandBuffer, command: u16, id: u32, l
         Some(entry) => {
             entry.update();
             let first_receive_logged = &mut entry.first_receive_logged;
+            let prudp_incoming_logged = &mut entry.prudp_incoming_logged;
             let provider = system.config.network_provider;
             let blocking = !entry.nonblocking && flags & 4 == 0;
             let peek = flags & 2 != 0;
@@ -855,6 +908,17 @@ fn receive(system: &mut System, buffer: &CommandBuffer, command: u16, id: u32, l
                                 address
                             );
                             *first_receive_logged = true;
+                        }
+                        if provider == NetworkProvider::Pretendo
+                            && size > 0 && *prudp_incoming_logged < 12
+                        {
+                            *prudp_incoming_logged += 1;
+                            log::info!(
+                                "soc:U Pretendo UDP packet #{} from {}: {}",
+                                *prudp_incoming_logged,
+                                address,
+                                prudp_header_summary(&payload[..size])
+                            );
                         }
                         (size, Some(address))
                     })
@@ -1458,6 +1522,7 @@ fn receive_other(system: &mut System, buffer: &CommandBuffer, header: Header) {
         Some(entry) => {
             entry.update();
             let first_receive_logged = &mut entry.first_receive_logged;
+            let prudp_incoming_logged = &mut entry.prudp_incoming_logged;
             let blocking = !entry.nonblocking && flags & 4 == 0;
             let peek = flags & 2 != 0;
             let mut bytes = vec![0; capacity];
@@ -1469,6 +1534,17 @@ fn receive_other(system: &mut System, buffer: &CommandBuffer, header: Header) {
                         {
                             log::info!("soc:U Pretendo first mapped UDP receive: {} bytes from {}", size, address);
                             *first_receive_logged = true;
+                        }
+                        if system.config.network_provider == NetworkProvider::Pretendo
+                            && size > 0 && *prudp_incoming_logged < 12
+                        {
+                            *prudp_incoming_logged += 1;
+                            log::info!(
+                                "soc:U Pretendo mapped UDP packet #{} from {}: {}",
+                                *prudp_incoming_logged,
+                                address,
+                                prudp_header_summary(&bytes[..size])
+                            );
                         }
                         bytes.truncate(size);
                         (bytes, address_bytes(address))
