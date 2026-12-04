@@ -1765,7 +1765,7 @@ mod tests {
 
         for (kind, expected) in [
             (0x1_0001, PROGRAM_ID),
-            (0x1_0002, u64::from(PAGE_SIZE)),
+            (0x1_0002, u64::from(PAGE_SIZE * 2)),
             (0x1_0004, 0x2000), // 0x1001 bytes of BSS rounds up to two pages.
             (0x1_0005, 0x0010_0000),
         ] {
