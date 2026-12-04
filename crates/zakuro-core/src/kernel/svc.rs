@@ -1231,8 +1231,11 @@ fn get_process_info(system: &mut System) {
         0x1_0006 => system.title.as_ref().map_or(0, |title| u64::from(title.exheader.rodata.address)),
         0x1_0007 => system.title.as_ref().map_or(0, |title| u64::from(title.exheader.data.address)),
         _ => {
-            log::debug!("svcGetProcessInfo(handle=0x{handle:08X}, type={kind}) is not implemented");
-            0
+            log::debug!("svcGetProcessInfo(handle=0x{handle:08X}, type=0x{kind:08X}) is not implemented");
+            system.cpu.regs[0] = errors::INVALID_ENUM_VALUE.0;
+            system.cpu.regs[1] = 0;
+            system.cpu.regs[2] = 0;
+            return;
         }
     };
     if matches!(kind, 0x1_0004 | 0x1_0005 | 0x1_0007) {
@@ -1340,6 +1343,9 @@ fn map_process_memory_ex(system: &mut System) {
     } else {
         0
     };
+    log::info!(
+        "svcMapProcessMemoryEx: dst_handle=0x{destination_process:08X} dst=0x{destination_address:08X} src_handle=0x{source_process:08X} src=0x{source_address:08X} size=0x{requested_size:X} flags=0x{flags:X}"
+    );
 
     if !is_process_handle(system, destination_process) {
         system.cpu.regs[0] = invalid_handle(system, destination_process, "svcMapProcessMemoryEx destination");
@@ -1429,6 +1435,7 @@ fn map_process_memory_ex(system: &mut System) {
         );
     }
     system.cpu.regs[0] = 0;
+    log::info!("svcMapProcessMemoryEx: mapped 0x{size:X} bytes across {} source fragments", aliases.len());
 }
 
 /// Luma svcUnmapProcessMemoryEx, r0 = process handle, r1 = address, r2 = size.
