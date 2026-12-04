@@ -526,14 +526,18 @@ fn set_thread_priority(system: &mut System) {
 }
 
 fn get_thread_id(system: &mut System) {
+    let output = system.cpu.regs[0];
     let handle = system.cpu.regs[1];
-    match resolve_thread(system, handle) {
-        Some(id) => {
-            system.cpu.regs[0] = 0;
-            system.cpu.regs[1] = system.kernel.thread(id).guest_id;
-        }
-        None => system.cpu.regs[0] = invalid_handle(system, handle, "svcGetThreadId"),
+    let Some(id) = resolve_thread(system, handle) else {
+        system.cpu.regs[0] = invalid_handle(system, handle, "svcGetThreadId");
+        return;
+    };
+    let guest_id = system.kernel.thread(id).guest_id;
+    if !write_process_output(system, output, &guest_id.to_le_bytes()) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
     }
+    system.cpu.regs[0] = 0;
 }
 
 fn resolve_thread(system: &mut System, handle: u32) -> Option<super::thread::ThreadId> {
@@ -1097,35 +1101,21 @@ fn host_tick() -> u64 {
 
 /// svcGetSystemInfo, r1 = type, r2 = parameter.
 fn get_system_info(system: &mut System) {
+    let output = system.cpu.regs[0];
     let kind = system.cpu.regs[1];
     let param = system.cpu.regs[2];
     let mut result = 0;
     let value: u64 = match (kind, param) {
-        // svcGetSystemInfo(REGION_MEMORY_USAGE, region), where 0 is all
-        // FCRAM, then APPLICATION, SYSTEM and BASE are 1, 2 and 3.
         (0, 0) => {
             system.memory.phys.region_used(crate::memory::MemoryRegion::Application) as u64
                 + system.memory.phys.region_used(crate::memory::MemoryRegion::System) as u64
                 + system.memory.phys.region_used(crate::memory::MemoryRegion::Base) as u64
         }
-        (0, 1) => system
-            .memory
-            .phys
-            .region_used(crate::memory::MemoryRegion::Application) as u64,
-        (0, 2) => system
-            .memory
-            .phys
-            .region_used(crate::memory::MemoryRegion::System) as u64,
-        (0, 3) => system
-            .memory
-            .phys
-            .region_used(crate::memory::MemoryRegion::Base) as u64,
+        (0, 1) => system.memory.phys.region_used(crate::memory::MemoryRegion::Application) as u64,
+        (0, 2) => system.memory.phys.region_used(crate::memory::MemoryRegion::System) as u64,
+        (0, 3) => system.memory.phys.region_used(crate::memory::MemoryRegion::Base) as u64,
         (2, 0) => system.kernel.live_thread_count() as u64,
-        // Five core processes are launched directly by the native kernel.
         (26, _) => 5,
-        // Luma CFW information queried by homebrew, including CTGP-7.
-        // Match Azahar: 0x80 reports the application region size and 0x201
-        // reports whether the configured system is a New 3DS.
         (0x0001_0000, 0x80) => {
             u64::from(system.memory.phys.region_size(crate::memory::MemoryRegion::Application))
         }
@@ -1136,8 +1126,6 @@ fn get_system_info(system: &mut System) {
             }
             0
         }
-        // Citra/Azahar extension used by CTGP-7 and other homebrew.
-        // 2 identifies the Azahar-compatible runtime; upstream Citra reports 1.
         (0x0002_0000, 0) => {
             log::info!("svcGetSystemInfo: reporting Azahar-compatible identifier 2 for CTGP-7");
             2
@@ -1149,9 +1137,12 @@ fn get_system_info(system: &mut System) {
             0
         }
     };
+
+    if !write_process_output(system, output, &value.to_le_bytes()) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
     system.cpu.regs[0] = result;
-    system.cpu.regs[1] = value as u32;
-    system.cpu.regs[2] = (value >> 32) as u32;
 }
 
 /// Size of the process RW region as exposed by Azahar/Citra. The exheader
@@ -1197,10 +1188,19 @@ fn process_output_is_writable(memory: &crate::memory::Memory, address: u32, size
     true
 }
 
+fn write_process_output(system: &mut System, address: u32, bytes: &[u8]) -> bool {
+    if !process_output_is_writable(&system.memory, address, bytes.len()) {
+        return false;
+    }
+    system.memory.write_bytes(address, bytes);
+    true
+}
+
 /// svcGetProcessInfo(r0 = output pointer, r1 = process handle, r2 = type).
 /// The 64-bit result is returned in r1:r2; libctru/Luma's wrapper stores it
 /// through the output pointer after the SVC returns.
 fn get_process_info(system: &mut System) {
+    let output = system.cpu.regs[0];
     let handle = system.cpu.regs[1];
     let kind = system.cpu.regs[2];
     if !is_process_handle(system, handle) {
@@ -1239,22 +1239,23 @@ fn get_process_info(system: &mut System) {
         _ => {
             log::debug!("svcGetProcessInfo(handle=0x{handle:08X}, type=0x{kind:08X}) is not implemented");
             system.cpu.regs[0] = errors::INVALID_ENUM_VALUE.0;
-            system.cpu.regs[1] = 0;
-            system.cpu.regs[2] = 0;
             return;
         }
     };
     if matches!(kind, 0x1_0004 | 0x1_0005 | 0x1_0007) {
         log::info!("CTGP diagnostic: svcGetProcessInfo(type=0x{kind:08X}) -> 0x{value:016X}");
     }
+    if !write_process_output(system, output, &value.to_le_bytes()) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
     system.cpu.regs[0] = 0;
-    system.cpu.regs[1] = value as u32;
-    system.cpu.regs[2] = (value >> 32) as u32;
 }
 
 /// svcGetThreadInfo(r0 = output pointer, r1 = thread handle, r2 = type).
 /// Citra/Azahar's Luma-compatible type 0x10000 returns the thread TLS address.
 fn get_thread_info(system: &mut System) {
+    let output = system.cpu.regs[0];
     let handle = system.cpu.regs[1];
     let kind = system.cpu.regs[2];
     let Some(thread_id) = resolve_thread(system, handle) else {
@@ -1267,14 +1268,14 @@ fn get_thread_info(system: &mut System) {
         _ => {
             log::debug!("svcGetThreadInfo(handle=0x{handle:08X}, type=0x{kind:08X}) is not implemented");
             system.cpu.regs[0] = errors::INVALID_ENUM_VALUE.0;
-            system.cpu.regs[1] = 0;
-            system.cpu.regs[2] = 0;
             return;
         }
     };
+    if !write_process_output(system, output, &value.to_le_bytes()) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
     system.cpu.regs[0] = 0;
-    system.cpu.regs[1] = value as u32;
-    system.cpu.regs[2] = (value >> 32) as u32;
 }
 
 /// Citra/Azahar's extension SVC used by CTGP-7 to set emulation speed.
@@ -1306,36 +1307,49 @@ fn kernel_set_state(system: &mut System) {
 /// svcGetProcessId(r0 = output pointer, r1 = process handle).
 /// The result is returned in r1 for the guest wrapper to store through r0.
 fn get_process_id(system: &mut System) {
+    let output = system.cpu.regs[0];
     let handle = system.cpu.regs[1];
     if !is_process_handle(system, handle) {
         system.cpu.regs[0] = invalid_handle(system, handle, "svcGetProcessId");
         return;
     }
+    let process_id = system.kernel.process_id;
+    if !write_process_output(system, output, &process_id.to_le_bytes()) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
     system.cpu.regs[0] = 0;
-    system.cpu.regs[1] = system.kernel.process_id;
-    system.cpu.regs[2] = 0;
 }
 
 /// svcGetProcessIdOfThread(r0 = output pointer, r1 = thread handle).
 /// All guest threads belong to this runtime's single emulated process.
 fn get_process_id_of_thread(system: &mut System) {
+    let output = system.cpu.regs[0];
     let handle = system.cpu.regs[1];
     if resolve_thread(system, handle).is_none() {
         system.cpu.regs[0] = invalid_handle(system, handle, "svcGetProcessIdOfThread");
         return;
     }
+    let process_id = system.kernel.process_id;
+    if !write_process_output(system, output, &process_id.to_le_bytes()) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
     system.cpu.regs[0] = 0;
-    system.cpu.regs[1] = system.kernel.process_id;
-    system.cpu.regs[2] = 0;
 }
 
 /// svcOpenProcess(r0 = output pointer, r1 = process ID).
 /// The handle is returned in r1 for the guest wrapper to store through r0.
 fn open_process(system: &mut System) {
+    let output = system.cpu.regs[0];
     let process_id = system.cpu.regs[1];
     if process_id != system.kernel.process_id {
         log::warn!("svcOpenProcess: process 0x{process_id:08X} does not exist");
         system.cpu.regs[0] = PROCESS_NOT_FOUND;
+        return;
+    }
+    if !process_output_is_writable(&system.memory, output, 4) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
         return;
     }
     let object = system.kernel.process_object();
@@ -1343,13 +1357,14 @@ fn open_process(system: &mut System) {
         .kernel
         .handles
         .create(&mut system.kernel.objects, object, "Process");
+    system.memory.write_bytes(output, &handle.to_le_bytes());
     system.cpu.regs[0] = 0;
-    system.cpu.regs[1] = handle;
 }
 
 /// svcOpenThread(r0 = output pointer, r1 = process handle, r2 = guest thread ID).
 /// Handles are stable per kernel thread, just as they are for svcCreateThread.
 fn open_thread(system: &mut System) {
+    let output = system.cpu.regs[0];
     let process = system.cpu.regs[1];
     let guest_thread_id = system.cpu.regs[2];
     if process == 0 {
@@ -1371,15 +1386,20 @@ fn open_thread(system: &mut System) {
         system.cpu.regs[0] = THREAD_NOT_FOUND;
         return;
     };
+    if !process_output_is_writable(&system.memory, output, 4) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
     let handle = system.kernel.thread_handle(thread_id);
+    system.memory.write_bytes(output, &handle.to_le_bytes());
     system.cpu.regs[0] = 0;
-    system.cpu.regs[1] = handle;
 }
 
 /// svcGetProcessList(r0 = count output pointer, r1 = PID array, r2 = max IDs).
 /// libctru's SVC wrapper stores the returned count from r1 through r0 after
 /// the SVC returns; the kernel fills the caller's PID array in place.
 fn get_process_list(system: &mut System) {
+    let count_output = system.cpu.regs[0];
     let ids_output = system.cpu.regs[1];
     let max_count = system.cpu.regs[2] as i32;
     if max_count < 0 {
@@ -1387,24 +1407,29 @@ fn get_process_list(system: &mut System) {
         return;
     }
 
-    let count: i32 = if max_count > 0 { 1 } else { 0 };
+    let count: u32 = u32::from(max_count > 0);
+    if !process_output_is_writable(&system.memory, count_output, 4) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
+    if count > 0 && !process_output_is_writable(&system.memory, ids_output, 4) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
+
     if count > 0 {
-        if !process_output_is_writable(&system.memory, ids_output, 4) {
-            system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
-            return;
-        }
         let process_id = system.kernel.process_id;
         system.memory.write_bytes(ids_output, &process_id.to_le_bytes());
     }
-
+    system.memory.write_bytes(count_output, &count.to_le_bytes());
     system.cpu.regs[0] = 0;
-    system.cpu.regs[1] = count as u32;
 }
 
 /// svcGetThreadList(r0 = count output pointer, r1 = thread ID array,
 /// r2 = maximum IDs, r3 = process handle). As with GetProcessList, libctru's
 /// wrapper stores the returned count from r1 through r0 after the SVC.
 fn get_thread_list(system: &mut System) {
+    let count_output = system.cpu.regs[0];
     let ids_output = system.cpu.regs[1];
     let max_count = system.cpu.regs[2] as i32;
     let process = system.cpu.regs[3];
@@ -1430,20 +1455,25 @@ fn get_thread_list(system: &mut System) {
         system.cpu.regs[0] = errors::OUT_OF_RANGE.0;
         return;
     };
+    if !process_output_is_writable(&system.memory, count_output, 4) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
+    if byte_count > 0 && !process_output_is_writable(&system.memory, ids_output, byte_count) {
+        system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+        return;
+    }
+
     if byte_count > 0 {
-        if !process_output_is_writable(&system.memory, ids_output, byte_count) {
-            system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
-            return;
-        }
         let mut bytes = Vec::with_capacity(byte_count);
         for id in &thread_ids {
             bytes.extend_from_slice(&id.to_le_bytes());
         }
         system.memory.write_bytes(ids_output, &bytes);
     }
-
+    let written = thread_ids.len() as u32;
+    system.memory.write_bytes(count_output, &written.to_le_bytes());
     system.cpu.regs[0] = 0;
-    system.cpu.regs[1] = thread_ids.len() as u32;
 }
 
 /// Luma svcMapProcessMemoryEx. Its custom ABI puts the first four arguments
@@ -1741,71 +1771,72 @@ mod tests {
         address
     }
 
-
-    #[test]
-    fn process_svc_opens_process_and_returns_luma_process_metadata() {
-        let mut system = System::new(crate::Config::default());
-        let process_id = system.kernel.process_id;
-
-        system.cpu.regs[0] = 0x0030_0000;
-        system.cpu.regs[1] = process_id.wrapping_add(1);
-        dispatch(&mut system, 0x33);
-        assert_eq!(system.cpu.regs[0], PROCESS_NOT_FOUND);
-
-        system.cpu.regs[0] = 0x0030_0000;
-        system.cpu.regs[1] = process_id;
-        dispatch(&mut system, 0x33);
-        assert_eq!(system.cpu.regs[0], 0);
-        let handle = system.cpu.regs[1];
-        assert!(is_process_handle(&mut system, handle));
-
-        system.cpu.regs[0] = 0x0030_0004;
-        system.cpu.regs[1] = handle;
-        dispatch(&mut system, 0x35);
-        assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(system.cpu.regs[1], process_id);
-
-        system.cpu.regs[0] = 0x0030_0008;
-        system.cpu.regs[1] = handle;
-        system.cpu.regs[2] = 0x1_0001;
-        dispatch(&mut system, 0x2B);
-        assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(
-            u64::from(system.cpu.regs[1]) | (u64::from(system.cpu.regs[2]) << 32),
-            system.kernel.program_id
-        );
+    fn read_process_svc_u32(system: &System, address: u32) -> u32 {
+        let mut bytes = [0u8; 4];
+        system.memory.read_bytes(address, &mut bytes);
+        u32::from_le_bytes(bytes)
     }
 
+    fn read_process_svc_u64(system: &System, address: u32) -> u64 {
+        let mut bytes = [0u8; 8];
+        system.memory.read_bytes(address, &mut bytes);
+        u64::from_le_bytes(bytes)
+    }
+
+
     #[test]
-    fn get_process_list_returns_pid_array_and_count_in_r1() {
+    fn process_svc_uses_luma_pointer_outputs_for_process_metadata() {
         let mut system = System::new(crate::Config::default());
         let output = map_process_svc_output(&mut system);
         let process_id = system.kernel.process_id;
 
-        // The SVC returns the count in r1 and fills the ID array in place.
+        system.cpu.regs[..2].copy_from_slice(&[output, process_id.wrapping_add(1)]);
+        dispatch(&mut system, 0x33);
+        assert_eq!(system.cpu.regs[0], PROCESS_NOT_FOUND);
+
+        system.cpu.regs[..2].copy_from_slice(&[output, process_id]);
+        dispatch(&mut system, 0x33);
+        assert_eq!(system.cpu.regs[0], 0);
+        let handle = read_process_svc_u32(&system, output);
+        assert!(is_process_handle(&mut system, handle));
+
+        system.cpu.regs[..2].copy_from_slice(&[output + 4, handle]);
+        dispatch(&mut system, 0x35);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert_eq!(read_process_svc_u32(&system, output + 4), process_id);
+
+        system.cpu.regs[..3].copy_from_slice(&[output + 8, handle, 0x1_0001]);
+        dispatch(&mut system, 0x2B);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert_eq!(read_process_svc_u64(&system, output + 8), system.kernel.program_id);
+
+        system.memory.write_bytes(output + 16, &[0xAA; 8]);
+        system.cpu.regs[..3].copy_from_slice(&[output + 16, handle, 0x1_0000]);
+        dispatch(&mut system, 0x2B);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert_eq!(read_process_svc_u64(&system, output + 16), 0);
+    }
+
+#[test]
+    fn get_process_list_writes_pid_array_and_count_through_guest_pointers() {
+        let mut system = System::new(crate::Config::default());
+        let output = map_process_svc_output(&mut system);
+        let process_id = system.kernel.process_id;
+
         system.cpu.regs[..3].copy_from_slice(&[output, output + 4, 0x40]);
         dispatch(&mut system, 0x65);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(system.cpu.regs[1], 1);
-        let mut id_bytes = [0u8; 4];
-        system.memory.read_bytes(output + 4, &mut id_bytes);
-        assert_eq!(u32::from_le_bytes(id_bytes), process_id);
+        assert_eq!(read_process_svc_u32(&system, output), 1);
+        assert_eq!(read_process_svc_u32(&system, output + 4), process_id);
 
-        // libctru's wrapper stores r1 through the count pointer after return.
-        system.memory.write_bytes(output, &system.cpu.regs[1].to_le_bytes());
-        let mut count_bytes = [0u8; 4];
-        system.memory.read_bytes(output, &mut count_bytes);
-        assert_eq!(u32::from_le_bytes(count_bytes), 1);
-
-        // No IDs are returned for a zero-capacity request.
         system.cpu.regs[..3].copy_from_slice(&[output, output + 4, 0]);
         dispatch(&mut system, 0x65);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(system.cpu.regs[1], 0);
+        assert_eq!(read_process_svc_u32(&system, output), 0);
     }
 
-    #[test]
-    fn get_thread_list_returns_live_thread_ids_and_count_in_r1() {
+#[test]
+    fn get_thread_list_writes_live_ids_and_count_through_guest_pointers() {
         let mut system = System::new(crate::Config::default());
         let output = map_process_svc_output(&mut system);
         let first = system.kernel.create_thread("main", 0x0010_0000, 0x0030_0000, 0, 0x18, 0);
@@ -1814,32 +1845,26 @@ mod tests {
         system.kernel.thread_mut(dead).status = ThreadStatus::Dead;
 
         let process_id = system.kernel.process_id;
-        system.cpu.regs[0] = output;
-        system.cpu.regs[1] = process_id;
+        system.cpu.regs[..2].copy_from_slice(&[output + 0x40, process_id]);
         dispatch(&mut system, 0x33);
         assert_eq!(system.cpu.regs[0], 0);
-        let process_handle = system.cpu.regs[1];
+        let process_handle = read_process_svc_u32(&system, output + 0x40);
 
-        // The kernel fills the ID array and returns the number copied in r1.
         system.cpu.regs[..4].copy_from_slice(&[output, output + 4, 16, process_handle]);
         dispatch(&mut system, 0x66);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(system.cpu.regs[1], 2);
+        assert_eq!(read_process_svc_u32(&system, output), 2);
+        assert_eq!(read_process_svc_u32(&system, output + 4), system.kernel.thread(first).guest_id);
+        assert_eq!(read_process_svc_u32(&system, output + 8), system.kernel.thread(second).guest_id);
 
-        let mut bytes = [0u8; 8];
-        system.memory.read_bytes(output + 4, &mut bytes);
-        assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), system.kernel.thread(first).guest_id);
-        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), system.kernel.thread(second).guest_id);
-
-        // A zero-capacity call succeeds and reports that it copied no IDs.
         system.cpu.regs[..4].copy_from_slice(&[output, output + 4, 0, process_handle]);
         dispatch(&mut system, 0x66);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(system.cpu.regs[1], 0);
+        assert_eq!(read_process_svc_u32(&system, output), 0);
     }
 
-    #[test]
-    fn open_thread_and_thread_metadata_match_luma_process_svc_abi() {
+#[test]
+    fn open_thread_and_thread_metadata_use_guest_output_pointers() {
         let mut system = System::new(crate::Config::default());
         let output = map_process_svc_output(&mut system);
         let thread_id = system.kernel.create_thread(
@@ -1854,28 +1879,35 @@ mod tests {
         let expected_tls = system.kernel.thread(thread_id).tls;
         let process_id = system.kernel.process_id;
 
-        // OpenThread accepts the process handle and the guest-visible ID.
-        system.cpu.regs[..3].copy_from_slice(&[output, CURRENT_PROCESS, guest_thread_id]);
+        system.cpu.regs[..2].copy_from_slice(&[output + 0x40, process_id]);
+        dispatch(&mut system, 0x33);
+        assert_eq!(system.cpu.regs[0], 0);
+        let process_handle = read_process_svc_u32(&system, output + 0x40);
+
+        system.cpu.regs[..3].copy_from_slice(&[output, process_handle, guest_thread_id]);
         dispatch(&mut system, 0x34);
         assert_eq!(system.cpu.regs[0], 0);
-        let thread_handle = system.cpu.regs[1];
+        let thread_handle = read_process_svc_u32(&system, output);
         let object = system.kernel.handles.resolve(thread_handle).unwrap();
         assert!(matches!(system.kernel.objects.get(object), Some(KObject::Thread(id)) if *id == thread_id));
 
-        // GetThreadInfo(0x10000) returns the TLS address in r1:r2.
-        system.cpu.regs[..3].copy_from_slice(&[output, thread_handle, 0x1_0000]);
+        system.cpu.regs[..3].copy_from_slice(&[output + 8, thread_handle, 0x1_0000]);
         dispatch(&mut system, 0x2C);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(u64::from(system.cpu.regs[1]) | (u64::from(system.cpu.regs[2]) << 32), u64::from(expected_tls));
+        assert_eq!(read_process_svc_u64(&system, output + 8), u64::from(expected_tls));
 
-        // GetProcessIdOfThread returns the owning process ID in r1.
-        system.cpu.regs[..2].copy_from_slice(&[output, thread_handle]);
+        system.cpu.regs[..2].copy_from_slice(&[output + 16, thread_handle]);
         dispatch(&mut system, 0x36);
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(system.cpu.regs[1], process_id);
+        assert_eq!(read_process_svc_u32(&system, output + 16), process_id);
+
+        system.cpu.regs[..2].copy_from_slice(&[output + 20, thread_handle]);
+        dispatch(&mut system, 0x37);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert_eq!(read_process_svc_u32(&system, output + 20), guest_thread_id);
     }
 
-    #[test]
+#[test]
     fn map_process_memory_ex_aliases_discontiguous_executable_segments() {
         let mut system = System::new(crate::Config::default());
         let text = system.memory.phys.allocate(crate::memory::MemoryRegion::Application, PAGE_SIZE * 2).unwrap();
@@ -2031,53 +2063,52 @@ mod tests {
         ] {
             system.memory.phys.allocate(region, PAGE_SIZE).unwrap();
         }
+        let output = map_process_svc_output(&mut system);
 
-        fn query(system: &mut System, region: u32) -> u64 {
-            system.cpu.regs[1] = 0; // REGION_MEMORY_USAGE
-            system.cpu.regs[2] = region;
+        fn query(system: &mut System, output: u32, region: u32) -> u64 {
+            system.cpu.regs[..3].copy_from_slice(&[output, 0, region]);
             dispatch(system, 0x2A);
-            u64::from(system.cpu.regs[1]) | (u64::from(system.cpu.regs[2]) << 32)
+            assert_eq!(system.cpu.regs[0], 0);
+            read_process_svc_u64(system, output)
         }
 
-        assert_eq!(query(&mut system, 0), 3 * u64::from(PAGE_SIZE));
-        assert_eq!(query(&mut system, 1), u64::from(PAGE_SIZE));
-        assert_eq!(query(&mut system, 2), u64::from(PAGE_SIZE));
-        assert_eq!(query(&mut system, 3), u64::from(PAGE_SIZE));
+        assert_eq!(query(&mut system, output, 0), 3 * u64::from(PAGE_SIZE));
+        assert_eq!(query(&mut system, output, 1), u64::from(PAGE_SIZE));
+        assert_eq!(query(&mut system, output, 2), u64::from(PAGE_SIZE));
+        assert_eq!(query(&mut system, output, 3), u64::from(PAGE_SIZE));
     }
 
-    #[test]
+#[test]
     fn get_system_info_reports_azahar_compatibility_for_ctgp() {
         let mut system = System::new(crate::Config::default());
-        system.cpu.regs[1] = 0x0002_0000; // CITRA_INFORMATION
-        system.cpu.regs[2] = 0; // IS_CITRA
+        let output = map_process_svc_output(&mut system);
+        system.cpu.regs[..3].copy_from_slice(&[output, 0x0002_0000, 0]);
         dispatch(&mut system, 0x2A);
 
         assert_eq!(system.cpu.regs[0], 0);
-        assert_eq!(system.cpu.regs[1], 2, "CTGP-7 expects the Azahar compatibility identifier");
-        assert_eq!(system.cpu.regs[2], 0);
+        assert_eq!(read_process_svc_u64(&system, output), 2, "CTGP-7 expects the Azahar compatibility identifier");
     }
 
-    #[test]
+#[test]
     fn citra_host_tick_is_monotonic_and_emulation_speed_is_reported() {
         let mut system = System::new(crate::Config::default());
+        let output = map_process_svc_output(&mut system);
 
-        system.cpu.regs[1] = 0x0002_0000; // CITRA_INFORMATION
-        system.cpu.regs[2] = 1; // HOST_TICK
+        system.cpu.regs[..3].copy_from_slice(&[output, 0x0002_0000, 1]);
         dispatch(&mut system, 0x2A);
-        let first = u64::from(system.cpu.regs[1]) | (u64::from(system.cpu.regs[2]) << 32);
-        system.cpu.regs[1] = 0x0002_0000; // restore CITRA_INFORMATION after the previous result
-        system.cpu.regs[2] = 1; // restore HOST_TICK
+        let first = read_process_svc_u64(&system, output);
+
+        system.cpu.regs[..3].copy_from_slice(&[output, 0x0002_0000, 1]);
         dispatch(&mut system, 0x2A);
-        let second = u64::from(system.cpu.regs[1]) | (u64::from(system.cpu.regs[2]) << 32);
+        let second = read_process_svc_u64(&system, output);
         assert!(second >= first);
 
-        system.cpu.regs[1] = 0x0002_0000; // restore CITRA_INFORMATION after HOST_TICK
-        system.cpu.regs[2] = 2; // EMULATION_SPEED
+        system.cpu.regs[..3].copy_from_slice(&[output, 0x0002_0000, 2]);
         dispatch(&mut system, 0x2A);
-        assert_eq!(system.cpu.regs[1], 100);
+        assert_eq!(read_process_svc_u64(&system, output), 100);
     }
 
-    #[test]
+#[test]
     fn kernel_set_state_accepts_ctgp_emulation_speed_reset() {
         let mut system = System::new(crate::Config::default());
         system.cpu.regs[..3].copy_from_slice(&[0x0002_0000, 65_535, 0]);
