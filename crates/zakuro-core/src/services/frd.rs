@@ -1771,8 +1771,10 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
                 _ => None,
             };
             let event = event_handle.and_then(|handle| system.kernel.handles.resolve(handle));
+            let event_valid = event.is_some();
+            let request_pending = system.services.frd.pending_game.is_some();
             match event {
-                Some(event) if system.services.frd.pending_game.is_none() => {
+                Some(event) if !request_pending => {
                     match start_game_auth(system, server_id, &ingamesn, sdk_major, sdk_minor, event) {
                         Ok(pending) => {
                             system.services.frd.game_authentication = None;
@@ -1787,7 +1789,14 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
                         }
                     }
                 }
-                _ => buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0),
+                _ => {
+                    log::warn!(
+                        "frd:u RequestGameAuthentication rejected: completion event valid={}, another NASC LOGIN pending={}",
+                        event_valid,
+                        request_pending
+                    );
+                    buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+                }
             }
         }
         // GetGameAuthenticationData writes the 0x138-byte response structure
@@ -1831,6 +1840,12 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
             // libctru NASC_SVC_LEN is 4 characters plus NUL (5 bytes).
             let service_end = service_bytes.iter().position(|byte| *byte == 0).unwrap_or(5).min(5);
             let service_type = String::from_utf8_lossy(&service_bytes[..service_end]).to_string();
+            log::info!(
+                "frd:u RequestServiceLocator server_id=0x{server_id:08X}, service='{}', SDK={}.{} (key hash redacted)",
+                service_type,
+                sdk_major,
+                sdk_minor
+            );
 
             let process_descriptor = Descriptor::parse(buffer.get(&mut system.memory, 9));
             let event_descriptor = Descriptor::parse(buffer.get(&mut system.memory, 11));
@@ -1840,8 +1855,10 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
                 _ => None,
             };
             let event = event_handle.and_then(|handle| system.kernel.handles.resolve(handle));
+            let event_valid = event.is_some();
+            let request_pending = system.services.frd.pending_service.is_some();
             match event {
-                Some(event) if system.services.frd.pending_service.is_none() => {
+                Some(event) if !request_pending => {
                     match start_service_locator(
                         system, server_id, &key_hash, &service_type, sdk_major, sdk_minor, event
                     ) {
@@ -1858,7 +1875,14 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
                         }
                     }
                 }
-                _ => buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0),
+                _ => {
+                    log::warn!(
+                        "frd:u RequestServiceLocator rejected: completion event valid={}, another SVCLOC pending={}",
+                        event_valid,
+                        request_pending
+                    );
+                    buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+                }
             }
         }
         // GetServiceLocatorData writes the 0x198-byte response structure into
