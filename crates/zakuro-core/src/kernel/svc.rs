@@ -26,6 +26,8 @@ const MAP_PROCESS_MEMORY_EX_V2_MAGIC: u32 = 0xFFFF_FFF2;
 const MAP_PROCESS_MEMORY_EX_PRIVATE: u32 = 1;
 /// Citra/Luma OS error 0xD9001818 from svcOpenProcess for an unknown PID.
 const PROCESS_NOT_FOUND: u32 = 0xD900_1818;
+/// Citra/Luma OS error 0xD9001819 from svcOpenThread for an unknown thread.
+const THREAD_NOT_FOUND: u32 = 0xD900_1819;
 
 /// reports a handle a syscall could not resolve.
 fn invalid_handle(system: &mut System, handle: u32, what: &str) -> u32 {
@@ -41,7 +43,7 @@ fn invalid_handle(system: &mut System, handle: u32, what: &str) -> u32 {
 /// reach services, which load code, or that nothing implements stop the
 /// code, and the step runs them.
 pub fn in_place(number: u32) -> bool {
-    matches!(number, 0x02 | 0x0A..=0x0C | 0x11 | 0x13..=0x1D | 0x21..=0x25 | 0x27 | 0x28 | 0x2A | 0x2B | 0x35 | 0x37..=0x3A | 0x3D | 0x54..=0x56 | 0x65..=0x66 | 0x7C | 0x94 | 0xB3)
+    matches!(number, 0x02 | 0x0A..=0x0C | 0x11 | 0x13..=0x1D | 0x21..=0x25 | 0x27 | 0x28 | 0x2A..=0x2C | 0x34..=0x37 | 0x38..=0x3A | 0x3D | 0x54..=0x56 | 0x65..=0x66 | 0x7C | 0x94 | 0xB3)
 }
 
 /// runs one supervisor call.
@@ -94,12 +96,15 @@ pub fn dispatch(system: &mut System, number: u32) {
         0x28 => get_system_tick(system),
         0x2A => get_system_info(system),
         0x2B => get_process_info(system),
+        0x2C => get_thread_info(system),
         0x2D => connect_to_port(system),
         0x32 => send_sync_request(system),
         0x33 => open_process(system),
-        0x66 => get_thread_list(system),
+        0x34 => open_thread(system),
         0x65 => get_process_list(system),
+        0x66 => get_thread_list(system),
         0x35 => get_process_id(system),
+        0x36 => get_process_id_of_thread(system),
         0x37 => get_thread_id(system),
         0x38 => get_resource_limit(system),
         0x39 => get_resource_limit_limit_values(system),
@@ -1247,6 +1252,31 @@ fn get_process_info(system: &mut System) {
     system.cpu.regs[2] = (value >> 32) as u32;
 }
 
+/// svcGetThreadInfo(r0 = output pointer, r1 = thread handle, r2 = type).
+/// Citra/Azahar's Luma-compatible type 0x10000 returns the thread TLS address.
+fn get_thread_info(system: &mut System) {
+    let handle = system.cpu.regs[1];
+    let kind = system.cpu.regs[2];
+    let Some(thread_id) = resolve_thread(system, handle) else {
+        system.cpu.regs[0] = invalid_handle(system, handle, "svcGetThreadInfo");
+        return;
+    };
+
+    let value = match kind {
+        0x1_0000 => u64::from(system.kernel.thread(thread_id).tls),
+        _ => {
+            log::debug!("svcGetThreadInfo(handle=0x{handle:08X}, type=0x{kind:08X}) is not implemented");
+            system.cpu.regs[0] = errors::INVALID_ENUM_VALUE.0;
+            system.cpu.regs[1] = 0;
+            system.cpu.regs[2] = 0;
+            return;
+        }
+    };
+    system.cpu.regs[0] = 0;
+    system.cpu.regs[1] = value as u32;
+    system.cpu.regs[2] = (value >> 32) as u32;
+}
+
 /// Citra/Azahar's extension SVC used by CTGP-7 to set emulation speed.
 /// The emulator acknowledges the setting and records it for GetSystemInfo.
 fn kernel_set_state(system: &mut System) {
@@ -1286,6 +1316,19 @@ fn get_process_id(system: &mut System) {
     system.cpu.regs[2] = 0;
 }
 
+/// svcGetProcessIdOfThread(r0 = output pointer, r1 = thread handle).
+/// All guest threads belong to this runtime's single emulated process.
+fn get_process_id_of_thread(system: &mut System) {
+    let handle = system.cpu.regs[1];
+    if resolve_thread(system, handle).is_none() {
+        system.cpu.regs[0] = invalid_handle(system, handle, "svcGetProcessIdOfThread");
+        return;
+    }
+    system.cpu.regs[0] = 0;
+    system.cpu.regs[1] = system.kernel.process_id;
+    system.cpu.regs[2] = 0;
+}
+
 /// svcOpenProcess(r0 = output pointer, r1 = process ID).
 /// The handle is returned in r1 for the guest wrapper to store through r0.
 fn open_process(system: &mut System) {
@@ -1300,6 +1343,35 @@ fn open_process(system: &mut System) {
         .kernel
         .handles
         .create(&mut system.kernel.objects, object, "Process");
+    system.cpu.regs[0] = 0;
+    system.cpu.regs[1] = handle;
+}
+
+/// svcOpenThread(r0 = output pointer, r1 = process handle, r2 = guest thread ID).
+/// Handles are stable per kernel thread, just as they are for svcCreateThread.
+fn open_thread(system: &mut System) {
+    let process = system.cpu.regs[1];
+    let guest_thread_id = system.cpu.regs[2];
+    if process == 0 {
+        system.cpu.regs[0] = THREAD_NOT_FOUND;
+        return;
+    }
+    if !is_process_handle(system, process) {
+        system.cpu.regs[0] = invalid_handle(system, process, "svcOpenThread");
+        return;
+    }
+
+    let thread_id = system
+        .kernel
+        .threads
+        .iter()
+        .position(|thread| thread.guest_id == guest_thread_id && thread.status != ThreadStatus::Dead)
+        .map(|index| index as super::thread::ThreadId);
+    let Some(thread_id) = thread_id else {
+        system.cpu.regs[0] = THREAD_NOT_FOUND;
+        return;
+    };
+    let handle = system.kernel.thread_handle(thread_id);
     system.cpu.regs[0] = 0;
     system.cpu.regs[1] = handle;
 }
@@ -1764,6 +1836,43 @@ mod tests {
         dispatch(&mut system, 0x66);
         assert_eq!(system.cpu.regs[0], 0);
         assert_eq!(system.cpu.regs[1], 0);
+    }
+
+    #[test]
+    fn open_thread_and_thread_metadata_match_luma_process_svc_abi() {
+        let mut system = System::new(crate::Config::default());
+        let output = map_process_svc_output(&mut system);
+        let thread_id = system.kernel.create_thread(
+            "ctgp-worker",
+            0x0010_0000,
+            0x0030_0000,
+            0,
+            0x18,
+            0,
+        );
+        let guest_thread_id = system.kernel.thread(thread_id).guest_id;
+        let expected_tls = system.kernel.thread(thread_id).tls;
+        let process_id = system.kernel.process_id;
+
+        // OpenThread accepts the process handle and the guest-visible ID.
+        system.cpu.regs[..3].copy_from_slice(&[output, CURRENT_PROCESS, guest_thread_id]);
+        dispatch(&mut system, 0x34);
+        assert_eq!(system.cpu.regs[0], 0);
+        let thread_handle = system.cpu.regs[1];
+        let object = system.kernel.handles.resolve(thread_handle).unwrap();
+        assert!(matches!(system.kernel.objects.get(object), Some(KObject::Thread(id)) if *id == thread_id));
+
+        // GetThreadInfo(0x10000) returns the TLS address in r1:r2.
+        system.cpu.regs[..3].copy_from_slice(&[output, thread_handle, 0x1_0000]);
+        dispatch(&mut system, 0x2C);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert_eq!(u64::from(system.cpu.regs[1]) | (u64::from(system.cpu.regs[2]) << 32), u64::from(expected_tls));
+
+        // GetProcessIdOfThread returns the owning process ID in r1.
+        system.cpu.regs[..2].copy_from_slice(&[output, thread_handle]);
+        dispatch(&mut system, 0x36);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert_eq!(system.cpu.regs[1], process_id);
     }
 
     #[test]
