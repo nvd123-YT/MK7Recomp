@@ -125,6 +125,12 @@ fn prudp_header_summary(bytes: &[u8]) -> String {
     let flags = (type_flags >> 4) as u8;
     let source_type = source >> 4;
     let destination_type = destination >> 4;
+    if !(1..=11).contains(&source_type)
+        || source_type != destination_type
+        || packet_type > 3
+    {
+        return format!("non-PRUDP datagram ({} bytes)", bytes.len());
+    }
     let packet_name = match packet_type {
         0 => "SYN",
         1 => "CONNECT",
