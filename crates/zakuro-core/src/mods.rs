@@ -1575,7 +1575,13 @@ mod tests {
         let name = install_managed_mod_archive(&data, id, &archive_path).unwrap();
         let installed = dir(&data, id).join(&name);
         assert!(installed.join("romfs/Course/track.szs").is_file());
-        assert!(!installed.join("RomFS").exists());
+        let romfs_names: Vec<String> = std::fs::read_dir(&installed)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .filter(|name| name.eq_ignore_ascii_case("romfs"))
+            .collect();
+        assert_eq!(romfs_names, vec!["romfs"]);
 
         std::fs::remove_dir_all(data).unwrap();
         std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
