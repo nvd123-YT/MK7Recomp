@@ -1146,6 +1146,23 @@ impl App {
         };
         let system = loader::load(path, config).map_err(|error| format!("could not open {}, {error}", path.display()))?;
         let outdated = system.recompiled.as_ref().is_some_and(|code| code.outdated());
+        let character_pack_count = self.data_dir.as_deref()
+            .map(zakuro_core::mods::managed_chpacks)
+            .unwrap_or_default()
+            .len();
+        let ctgp_plugin_available = self.data_dir.as_deref()
+            .is_some_and(zakuro_core::mods::ctgp_plugin_available);
+        let plugin_load_note = if character_pack_count > 0 && !ctgp_plugin_available {
+            Some("CTGP-7 character packs are installed, but CTGP-7.3gx is missing from the application's guest SD-card folder. The packs will not appear until the complete CTGP-7 resources are installed.".to_owned())
+        } else if character_pack_count > 0 && !system.config.plugins_3gx_enabled {
+            Some("CTGP-7 character packs are installed, but 3GX plugin loading is disabled. Enable it in Compatibility settings and restart Mario Kart 7.".to_owned())
+        } else if let Some(error) = system.services.plgldr.load_error.clone() {
+            Some(format!("3GX plugin loading failed: {error}"))
+        } else if character_pack_count > 0 && !system.services.plgldr.plugin_loaded {
+            Some("CTGP-7 character packs are installed and the plugin file is present, but the 3GX loader did not start it. Check the matching regional v1.2 update and the zakuro.log diagnostics.".to_owned())
+        } else {
+            None
+        };
         // the settings ask for the 3D on the GPU, but Vulkan didn't start:
         // only the log said so, while the game ran slowly
         let in_software = system.config.hardware_renderer && !system.gpu.draws_on_gpu();
@@ -1178,6 +1195,7 @@ impl App {
                     game.name
                 )
             }),
+            plugin_load_note,
         ]
         .into_iter()
         .flatten()
