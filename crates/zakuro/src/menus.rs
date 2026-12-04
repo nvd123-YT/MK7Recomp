@@ -894,6 +894,7 @@ impl Menus {
         categories_loading: bool,
         gamebanana: &[zakuro_core::mods::GameBananaMod],
         gamebanana_total: usize,
+        gamebanana_per_page: usize,
         gamebanana_page: usize,
         gamebanana_loading: bool,
         gamebanana_error: Option<&str>,
@@ -1038,7 +1039,7 @@ impl Menus {
                             }
                         });
                         ui.horizontal_wrapped(|ui| {
-                            let pages = gamebanana_total.div_ceil(50).max(1);
+                            let pages = gamebanana_total.div_ceil(gamebanana_per_page.max(1)).max(1);
                             ui.label(RichText::new(format!("{} submissions · page {gamebanana_page}/{pages}", gamebanana_total)).weak());
                             if ui.add_enabled(!gamebanana_loading && gamebanana_page > 1, egui::Button::new("Previous")).clicked() {
                                 actions.push(Action::SearchGameBananaMods(self.gamebanana_search.trim().to_owned(), self.gamebanana_category, gamebanana_page - 1));

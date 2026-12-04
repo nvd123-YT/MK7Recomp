@@ -65,6 +65,7 @@ pub struct GameBananaCategory {
 pub struct GameBananaModFeed {
     pub items: Vec<GameBananaMod>,
     pub total_count: usize,
+    pub per_page: usize,
     pub page: usize,
 }
 
@@ -434,45 +435,69 @@ fn install_ctgp_chpacks_inner(data_dir: &Path, source: &Path, replace_existing: 
 
 /// The Mario Kart 7 game entry on GameBanana.
 const GAMEBANANA_GAME_ID: &str = "5955";
-const GAMEBANANA_INDEX: &str = "https://gamebanana.com/apiv10/Mod/Index";
-const GAMEBANANA_CATEGORIES: &str = "https://gamebanana.com/apiv10/Mod/Categories";
-const GAMEBANANA_SEARCH: &str = "https://gamebanana.com/apiv10/Util/Search/Results";
+const GAMEBANANA_INDEX: &str = "https://gamebanana.com/apiv11/Mod/Index";
+const GAMEBANANA_CATEGORIES: &str = "https://gamebanana.com/apiv11/Util/ModCategory/NestedStructure";
+const GAMEBANANA_SEARCH: &str = "https://gamebanana.com/apiv11/Util/Search/Results";
 const GAMEBANANA_CORE_DATA: &str = "https://api.gamebanana.com/Core/Item/Data";
 const GAMEBANANA_DOWNLOAD: &str = "https://gamebanana.com/dl/";
 const GAMEBANANA_RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
 const GAMEBANANA_THUMBNAIL_LIMIT: u64 = 4 * 1024 * 1024;
 const GAMEBANANA_MOD_DOWNLOAD_LIMIT: u64 = 1024 * 1024 * 1024;
 
-/// Fetch categories for the full Mario Kart 7 GameBanana hub.
+/// Walk GameBanana's nested category tree, preserving the path for every child.
+fn collect_gamebanana_category_tree(value: &serde_json::Value, parent: &str, output: &mut Vec<GameBananaCategory>) {
+    match value {
+        serde_json::Value::Array(values) => {
+            for value in values {
+                collect_gamebanana_category_tree(value, parent, output);
+            }
+        }
+        serde_json::Value::Object(object) => {
+            let id = object.get("_idRow").and_then(serde_json::Value::as_u64).filter(|id| *id > 0);
+            let name = object.get("_sName").and_then(serde_json::Value::as_str)
+                .map(str::trim).filter(|name| !name.is_empty());
+            if let (Some(id), Some(name)) = (id, name) {
+                let path = if parent.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{parent} / {name}")
+                };
+                let count = object.get("_nItemCount")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0) as usize;
+                output.push(GameBananaCategory { id, name: path.clone(), count });
+                if let Some(children) = object.get("_aChildren") {
+                    collect_gamebanana_category_tree(children, &path, output);
+                }
+            } else {
+                // The API wraps the tree in a root object. Find its category
+                // children without assuming whether they arrive as an array
+                // or a keyed object.
+                for child in object.values() {
+                    collect_gamebanana_category_tree(child, parent, output);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Fetch the live hierarchical category tree for the full Mario Kart 7 hub.
 pub fn gamebanana_mod_categories() -> Result<Vec<GameBananaCategory>, String> {
     let client = reqwest::blocking::Client::builder()
         .user_agent("MarioKart7Recomp/1.1.3 (GameBanana mod browser)")
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
-    let url = format!("{GAMEBANANA_CATEGORIES}?_idGameRow={GAMEBANANA_GAME_ID}&_sSort=count");
+    let url = format!("{GAMEBANANA_CATEGORIES}?_idGameRow={GAMEBANANA_GAME_ID}");
     let value = gamebanana_json(client.get(url))?;
-    let records = value.get("_aRecords").and_then(serde_json::Value::as_array)
-        .or_else(|| value.as_array())
-        .ok_or_else(|| "GameBanana returned an unexpected category list.".to_owned())?;
     let mut categories = Vec::new();
-    for record in records {
-        let Some(id) = record.get("_idRow").and_then(serde_json::Value::as_u64).filter(|id| *id > 0) else {
-            continue;
-        };
-        let Some(name) = record.get("_sName").and_then(serde_json::Value::as_str)
-            .map(str::trim).filter(|name| !name.is_empty()) else {
-            continue;
-        };
-        let count = record.get("_nItemCount")
-            .or_else(|| record.get("_nRecordCount"))
-            .or_else(|| record.get("_nModCount"))
-            .and_then(serde_json::Value::as_u64)
-            .unwrap_or(0) as usize;
-        categories.push(GameBananaCategory { id, name: name.to_owned(), count });
-    }
-    categories.sort_by(|left, right| right.count.cmp(&left.count).then_with(|| left.name.cmp(&right.name)));
+    collect_gamebanana_category_tree(&value, "", &mut categories);
+    categories.sort_by(|left, right| left.name.to_lowercase().cmp(&right.name.to_lowercase()));
     categories.dedup_by_key(|category| category.id);
+    if categories.is_empty() {
+        return Err("GameBanana returned no Mario Kart 7 categories.".into());
+    }
     Ok(categories)
 }
 
@@ -520,7 +545,7 @@ pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -
     let game_id = GAMEBANANA_GAME_ID;
     let mut request = if query.trim().is_empty() {
         client.get(GAMEBANANA_INDEX)
-            .query(&[("_aFilters[Generic_Game]", game_id), ("_nPage", page_text.as_str()), ("_nPerpage", per_page), ("_sSort", "new")])
+            .query(&[("_aFilters[Generic_Game]", game_id), ("_nPage", page_text.as_str()), ("_nPerpage", per_page), ("_sSort", "Generic_Newest")])
     } else {
         client.get(GAMEBANANA_SEARCH)
             .query(&[("_sModelName", "Mod"), ("_sSearchString", query.trim()), ("_idGameRow", game_id), ("_nPage", page_text.as_str()), ("_nPerpage", per_page)])
@@ -531,10 +556,19 @@ pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -
     }
 
     let value = gamebanana_json(request)?;
-    let total_count = value.get("_aMetadata")
+    let metadata = value.get("_aMetadata");
+    let total_count = metadata
         .and_then(|meta| meta.get("_nRecordCount"))
         .and_then(serde_json::Value::as_u64)
         .unwrap_or(0) as usize;
+    // GameBanana's live search endpoint currently forces 15 results per page,
+    // even when _nPerpage=50 is supplied. Browse/Index uses the requested 50.
+    let per_page = metadata
+        .and_then(|meta| meta.get("_nPerpage"))
+        .and_then(serde_json::Value::as_u64)
+        .map(|value| value as usize)
+        .filter(|value| *value > 0)
+        .unwrap_or(if query.trim().is_empty() { 50 } else { 15 });
     let records = value.get("_aRecords")
         .and_then(serde_json::Value::as_array)
         .ok_or_else(|| "GameBanana returned an unexpected Mario Kart 7 mod feed.".to_owned())?;
@@ -554,8 +588,9 @@ pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -
             .and_then(|user| user.get("_sName"))
             .and_then(serde_json::Value::as_str)
             .unwrap_or("Unknown creator").to_owned();
-        let category_name = record.get("_aCategory")
+        let category_name = record.get("_aSubCategory")
             .and_then(|category| category.get("_sName"))
+            .or_else(|| record.get("_aCategory").and_then(|category| category.get("_sName")))
             .or_else(|| record.get("_aRootCategory").and_then(|category| category.get("_sName")))
             .or_else(|| record.get("_sCategory"))
             .and_then(serde_json::Value::as_str)
@@ -580,7 +615,7 @@ pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -
             });
         items.push(GameBananaMod { id, name, author, category: category_name, thumbnail_url, profile_url });
     }
-    Ok(GameBananaModFeed { items, total_count, page })
+    Ok(GameBananaModFeed { items, total_count, per_page, page })
 }
 
 fn gamebanana_json(request: reqwest::blocking::RequestBuilder) -> Result<serde_json::Value, String> {

@@ -159,6 +159,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         gamebanana_categories_loading: false,
         gamebanana_feed: Vec::new(),
         gamebanana_feed_total: 0,
+        gamebanana_feed_per_page: 50,
         gamebanana_feed_page: 1,
         gamebanana_feed_loading: false,
         gamebanana_feed_error: None,
@@ -634,6 +635,7 @@ struct App {
     gamebanana_categories_loading: bool,
     gamebanana_feed: Vec<zakuro_core::mods::GameBananaMod>,
     gamebanana_feed_total: usize,
+    gamebanana_feed_per_page: usize,
     gamebanana_feed_page: usize,
     gamebanana_feed_loading: bool,
     gamebanana_feed_error: Option<String>,
@@ -961,6 +963,7 @@ impl App {
                         Ok(feed) => {
                             self.gamebanana_feed = feed.items;
                             self.gamebanana_feed_total = feed.total_count;
+                            self.gamebanana_feed_per_page = feed.per_page;
                             self.gamebanana_feed_page = feed.page;
                             self.gamebanana_feed_error = None;
                         }
@@ -2407,6 +2410,7 @@ impl App {
         let gamebanana_categories_loading = self.gamebanana_categories_loading;
         let gamebanana_feed = self.gamebanana_feed.clone();
         let gamebanana_feed_total = self.gamebanana_feed_total;
+        let gamebanana_feed_per_page = self.gamebanana_feed_per_page;
         let gamebanana_feed_page = self.gamebanana_feed_page;
         let gamebanana_feed_loading = self.gamebanana_feed_loading;
         let gamebanana_feed_error = self.gamebanana_feed_error.clone();
@@ -2441,6 +2445,7 @@ impl App {
                     gamebanana_categories_loading,
                     &gamebanana_feed,
                     gamebanana_feed_total,
+                    gamebanana_feed_per_page,
                     gamebanana_feed_page,
                     gamebanana_feed_loading,
                     gamebanana_feed_error.as_deref(),
