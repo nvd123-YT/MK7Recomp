@@ -731,9 +731,16 @@ pub fn download_install_gamebanana_mod(
         let contains_chpacks = (|| -> Result<bool, String> {
             let file = std::fs::File::open(&temporary)
                 .map_err(|error| format!("Could not reopen the downloaded ZIP: {error}"))?;
-            let archive = zip::ZipArchive::new(file)
+            let mut archive = zip::ZipArchive::new(file)
                 .map_err(|error| format!("The downloaded file is not a readable ZIP archive: {error}"))?;
-            Ok(archive.file_names().any(|name| name.to_ascii_lowercase().ends_with(".chpack")))
+            for index in 0..archive.len() {
+                let entry = archive.by_index(index)
+                    .map_err(|error| format!("Could not inspect downloaded ZIP entry {index}: {error}"))?;
+                if entry.name().to_ascii_lowercase().ends_with(".chpack") {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })();
         match contains_chpacks {
             Ok(true) => install_ctgp_chpacks_inner(data_dir, &temporary, true).map(|installed| {
