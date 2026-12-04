@@ -2522,6 +2522,44 @@ impl Hardware {
         Ok(())
     }
 
+    /// Makes a PICA shadow-map storage write visible to later shader reads,
+    /// writes and host transfers of this exact image. A generic memory
+    /// barrier is not a substitute for the image dependency on every Vulkan
+    /// implementation (notably when a shadow surface is sampled immediately).
+    fn shadow_image_barrier(&mut self, image: vk::Image) {
+        if !std::mem::take(&mut self.unfenced) {
+            return;
+        }
+        let barrier = [vk::ImageMemoryBarrier2::default()
+            .src_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER)
+            .src_access_mask(vk::AccessFlags2::SHADER_WRITE)
+            .dst_stage_mask(vk::PipelineStageFlags2::FRAGMENT_SHADER | vk::PipelineStageFlags2::TRANSFER)
+            .dst_access_mask(vk::AccessFlags2::SHADER_READ | vk::AccessFlags2::SHADER_WRITE | vk::AccessFlags2::TRANSFER_READ)
+            .old_layout(vk::ImageLayout::GENERAL)
+            .new_layout(vk::ImageLayout::GENERAL)
+            .image(image)
+            .subresource_range(
+                vk::ImageSubresourceRange::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .level_count(1)
+                    .layer_count(1),
+            )];
+        self.barriers += 1;
+        let work = self.timing.as_ref().map(|timing| timing.current);
+        self.mark(Work::Barrier, false);
+        // SAFETY: the shadow image remains in GENERAL layout and this
+        // dependency follows the fragment shader storage-image writes.
+        unsafe {
+            self.device.cmd_pipeline_barrier2(
+                self.commands,
+                &vk::DependencyInfo::default().image_memory_barriers(&barrier),
+            )
+        };
+        if let Some(work) = work {
+            self.mark(work, false);
+        }
+    }
+
     /// makes everything recorded so far visible to everything after it,
     /// unless nothing was recorded since the last time.
     fn barrier(&mut self) {
@@ -2590,7 +2628,11 @@ impl Hardware {
                 // Serialize storage-image atomics between render scopes.
                 unsafe { self.device.cmd_end_rendering(self.commands) };
                 self.unfenced = true;
-                self.barrier();
+                if let Some(image) = self.surfaces[recorded.color].twin.as_ref().map(|twin| twin.image) {
+                    self.shadow_image_barrier(image);
+                } else {
+                    self.barrier();
+                }
                 into = None;
             }
         }
@@ -4576,7 +4618,7 @@ impl Hardware {
         // barrier, then let the next face/draw begin a fresh rendering scope.
         if shadow_rendering {
             self.end_rendering();
-            self.barrier();
+            self.shadow_image_barrier(self.surfaces[color].image.image);
         }
         Ok(())
     }
