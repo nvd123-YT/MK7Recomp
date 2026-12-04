@@ -40,15 +40,19 @@ use present::Backend;
 use recompile::{Job, Stage, Toolchain, Wanted};
 use settings::{CameraSource, MicrophoneSource, Renderer, Screens, Settings};
 
-enum ChpackTaskMessage {
+enum GameBananaTaskMessage {
+    Categories {
+        result: Result<Vec<zakuro_core::mods::GameBananaCategory>, String>,
+    },
     Search {
         query: String,
+        category: Option<u64>,
         page: usize,
-        result: Result<zakuro_core::mods::GameBananaChpackFeed, String>,
+        result: Result<zakuro_core::mods::GameBananaModFeed, String>,
     },
     Install {
         name: String,
-        result: Result<Vec<String>, String>,
+        result: Result<zakuro_core::mods::GameBananaInstallReport, String>,
     },
 }
 
@@ -124,7 +128,7 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         bring_saves(dir);
     }
 
-    let (chpack_task_tx, chpack_task_rx) = std::sync::mpsc::channel();
+    let (gamebanana_task_tx, gamebanana_task_rx) = std::sync::mpsc::channel();
     let mut app = App {
         keyboard: Keyboard::new(settings.keys.clone()),
         gamepads: gamepad::Gamepads::new(settings.pad.clone()),
@@ -149,14 +153,16 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         jobs: Vec::new(),
         waiting: Vec::new(),
         download_compiler: false,
-        chpack_task_tx,
-        chpack_task_rx,
-        chpack_feed: Vec::new(),
-        chpack_feed_total: 0,
-        chpack_feed_page: 1,
-        chpack_feed_loading: false,
-        chpack_feed_error: None,
-        chpack_installing: None,
+        gamebanana_task_tx,
+        gamebanana_task_rx,
+        gamebanana_categories: Vec::new(),
+        gamebanana_categories_loading: false,
+        gamebanana_feed: Vec::new(),
+        gamebanana_feed_total: 0,
+        gamebanana_feed_page: 1,
+        gamebanana_feed_loading: false,
+        gamebanana_feed_error: None,
+        gamebanana_installing: None,
         gui: None,
         backend: None,
         window: None,
@@ -622,14 +628,16 @@ struct App {
     waiting: Vec<Wanted>,
     /// the player said yes to downloading a compiler for the next recompile.
     download_compiler: bool,
-    chpack_task_tx: std::sync::mpsc::Sender<ChpackTaskMessage>,
-    chpack_task_rx: std::sync::mpsc::Receiver<ChpackTaskMessage>,
-    chpack_feed: Vec<zakuro_core::mods::GameBananaChpack>,
-    chpack_feed_total: usize,
-    chpack_feed_page: usize,
-    chpack_feed_loading: bool,
-    chpack_feed_error: Option<String>,
-    chpack_installing: Option<u64>,
+    gamebanana_task_tx: std::sync::mpsc::Sender<GameBananaTaskMessage>,
+    gamebanana_task_rx: std::sync::mpsc::Receiver<GameBananaTaskMessage>,
+    gamebanana_categories: Vec<zakuro_core::mods::GameBananaCategory>,
+    gamebanana_categories_loading: bool,
+    gamebanana_feed: Vec<zakuro_core::mods::GameBananaMod>,
+    gamebanana_feed_total: usize,
+    gamebanana_feed_page: usize,
+    gamebanana_feed_loading: bool,
+    gamebanana_feed_error: Option<String>,
+    gamebanana_installing: Option<u64>,
     gui: Option<Gui>,
     // backend must be declared (and therefore dropped) before window, Rust
     // drops struct fields in declaration order, and the GL surface's Drop
@@ -873,73 +881,112 @@ impl App {
         self.menus.managed_mods = self.data_dir.as_deref()
             .map(|data| zakuro_core::mods::managed_mods(data, program_id))
             .unwrap_or_default();
+        self.menus.installed_gamebanana_ids = self.data_dir.as_deref()
+            .map(|data| zakuro_core::mods::installed_gamebanana_mod_ids(data, program_id))
+            .unwrap_or_default();
     }
 
-    /// Refresh the CTGP-7 character-pack list after an install or removal.
+    /// Refresh the CTGP-7 character-pack list and GameBanana install badges.
     fn refresh_managed_chpacks(&mut self) {
         self.menus.managed_chpacks = self.data_dir.as_deref()
             .map(zakuro_core::mods::managed_chpacks)
             .unwrap_or_default();
+        let program_id = self.menus.mods_game.as_ref()
+            .map(|(id, _)| *id)
+            .unwrap_or(0x0004_0000_0003_0800);
         self.menus.installed_gamebanana_ids = self.data_dir.as_deref()
-            .map(zakuro_core::mods::installed_gamebanana_chpack_ids)
+            .map(|data| zakuro_core::mods::installed_gamebanana_mod_ids(data, program_id))
             .unwrap_or_default();
     }
 
-    fn search_ctgp_chpacks(&mut self, query: String, page: usize) {
-        if self.chpack_feed_loading {
+    fn load_gamebanana_categories(&mut self) {
+        if self.gamebanana_categories_loading || !self.gamebanana_categories.is_empty() {
             return;
         }
-        self.chpack_feed_loading = true;
-        self.chpack_feed_error = None;
-        let sender = self.chpack_task_tx.clone();
+        self.gamebanana_categories_loading = true;
+        let sender = self.gamebanana_task_tx.clone();
         std::thread::spawn(move || {
-            let result = zakuro_core::mods::search_gamebanana_chpacks(&query, page);
-            let _ = sender.send(ChpackTaskMessage::Search { query, page, result });
+            let result = zakuro_core::mods::gamebanana_mod_categories();
+            let _ = sender.send(GameBananaTaskMessage::Categories { result });
         });
     }
 
-    fn download_ctgp_chpack(&mut self, id: u64, name: String) {
-        if self.chpack_installing.is_some() {
+    fn search_gamebanana_mods(&mut self, query: String, category: Option<u64>, page: usize) {
+        if self.gamebanana_feed_loading {
+            return;
+        }
+        self.gamebanana_feed_loading = true;
+        self.gamebanana_feed_error = None;
+        let sender = self.gamebanana_task_tx.clone();
+        std::thread::spawn(move || {
+            let result = zakuro_core::mods::search_gamebanana_mods(&query, category, page);
+            let _ = sender.send(GameBananaTaskMessage::Search { query, category, page, result });
+        });
+    }
+
+    fn download_gamebanana_mod(&mut self, id: u64, name: String) {
+        if self.gamebanana_installing.is_some() {
             return;
         }
         let Some(data_dir) = self.data_dir.clone() else {
             self.menus.message = Some("The application data folder isn't available on this system.".into());
             return;
         };
-        self.chpack_installing = Some(id);
-        let sender = self.chpack_task_tx.clone();
+        let program_id = self.menus.mods_game.as_ref()
+            .map(|(id, _)| *id)
+            .unwrap_or(0x0004_0000_0003_0800);
+        self.gamebanana_installing = Some(id);
+        let sender = self.gamebanana_task_tx.clone();
         std::thread::spawn(move || {
-            let result = zakuro_core::mods::download_install_gamebanana_chpack(&data_dir, id);
-            let _ = sender.send(ChpackTaskMessage::Install { name, result });
+            let result = zakuro_core::mods::download_install_gamebanana_mod(&data_dir, program_id, id);
+            let _ = sender.send(GameBananaTaskMessage::Install { name, result });
         });
     }
 
-    fn poll_chpack_tasks(&mut self) {
-        while let Ok(message) = self.chpack_task_rx.try_recv() {
+    fn poll_gamebanana_tasks(&mut self) {
+        while let Ok(message) = self.gamebanana_task_rx.try_recv() {
             match message {
-                ChpackTaskMessage::Search { query: _, page, result } => {
-                    self.chpack_feed_loading = false;
+                GameBananaTaskMessage::Categories { result } => {
+                    self.gamebanana_categories_loading = false;
                     match result {
-                        Ok(feed) => {
-                            self.chpack_feed = feed.items;
-                            self.chpack_feed_total = feed.total_count;
-                            self.chpack_feed_page = feed.page;
-                            self.chpack_feed_error = None;
-                        }
+                        Ok(categories) => self.gamebanana_categories = categories,
                         Err(error) => {
-                            self.chpack_feed.clear();
-                            self.chpack_feed_error = Some(error);
-                            self.chpack_feed_page = page;
+                            self.gamebanana_feed_error = Some(format!("Could not load GameBanana categories: {error}"));
                         }
                     }
                 }
-                ChpackTaskMessage::Install { name, result } => {
-                    self.chpack_installing = None;
+                GameBananaTaskMessage::Search { query: _, category: _, page, result } => {
+                    self.gamebanana_feed_loading = false;
                     match result {
-                        Ok(installed) => {
+                        Ok(feed) => {
+                            self.gamebanana_feed = feed.items;
+                            self.gamebanana_feed_total = feed.total_count;
+                            self.gamebanana_feed_page = feed.page;
+                            self.gamebanana_feed_error = None;
+                        }
+                        Err(error) => {
+                            self.gamebanana_feed.clear();
+                            self.gamebanana_feed_error = Some(error);
+                            self.gamebanana_feed_page = page;
+                        }
+                    }
+                }
+                GameBananaTaskMessage::Install { name, result } => {
+                    self.gamebanana_installing = None;
+                    match result {
+                        Ok(report) => {
+                            if let Some((program_id, _)) = self.menus.mods_game.clone() {
+                                self.refresh_managed_mods(program_id);
+                            }
                             self.refresh_managed_chpacks();
+                            let location = match report.kind {
+                                zakuro_core::mods::GameBananaInstallKind::LayeredFs =>
+                                    "LayeredFS mods folder".to_owned(),
+                                zakuro_core::mods::GameBananaInstallKind::CharacterPacks =>
+                                    "CTGP-7 Characters folder".to_owned(),
+                            };
                             self.menus.toast = Some((
-                                format!("Installed or updated {} character pack(s) from {name}. They take effect the next time the game starts.", installed.len()),
+                                format!("Installed or updated {} file(s) from {name} in {location}. The content takes effect the next time the game starts.", report.installed.len()),
                                 Instant::now(),
                             ));
                         }
@@ -1596,6 +1643,8 @@ impl App {
                     self.menus.mods_game = Some((program_id, game.name.clone()));
                     self.refresh_managed_mods(program_id);
                     self.refresh_managed_chpacks();
+                    self.load_gamebanana_categories();
+                    self.search_gamebanana_mods(self.menus.gamebanana_search.clone(), self.menus.gamebanana_category, 1);
                 } else {
                     self.menus.message = Some("That game is no longer in the library. Refresh the game list and try again.".into());
                 }
@@ -1712,8 +1761,12 @@ impl App {
                     None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                 }
             }
-            Action::SearchCtgpChpacks(query, page) => self.search_ctgp_chpacks(query, page),
-            Action::DownloadCtgpChpack(id, name) => self.download_ctgp_chpack(id, name),
+            Action::SearchGameBananaMods(query, category, page) => self.search_gamebanana_mods(query, category, page),
+            Action::LoadGameBananaCategories => {
+                self.gamebanana_categories.clear();
+                self.load_gamebanana_categories();
+            }
+            Action::DownloadGameBananaMod(id, name) => self.download_gamebanana_mod(id, name),
             Action::OpenGameBanana(url) => {
                 if let Err(error) = open_browser_url(&url) {
                     self.menus.message = Some(format!("Could not open the GameBanana page: {error}"));
@@ -1940,7 +1993,7 @@ impl App {
         }
         self.library.poll();
         self.poll_jobs();
-        self.poll_chpack_tasks();
+        self.poll_gamebanana_tasks();
         self.poll_gamepads();
         // a room that went away takes the game's local wireless with it
         if self.room.as_ref().is_some_and(|room| !room.open()) {
@@ -2350,12 +2403,14 @@ impl App {
         let managed_mods = self.menus.managed_mods.clone();
         let managed_chpacks = self.menus.managed_chpacks.clone();
         let installed_gamebanana_ids = self.menus.installed_gamebanana_ids.clone();
-        let chpack_feed = self.chpack_feed.clone();
-        let chpack_feed_total = self.chpack_feed_total;
-        let chpack_feed_page = self.chpack_feed_page;
-        let chpack_feed_loading = self.chpack_feed_loading;
-        let chpack_feed_error = self.chpack_feed_error.clone();
-        let chpack_installing = self.chpack_installing;
+        let gamebanana_categories = self.gamebanana_categories.clone();
+        let gamebanana_categories_loading = self.gamebanana_categories_loading;
+        let gamebanana_feed = self.gamebanana_feed.clone();
+        let gamebanana_feed_total = self.gamebanana_feed_total;
+        let gamebanana_feed_page = self.gamebanana_feed_page;
+        let gamebanana_feed_loading = self.gamebanana_feed_loading;
+        let gamebanana_feed_error = self.gamebanana_feed_error.clone();
+        let gamebanana_installing = self.gamebanana_installing;
         let mods_globally_enabled = self.menus.mods_game.as_ref()
             .map(|(id, _)| self.settings.for_game(Some(*id)).mods_enabled)
             .unwrap_or(self.settings.mods_enabled);
@@ -2382,12 +2437,14 @@ impl App {
                     &managed_mods,
                     &managed_chpacks,
                     &installed_gamebanana_ids,
-                    &chpack_feed,
-                    chpack_feed_total,
-                    chpack_feed_page,
-                    chpack_feed_loading,
-                    chpack_feed_error.as_deref(),
-                    chpack_installing,
+                    &gamebanana_categories,
+                    gamebanana_categories_loading,
+                    &gamebanana_feed,
+                    gamebanana_feed_total,
+                    gamebanana_feed_page,
+                    gamebanana_feed_loading,
+                    gamebanana_feed_error.as_deref(),
+                    gamebanana_installing,
                     mods_globally_enabled,
                 ));
             }
