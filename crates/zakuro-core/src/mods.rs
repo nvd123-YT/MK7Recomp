@@ -1507,15 +1507,16 @@ mod tests {
 
     #[test]
     fn gamebanana_install_state_tracks_files_and_drops_removed_packs() {
+        const PROGRAM_ID: u64 = 0x0004_0000_0003_0800;
         let data = temp("gamebanana-install-state");
         let directory = ctgp_chpack_dir(&data);
         std::fs::create_dir_all(&directory).unwrap();
         std::fs::write(directory.join("Ralsei.chpack"), b"pack").unwrap();
         record_gamebanana_chpack_install(&data, 12345, &["Ralsei.chpack".to_owned()]).unwrap();
-        assert_eq!(installed_gamebanana_chpack_ids(&data), vec![12345]);
+        assert_eq!(installed_gamebanana_mod_ids(&data, PROGRAM_ID), vec![12345]);
 
         std::fs::remove_file(directory.join("Ralsei.chpack")).unwrap();
-        assert!(installed_gamebanana_chpack_ids(&data).is_empty());
+        assert!(installed_gamebanana_mod_ids(&data, PROGRAM_ID).is_empty());
         std::fs::remove_dir_all(data).unwrap();
     }
 
