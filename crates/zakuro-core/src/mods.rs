@@ -215,6 +215,18 @@ fn record_gamebanana_chpack_install(data_dir: &Path, mod_id: u64, files: &[Strin
     Ok(())
 }
 
+/// Find the previous LayeredFS folder recorded for this GameBanana submission.
+fn existing_gamebanana_layeredfs_folder(data_dir: &Path, mod_id: u64) -> Option<String> {
+    let bytes = std::fs::read(data_dir.join(GAMEBANANA_INSTALLS_MANIFEST)).ok()?;
+    let manifest = serde_json::from_slice::<serde_json::Value>(&bytes).ok()?;
+    let entry = manifest.get(mod_id.to_string())?;
+    if entry.get("kind")?.as_str()? != "LayeredFs" {
+        return None;
+    }
+    let folder = entry.get("entries")?.as_array()?.first()?.as_str()?;
+    safe_folder_name(folder).map(str::to_owned)
+}
+
 /// Persist the LayeredFS folder installed for a GameBanana submission.
 fn record_gamebanana_layeredfs_install(data_dir: &Path, mod_id: u64, folder: &str) -> Result<(), String> {
     std::fs::create_dir_all(data_dir)
@@ -692,15 +704,23 @@ pub fn download_install_gamebanana_mod(
             Ok(true) => install_ctgp_chpacks_inner(data_dir, &temporary, true).map(|installed| {
                 GameBananaInstallReport { kind: GameBananaInstallKind::CharacterPacks, installed }
             }),
-            Ok(false) => install_managed_mod_archive(data_dir, program_id, &temporary).map(|folder| {
-                let installed = vec![folder.clone()];
-                let report = GameBananaInstallReport { kind: GameBananaInstallKind::LayeredFs, installed };
-                if let Err(error) = record_gamebanana_layeredfs_install(data_dir, mod_id, &folder) {
-                    let _ = remove_managed_mod(data_dir, program_id, &folder);
-                    return Err(error);
-                }
-                Ok(report)
-            }).and_then(|result| result),
+            Ok(false) => {
+                let previous_folder = existing_gamebanana_layeredfs_folder(data_dir, mod_id);
+                install_managed_mod_archive(data_dir, program_id, &temporary).map(|folder| {
+                    let installed = vec![folder.clone()];
+                    let report = GameBananaInstallReport { kind: GameBananaInstallKind::LayeredFs, installed };
+                    if let Err(error) = record_gamebanana_layeredfs_install(data_dir, mod_id, &folder) {
+                        let _ = remove_managed_mod(data_dir, program_id, &folder);
+                        return Err(error);
+                    }
+                    if let Some(previous) = previous_folder.filter(|previous| previous != &folder) {
+                        if let Err(error) = remove_managed_mod(data_dir, program_id, &previous) {
+                            log::warn!("GameBanana update installed {folder}, but the previous folder {previous} could not be removed: {error}");
+                        }
+                    }
+                    Ok(report)
+                }).and_then(|result| result)
+            },
             Err(error) => Err(error),
         }
     };
@@ -1262,6 +1282,31 @@ mod tests {
         std::fs::remove_file(directory.join("Ralsei.chpack")).unwrap();
         assert!(installed_gamebanana_chpack_ids(&data).is_empty());
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn gamebanana_installed_badges_track_character_and_layeredfs_content() {
+        let data = temp("gamebanana-installed-badges");
+        let character_dir = ctgp_chpack_dir(&data);
+        std::fs::create_dir_all(&character_dir).unwrap();
+        std::fs::write(character_dir.join("Ralsei.chpack"), b"pack").unwrap();
+        record_gamebanana_chpack_install(&data, 111, &["Ralsei.chpack".to_owned()]).unwrap();
+
+        let source = temp("gamebanana-installed-source");
+        std::fs::create_dir_all(source.join("romfs/Data")).unwrap();
+        std::fs::write(source.join("romfs/Data/model.bin"), b"model").unwrap();
+        let program_id = 0x0004_0000_0003_0800;
+        let folder = install_managed_mod(&data, program_id, &source).unwrap();
+        record_gamebanana_layeredfs_install(&data, 222, &folder).unwrap();
+
+        assert_eq!(installed_gamebanana_mod_ids(&data, program_id), vec![111, 222]);
+        std::fs::remove_file(character_dir.join("Ralsei.chpack")).unwrap();
+        assert_eq!(installed_gamebanana_mod_ids(&data, program_id), vec![222]);
+        remove_managed_mod(&data, program_id, &folder).unwrap();
+        assert!(installed_gamebanana_mod_ids(&data, program_id).is_empty());
+
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(source).unwrap();
     }
 
     #[test]

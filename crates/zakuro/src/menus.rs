@@ -165,8 +165,6 @@ pub struct Menus {
     removing_mod: Option<(u64, String)>,
     /// a CTGP-7 character pack waiting for the player's remove confirmation.
     removing_chpack: Option<String>,
-    /// query typed into the online CTGP-7 character-pack browser.
-    pub chpack_search: String,
     /// the binding waiting for a key, by its place in Keys::all_mut.
     pub rebinding: Option<usize>,
     /// the controller binding waiting for a button, by its place in
