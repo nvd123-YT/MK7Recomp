@@ -1,6 +1,6 @@
 //! the library, the menu over a game and the settings, drawn with egui.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
@@ -76,6 +76,8 @@ pub enum Action {
     SearchCtgpChpacks(String, usize),
     /// download and install/update one GameBanana character pack.
     DownloadCtgpChpack(u64, String),
+    /// open a GameBanana submission in the system's default browser.
+    OpenGameBanana(String),
     /// open the application's saves, logs and tools folder.
     OpenDataFolder,
     /// open this game's savedata archive folder.
@@ -146,6 +148,12 @@ pub struct Menus {
     pub managed_mods: Vec<zakuro_core::mods::ManagedMod>,
     /// CTGP-7 character packs installed in the guest SD card.
     pub managed_chpacks: Vec<zakuro_core::mods::ManagedChpack>,
+    /// GameBanana submission IDs whose installed character files are all present.
+    pub installed_gamebanana_ids: Vec<u64>,
+    /// Downloaded GameBanana thumbnail textures and in-flight image decoders.
+    chpack_thumbnail_textures: HashMap<u64, egui::TextureHandle>,
+    chpack_thumbnail_loading: HashMap<u64, Receiver<Result<egui::ColorImage, String>>>,
+    chpack_thumbnail_failed: HashSet<u64>,
     /// a managed package waiting for the player's remove confirmation.
     removing_mod: Option<(u64, String)>,
     /// a CTGP-7 character pack waiting for the player's remove confirmation.
@@ -815,12 +823,68 @@ impl Menus {
     }
 
 
+    /// Fetch visible GameBanana thumbnails without blocking the interface.
+    fn update_chpack_thumbnails(&mut self, ctx: &egui::Context, packs: &[zakuro_core::mods::GameBananaChpack]) {
+        let ready = self.chpack_thumbnail_loading.iter().filter_map(|(id, receiver)| {
+            match receiver.try_recv() {
+                Ok(result) => Some((*id, Some(result))),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Some((*id, None)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            }
+        }).collect::<Vec<_>>();
+        for (id, result) in ready {
+            self.chpack_thumbnail_loading.remove(&id);
+            match result {
+                Some(Ok(image)) => {
+                    let texture = ctx.load_texture(
+                        format!("gamebanana-character-{id}"),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.chpack_thumbnail_textures.insert(id, texture);
+                }
+                Some(Err(_)) | None => {
+                    self.chpack_thumbnail_failed.insert(id);
+                }
+            }
+        }
+
+        for pack in packs {
+            if self.chpack_thumbnail_textures.contains_key(&pack.id)
+                || self.chpack_thumbnail_loading.contains_key(&pack.id)
+                || self.chpack_thumbnail_failed.contains(&pack.id)
+            {
+                continue;
+            }
+            let Some(url) = pack.thumbnail_url.clone() else { continue };
+            let (sender, receiver) = channel();
+            self.chpack_thumbnail_loading.insert(pack.id, receiver);
+            std::thread::spawn(move || {
+                let result = zakuro_core::mods::fetch_gamebanana_thumbnail(&url)
+                    .and_then(|bytes| image::load_from_memory(&bytes)
+                        .map_err(|error| format!("Could not decode the GameBanana thumbnail: {error}")))
+                    .map(|image| {
+                        let image = image.thumbnail(96, 96).to_rgba8();
+                        egui::ColorImage::from_rgba_unmultiplied(
+                            [image.width() as usize, image.height() as usize],
+                            image.as_raw(),
+                        )
+                    });
+                let _ = sender.send(result);
+            });
+        }
+        if !self.chpack_thumbnail_loading.is_empty() {
+            ctx.request_repaint();
+        }
+    }
+
     /// The in-app LayeredFS mod manager, available from each game's library row.
     pub fn mods(
         &mut self,
         ctx: &egui::Context,
         installed: &[zakuro_core::mods::ManagedMod],
         chpacks: &[zakuro_core::mods::ManagedChpack],
+        installed_gamebanana_ids: &[u64],
         gamebanana: &[zakuro_core::mods::GameBananaChpack],
         gamebanana_total: usize,
         gamebanana_page: usize,
@@ -831,17 +895,18 @@ impl Menus {
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let Some((program_id, name)) = self.mods_game.clone() else { return actions };
+        self.update_chpack_thumbnails(ctx, gamebanana);
         let mut open = true;
         egui::Window::new(format!("{name} Mods"))
             .id(egui::Id::new(("mk7-layeredfs-mods", program_id)))
             .open(&mut open)
-            .default_width(560.0)
-            .min_width(420.0)
+            .default_width(720.0)
+            .min_width(480.0)
             .resizable(true)
             .show(ctx, |ui| {
                 ui.label(RichText::new("Manage independent LayeredFS packages. Changes are applied the next time the game starts.").weak());
                 ui.add_space(8.0);
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     if ui.button("Install ZIP archive…").clicked() {
                         actions.push(Action::InstallManagedModArchive(program_id));
                     }
@@ -925,28 +990,66 @@ impl Menus {
                         ui.label(RichText::new("Load the latest public CTGP-7 character packs from GameBanana.").weak().small());
                     }
                     let mut matching_packs = 0;
-                    for pack in gamebanana {
-                        if !self.chpack_search.trim().is_empty()
-                            && !pack.name.to_lowercase().contains(&self.chpack_search.trim().to_lowercase())
-                        {
-                            continue;
+                    egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, false]).show(ui, |ui| {
+                        for pack in gamebanana {
+                            if !self.chpack_search.trim().is_empty()
+                                && !pack.name.to_lowercase().contains(&self.chpack_search.trim().to_lowercase())
+                            {
+                                continue;
+                            }
+                            matching_packs += 1;
+                            let is_installed = installed_gamebanana_ids.contains(&pack.id);
+                            egui::Frame::group(ui.style()).inner_margin(8.0).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    if let Some(texture) = self.chpack_thumbnail_textures.get(&pack.id) {
+                                        ui.image((texture.id(), Vec2::splat(76.0)));
+                                    } else {
+                                        let (rect, _) = ui.allocate_exact_size(Vec2::splat(76.0), egui::Sense::hover());
+                                        ui.painter().rect_filled(rect, 6.0, ui.visuals().faint_bg_color);
+                                        ui.painter().text(
+                                            rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "CTGP-7",
+                                            egui::FontId::proportional(12.0),
+                                            ui.visuals().weak_text_color(),
+                                        );
+                                    }
+                                    ui.vertical(|ui| {
+                                        ui.label(RichText::new(&pack.name).strong());
+                                        let byline = if pack.version.trim().is_empty() {
+                                            pack.author.clone()
+                                        } else {
+                                            format!("{} · {}", pack.author, pack.version)
+                                        };
+                                        ui.label(RichText::new(byline).weak().small());
+                                        if ui.small_button("Open GameBanana page ↗").clicked() {
+                                            actions.push(Action::OpenGameBanana(pack.profile_url.clone()));
+                                        }
+                                    });
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let busy = gamebanana_installing == Some(pack.id);
+                                        if ui.add_enabled(
+                                            !busy && (gamebanana_installing.is_none() || busy),
+                                            egui::Button::new(if busy {
+                                                "Installing…"
+                                            } else if is_installed {
+                                                "Update"
+                                            } else {
+                                                "Install"
+                                            }),
+                                        ).clicked() {
+                                            actions.push(Action::DownloadCtgpChpack(pack.id, pack.name.clone()));
+                                        }
+                                        if is_installed {
+                                            ui.colored_label(Color32::LIGHT_GREEN, "Installed");
+                                        }
+                                    });
+                                });
+                            });
+                            ui.add_space(5.0);
                         }
-                        matching_packs += 1;
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(&pack.name).strong());
-                                ui.label(RichText::new(format!("{} · {}", pack.author, if pack.version.is_empty() { "version not listed" } else { &pack.version })).weak().small());
-                                ui.hyperlink_to("GameBanana page", &pack.profile_url);
-                            });
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                let busy = gamebanana_installing == Some(pack.id);
-                                if ui.add_enabled(!busy && gamebanana_installing.is_none(), egui::Button::new(if busy { "Installing…" } else { "Install / update" })).clicked() {
-                                    actions.push(Action::DownloadCtgpChpack(pack.id, pack.name.clone()));
-                                }
-                            });
-                        });
-                        ui.separator();
-                    }
+                    });
                     if !gamebanana.is_empty() && matching_packs == 0 {
                         ui.label(RichText::new("No packs on this page match that filter. Use Next to check another page.").weak().small());
                     }

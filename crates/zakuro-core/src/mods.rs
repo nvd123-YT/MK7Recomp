@@ -107,6 +107,77 @@ pub fn managed_chpacks(data_dir: &Path) -> Vec<ManagedChpack> {
     result
 }
 
+const GAMEBANANA_INSTALLS_MANIFEST: &str = "ctgp-gamebanana-installs.json";
+
+/// Return GameBanana submissions whose complete installed file set is still present.
+/// State is saved in the host data directory, not in the emulated SD card.
+pub fn installed_gamebanana_chpack_ids(data_dir: &Path) -> Vec<u64> {
+    let manifest_path = data_dir.join(GAMEBANANA_INSTALLS_MANIFEST);
+    let Ok(bytes) = std::fs::read(manifest_path) else { return Vec::new() };
+    let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return Vec::new() };
+    let Some(entries) = manifest.as_object() else { return Vec::new() };
+    let directory = ctgp_chpack_dir(data_dir);
+    let mut installed = entries.iter().filter_map(|(raw_id, files)| {
+        let id = raw_id.parse::<u64>().ok().filter(|id| *id > 0)?;
+        let files = files.as_array()?;
+        if files.is_empty() {
+            return None;
+        }
+        let complete = files.iter().all(|entry| {
+            let Some(filename) = entry.as_str().and_then(safe_chpack_name) else { return false };
+            std::fs::symlink_metadata(directory.join(filename))
+                .is_ok_and(|metadata| metadata.file_type().is_file())
+        });
+        complete.then_some(id)
+    }).collect::<Vec<_>>();
+    installed.sort_unstable();
+    installed
+}
+
+/// Persist the exact files installed for a GameBanana submission.
+fn record_gamebanana_chpack_install(data_dir: &Path, mod_id: u64, files: &[String]) -> Result<(), String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|error| format!("Could not create the application data folder for GameBanana install state: {error}"))?;
+    let path = data_dir.join(GAMEBANANA_INSTALLS_MANIFEST);
+    let mut manifest = if path.exists() {
+        let bytes = std::fs::read(&path)
+            .map_err(|error| format!("Could not read the GameBanana install-state file: {error}"))?;
+        serde_json::from_slice::<serde_json::Value>(&bytes)
+            .map_err(|error| format!("The GameBanana install-state file is invalid JSON: {error}"))?
+    } else {
+        serde_json::json!({})
+    };
+    let object = manifest.as_object_mut()
+        .ok_or_else(|| "The GameBanana install-state file must contain a JSON object.".to_owned())?;
+    object.insert(mod_id.to_string(), serde_json::json!(files));
+
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos());
+    let temporary = data_dir.join(format!(".ctgp-gamebanana-installs-{}-{stamp}.tmp", std::process::id()));
+    let backup = data_dir.join(format!(".ctgp-gamebanana-installs-{}-{stamp}.bak", std::process::id()));
+    let bytes = serde_json::to_vec_pretty(&manifest)
+        .map_err(|error| format!("Could not encode GameBanana install state: {error}"))?;
+    std::fs::write(&temporary, bytes)
+        .map_err(|error| format!("Could not write GameBanana install state: {error}"))?;
+
+    if path.exists() {
+        if let Err(error) = std::fs::rename(&path, &backup) {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(format!("Could not preserve the previous GameBanana install state: {error}"));
+        }
+        if let Err(error) = std::fs::rename(&temporary, &path) {
+            let _ = std::fs::rename(&backup, &path);
+            let _ = std::fs::remove_file(&temporary);
+            return Err(format!("Could not replace GameBanana install state: {error}"));
+        }
+        let _ = std::fs::remove_file(backup);
+    } else if let Err(error) = std::fs::rename(&temporary, &path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(format!("Could not finish writing GameBanana install state: {error}"));
+    }
+    Ok(())
+}
+
 /// Install one .chpack file or every .chpack found in a ZIP from a user-selected source.
 pub fn install_ctgp_chpacks(data_dir: &Path, source: &Path) -> Result<Vec<String>, String> {
     install_ctgp_chpacks_inner(data_dir, source, false)
@@ -273,13 +344,43 @@ const GAMEBANANA_INDEX: &str = "https://gamebanana.com/apiv10/Mod/Index";
 const GAMEBANANA_CORE_DATA: &str = "https://api.gamebanana.com/Core/Item/Data";
 const GAMEBANANA_DOWNLOAD: &str = "https://gamebanana.com/dl/";
 const GAMEBANANA_RESPONSE_LIMIT: u64 = 8 * 1024 * 1024;
+const GAMEBANANA_THUMBNAIL_LIMIT: u64 = 4 * 1024 * 1024;
+
+/// Download a thumbnail from GameBanana's own HTTPS image hosts.
+pub fn fetch_gamebanana_thumbnail(url: &str) -> Result<Vec<u8>, String> {
+    let host = url.strip_prefix("https://")
+        .and_then(|value| value.split('/').next())
+        .unwrap_or_default()
+        .split(':').next().unwrap_or_default();
+    if !(host == "gamebanana.com" || host.ends_with(".gamebanana.com")) {
+        return Err("The GameBanana thumbnail URL is not hosted by GameBanana.".into());
+    }
+    let client = reqwest::blocking::Client::builder()
+        .user_agent("MarioKart7Recomp/1.1.2 (CTGP-7 character pack thumbnails)")
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|error| format!("Could not initialize thumbnail networking: {error}"))?;
+    let mut response = client.get(url).send()
+        .and_then(reqwest::blocking::Response::error_for_status)
+        .map_err(|error| format!("Could not download the GameBanana thumbnail: {error}"))?;
+    if response.content_length().is_some_and(|length| length > GAMEBANANA_THUMBNAIL_LIMIT) {
+        return Err("The GameBanana thumbnail is larger than 4 MiB.".into());
+    }
+    let mut bytes = Vec::new();
+    response.by_ref().take(GAMEBANANA_THUMBNAIL_LIMIT + 1).read_to_end(&mut bytes)
+        .map_err(|error| format!("Could not read the GameBanana thumbnail: {error}"))?;
+    if bytes.is_empty() || bytes.len() as u64 > GAMEBANANA_THUMBNAIL_LIMIT {
+        return Err("The GameBanana thumbnail is empty or larger than 4 MiB.".into());
+    }
+    Ok(bytes)
+}
 
 /// Fetch one visible page of CTGP-7 character packs from GameBanana.
 /// Search filtering is applied by the UI to the loaded page, like the upstream manager.
 pub fn search_gamebanana_chpacks(_query: &str, page: usize) -> Result<GameBananaChpackFeed, String> {
     let page = page.clamp(1, 200);
     let client = reqwest::blocking::Client::builder()
-        .user_agent("MarioKart7Recomp/1.1.1 (CTGP-7 character pack browser)")
+        .user_agent("MarioKart7Recomp/1.1.2 (CTGP-7 character pack browser)")
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
@@ -386,7 +487,7 @@ fn collect_gamebanana_files(value: &serde_json::Value, files: &mut Vec<GameBanan
 /// every .chpack in it, and replace older same-named packs transactionally.
 pub fn download_install_gamebanana_chpack(data_dir: &Path, mod_id: u64) -> Result<Vec<String>, String> {
     let client = reqwest::blocking::Client::builder()
-        .user_agent("MarioKart7Recomp/1.1.1 (CTGP-7 character pack browser)")
+        .user_agent("MarioKart7Recomp/1.1.2 (CTGP-7 character pack browser)")
         .timeout(std::time::Duration::from_secs(40))
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
@@ -428,7 +529,9 @@ pub fn download_install_gamebanana_chpack(data_dir: &Path, mod_id: u64) -> Resul
     }
     let result = install_ctgp_chpacks_inner(data_dir, &temporary, true);
     let _ = std::fs::remove_file(&temporary);
-    result
+    let installed = result?;
+    record_gamebanana_chpack_install(data_dir, mod_id, &installed)?;
+    Ok(installed)
 }
 
 /// Remove one character pack by its listed filename, never by an arbitrary path.
@@ -967,6 +1070,20 @@ mod tests {
 
         std::fs::remove_dir_all(data).unwrap();
         std::fs::remove_dir_all(source.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn gamebanana_install_state_tracks_files_and_drops_removed_packs() {
+        let data = temp("gamebanana-install-state");
+        let directory = ctgp_chpack_dir(&data);
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("Ralsei.chpack"), b"pack").unwrap();
+        record_gamebanana_chpack_install(&data, 12345, &["Ralsei.chpack".to_owned()]).unwrap();
+        assert_eq!(installed_gamebanana_chpack_ids(&data), vec![12345]);
+
+        std::fs::remove_file(directory.join("Ralsei.chpack")).unwrap();
+        assert!(installed_gamebanana_chpack_ids(&data).is_empty());
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

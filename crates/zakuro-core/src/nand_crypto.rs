@@ -141,45 +141,70 @@ impl<R: Read + Seek> Fat16<R> {
 
         // Fixed-offset pads start at a FAT16 VBR. Older/unfixed Decrypt9 pads
         // cover the whole CTRNAND partition, whose first sector is an MBR.
-        let (volume_start, volume_size, geometry) = match Self::geometry(&first_sector, image_size) {
-            Ok(geometry) => (0, image_size, geometry),
-            Err(direct_error) => {
-                if first_sector[510..512] != [0x55, 0xAA] {
-                    return Err(direct_error);
+        let direct = Self::geometry(&first_sector, image_size)
+            .ok()
+            .map(|geometry| (0, image_size, geometry));
+        let mut located = direct;
+        let direct_error = Self::geometry(&first_sector, image_size).err();
+
+        if located.is_none() && first_sector[510..512] == [0x55, 0xAA] {
+            // Do not rely on the MBR partition-type byte. A few valid 3DS
+            // dumps use a type value that is not in the short FAT16 list;
+            // the BPB and the bounded partition range are the real checks.
+            for index in 0..4 {
+                let entry = &first_sector[446 + index * 16..462 + index * 16];
+                if entry[4] == 0 {
+                    continue;
+                }
+                let start_sector = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as u64;
+                let sector_count = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as u64;
+                if start_sector == 0 || sector_count == 0 {
+                    continue;
+                }
+                let start = start_sector.checked_mul(512)
+                    .ok_or_else(|| "MBR FAT16 partition offset overflow".to_owned())?;
+                let size = sector_count.checked_mul(512)
+                    .ok_or_else(|| "MBR FAT16 partition size overflow".to_owned())?;
+                let end = start.checked_add(size)
+                    .ok_or_else(|| "MBR FAT16 partition range overflow".to_owned())?;
+                if start < 512 || size < 512 || end > image_size {
+                    continue;
                 }
 
-                let mut found = None;
-                for index in 0..4 {
-                    let entry = &first_sector[446 + index * 16..462 + index * 16];
-                    let partition_type = entry[4];
-                    if !matches!(partition_type, 0x04 | 0x06 | 0x0E) {
-                        continue;
-                    }
-                    let start_sector = u32::from_le_bytes(entry[8..12].try_into().unwrap()) as u64;
-                    let sector_count = u32::from_le_bytes(entry[12..16].try_into().unwrap()) as u64;
-                    let start = start_sector.checked_mul(512)
-                        .ok_or_else(|| "MBR FAT16 partition offset overflow".to_owned())?;
-                    let size = sector_count.checked_mul(512)
-                        .ok_or_else(|| "MBR FAT16 partition size overflow".to_owned())?;
-                    let end = start.checked_add(size)
-                        .ok_or_else(|| "MBR FAT16 partition range overflow".to_owned())?;
-                    if start < 512 || size < 512 || end > image_size {
-                        continue;
-                    }
-
-                    let mut boot = [0u8; 512];
-                    image.seek(SeekFrom::Start(start)).map_err(io_error("seek to MBR FAT16 partition"))?;
-                    image.read_exact(&mut boot).map_err(io_error("read MBR FAT16 boot sector"))?;
-                    if let Ok(geometry) = Self::geometry(&boot, size) {
-                        found = Some((start, size, geometry));
-                        break;
-                    }
+                let mut boot = [0u8; 512];
+                image.seek(SeekFrom::Start(start)).map_err(io_error("seek to MBR partition"))?;
+                image.read_exact(&mut boot).map_err(io_error("read MBR partition boot sector"))?;
+                if let Ok(geometry) = Self::geometry(&boot, size) {
+                    located = Some((start, size, geometry));
+                    break;
                 }
-                found.ok_or_else(|| format!(
-                    "the decrypted CTRNAND image has no supported FAT16 volume (direct volume: {direct_error}; no valid primary FAT16 MBR partition was found)"
-                ))?
             }
-        };
+        }
+
+        if located.is_none() {
+            // The 3DS CTRNAND layout documents the FAT16 volume at +0x2CA00
+            // on Old 3DS-family systems and +0x2AE00 on New 3DS-family
+            // systems. These are safe fallbacks when a dump's MBR type byte
+            // or partition entry is unusual; the BPB must still validate.
+            for start in [0x2CA00u64, 0x2AE00u64] {
+                let Some(size) = image_size.checked_sub(start) else { continue };
+                if size < 512 {
+                    continue;
+                }
+                let mut boot = [0u8; 512];
+                image.seek(SeekFrom::Start(start)).map_err(io_error("seek to known CTRNAND FAT16 offset"))?;
+                image.read_exact(&mut boot).map_err(io_error("read known CTRNAND FAT16 boot sector"))?;
+                if let Ok(geometry) = Self::geometry(&boot, size) {
+                    located = Some((start, size, geometry));
+                    break;
+                }
+            }
+        }
+
+        let (volume_start, volume_size, geometry) = located.ok_or_else(|| format!(
+            "the decrypted CTRNAND image has no supported FAT16 volume (direct volume: {}; no valid MBR candidate or documented 3DS FAT16 offset passed BPB validation)",
+            direct_error.unwrap_or_else(|| "not a FAT16 boot sector".to_owned())
+        ))?;
 
         Ok(Self {
             image,
@@ -406,6 +431,12 @@ fn parse_directory(bytes: &[u8]) -> Vec<FatEntry> {
         let first_cluster = u16::from_le_bytes([raw[26], raw[27]]);
         let size = u32::from_le_bytes(raw[28..32].try_into().unwrap());
         let base = String::from_utf8_lossy(&raw[..8]).trim_end().to_owned();
+        // FAT subdirectories contain "." and ".." navigation entries. Their
+        // cluster numbers are not child directories (and ".." may be zero
+        // for the root), so never treat them as Friends-save path components.
+        if base == "." || base == ".." {
+            continue;
+        }
         let extension = String::from_utf8_lossy(&raw[8..11]).trim_end().to_owned();
         let name = if extension.is_empty() { base } else { format!("{base}.{extension}") };
         entries.push(FatEntry {
@@ -483,6 +514,10 @@ mod tests {
         image[ROOT_START..ROOT_START + 32]
             .copy_from_slice(&directory_entry("DATA", "", 0x10, 2, 0));
         image[DATA_START..DATA_START + 32]
+            .copy_from_slice(&directory_entry(".", "", 0x10, 2, 0));
+        image[DATA_START + 32..DATA_START + 64]
+            .copy_from_slice(&directory_entry("..", "", 0x10, 0, 0));
+        image[DATA_START + 64..DATA_START + 96]
             .copy_from_slice(&directory_entry("A1B2C3D4", "", 0x10, 3, 0));
         image[DATA_START + SECTOR..DATA_START + SECTOR + 32]
             .copy_from_slice(&directory_entry("SYSDATA", "", 0x10, 4, 0));
@@ -518,6 +553,36 @@ mod tests {
         image[446 + 12..446 + 16].copy_from_slice(&sectors.to_le_bytes());
         image[510..512].copy_from_slice(&[0x55, 0xAA]);
         image[PARTITION_START..].copy_from_slice(&volume);
+
+        let disa = extract_friends_disa(Cursor::new(image)).unwrap();
+        assert_eq!(&disa[0x100..0x104], b"DISA");
+    }
+
+    #[test]
+    fn finds_friends_disa_when_mbr_uses_an_unlisted_partition_type() {
+        const SECTOR: usize = 512;
+        const PARTITION_START: usize = 128 * SECTOR;
+        let volume = synthetic_friends_fat16();
+        let sectors = (volume.len() / SECTOR) as u32;
+        let mut image = vec![0u8; PARTITION_START + volume.len()];
+
+        image[446 + 4] = 0x83;
+        image[446 + 8..446 + 12].copy_from_slice(&(PARTITION_START as u32 / SECTOR as u32).to_le_bytes());
+        image[446 + 12..446 + 16].copy_from_slice(&sectors.to_le_bytes());
+        image[510..512].copy_from_slice(&[0x55, 0xAA]);
+        image[PARTITION_START..].copy_from_slice(&volume);
+
+        let disa = extract_friends_disa(Cursor::new(image)).unwrap();
+        assert_eq!(&disa[0x100..0x104], b"DISA");
+    }
+
+    #[test]
+    fn finds_friends_disa_at_documented_old_3ds_offset_without_a_usable_mbr_entry() {
+        const FAT16_START: usize = 0x2CA00;
+        let volume = synthetic_friends_fat16();
+        let mut image = vec![0u8; FAT16_START + volume.len()];
+        image[510..512].copy_from_slice(&[0x55, 0xAA]);
+        image[FAT16_START..].copy_from_slice(&volume);
 
         let disa = extract_friends_disa(Cursor::new(image)).unwrap();
         assert_eq!(&disa[0x100..0x104], b"DISA");

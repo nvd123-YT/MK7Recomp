@@ -306,6 +306,31 @@ fn write_state_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Open a trusted GameBanana page in the operating system's default browser.
+fn open_browser_url(url: &str) -> Result<(), String> {
+    if !url.starts_with("https://gamebanana.com/") {
+        return Err("Refusing to open a URL outside https://gamebanana.com/.".into());
+    }
+    let mut child = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map_err(|error| error.to_string())?
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+            .arg(url)
+            .spawn()
+            .map_err(|error| error.to_string())?
+    } else {
+        std::process::Command::new("xdg-open")
+            .arg(url)
+            .spawn()
+            .map_err(|error| error.to_string())?
+    };
+    drop(std::thread::spawn(move || child.wait()));
+    Ok(())
+}
+
 /// opens a folder in the system's file manager.
 fn show_folder(folder: &Path) {
     let program = if cfg!(windows) {
@@ -854,6 +879,9 @@ impl App {
     fn refresh_managed_chpacks(&mut self) {
         self.menus.managed_chpacks = self.data_dir.as_deref()
             .map(zakuro_core::mods::managed_chpacks)
+            .unwrap_or_default();
+        self.menus.installed_gamebanana_ids = self.data_dir.as_deref()
+            .map(zakuro_core::mods::installed_gamebanana_chpack_ids)
             .unwrap_or_default();
     }
 
@@ -1686,6 +1714,11 @@ impl App {
             }
             Action::SearchCtgpChpacks(query, page) => self.search_ctgp_chpacks(query, page),
             Action::DownloadCtgpChpack(id, name) => self.download_ctgp_chpack(id, name),
+            Action::OpenGameBanana(url) => {
+                if let Err(error) = open_browser_url(&url) {
+                    self.menus.message = Some(format!("Could not open the GameBanana page: {error}"));
+                }
+            }
             Action::CancelRecompile(program_id) => {
                 self.waiting.retain(|waiting| waiting.program_id != program_id);
                 for job in self.jobs.iter().filter(|job| job.program_id == program_id) {
@@ -2316,6 +2349,7 @@ impl App {
         let corner = self.overlay_corner.clone().filter(|_| game.is_some());
         let managed_mods = self.menus.managed_mods.clone();
         let managed_chpacks = self.menus.managed_chpacks.clone();
+        let installed_gamebanana_ids = self.menus.installed_gamebanana_ids.clone();
         let chpack_feed = self.chpack_feed.clone();
         let chpack_feed_total = self.chpack_feed_total;
         let chpack_feed_page = self.chpack_feed_page;
@@ -2347,6 +2381,7 @@ impl App {
                     ui.ctx(),
                     &managed_mods,
                     &managed_chpacks,
+                    &installed_gamebanana_ids,
                     &chpack_feed,
                     chpack_feed_total,
                     chpack_feed_page,

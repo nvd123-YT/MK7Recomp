@@ -1,3 +1,8 @@
+## Version 1.1.2 changes
+
+- Fixes the Old 2DS CTRNAND Friends-save import path by checking every bounded MBR partition candidate instead of trusting only a small list of partition-type values, then validating the documented Old/New 3DS FAT16 offsets as a fallback. FAT16 `. ` and `.. ` navigation entries are ignored so they cannot be mistaken for real folders. Adds regression coverage for unusual MBR type bytes, the documented Old 3DS offset, and dot entries.
+- Improves the CTGP-7 GameBanana browser with submission thumbnails, a clearer card-based layout, a direct open-in-browser action that works through the Linux desktop opener, and persistent per-submission installed/update status. A submission is shown as installed only while all of its tracked `.chpack` files still exist.
+
 ## Version 1.1.1 changes
 
 - Fixes legacy/unfixed Decrypt9 CTRNAND imports that include an MBR before the FAT16 volume. The importer now decrypts from the CTRNAND partition start, detects a supported primary FAT16 partition, bounds reads to that volume, and includes a regression test for an MBR-backed Old 2DS-style image.
