@@ -2,6 +2,12 @@
 name: Mario Kart 7 Recompiled Release
 
 on:
+  # Validate the complete release matrix whenever this workflow is changed.
+  # Push validation builds upload artifacts but do not publish a release.
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/release.yml"
   workflow_dispatch:
     inputs:
       tag:
