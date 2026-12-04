@@ -17,6 +17,6 @@ Update data is a separate title with the `0004000E` high word. The regional suff
 
 ## CTGP-7
 
-CTGP-7 officially requires the matching regional Mario Kart 7 v1.2 update and supports USA, Europe, Japan and Korea. This fork recognizes and attaches those four regional update titles, but **CTGP-7 is not currently playable here**: the runtime does not implement Luma3DS 3GX plugin execution or the title-install flow used by the CTGP-7 installer. RomFS and code-patch mod support alone cannot replace those systems.
+CTGP-7 officially requires the matching regional Mario Kart 7 v1.2 update and supports USA, Europe, Japan and Korea. This fork includes an experimental 3GX plugin loader and recognizes the matching regional update titles, but CTGP-7 has **not been validated end-to-end** and must not be considered fully compatible yet. Install the complete CTGP-7 folder in the guest-visible `user/sdmc` directory, including `resources/CTGP-7.3gx`. Character `.chpack` files belong in `user/sdmc/CTGP-7/MyStuff/Characters`. 3GX loading is off by default; explicitly installing a character pack opts in only when the CTGP plugin file is detected. The plugin still relies on partially implemented services, so a plugin-load warning or unsupported game revision can still prevent CTGP-7 from working.
 
 All other Nintendo 3DS titles are filtered out of the library and rejected when started directly. Decrypted game data is required. The title-specific recompiled output is generated locally and is not distributed with the project.
