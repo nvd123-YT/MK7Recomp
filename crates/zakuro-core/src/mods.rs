@@ -1664,7 +1664,7 @@ mod tests {
         std::fs::create_dir_all(title.join("romfs/Data")).unwrap();
         std::fs::write(title.join("romfs/Data/legacy.bin"), b"legacy").unwrap();
         assert_eq!(active_dirs(&data, id), vec![title.clone()]);
-        assert!(legacy_mod_present(&data, id));
+        assert_eq!(unmanaged_mod_count(&data, id), 1);
 
         // A launcher-managed directory is not applied until its marker is present.
         let first = title.join("A Mod (1)");
@@ -1674,19 +1674,23 @@ mod tests {
 
         std::fs::write(first.join(LAUNCHER_ENABLED), b"enabled").unwrap();
         assert_eq!(active_dirs(&data, id), vec![title.clone(), first.clone()]);
+        assert_eq!(unmanaged_mod_count(&data, id), 1);
 
         let second = title.join("B Mod (2)");
         std::fs::create_dir_all(second.join("romfs/Data")).unwrap();
         std::fs::write(second.join("romfs/Data/b.bin"), b"b").unwrap();
         std::fs::write(second.join(LAUNCHER_ENABLED), b"enabled").unwrap();
         assert_eq!(active_dirs(&data, id), vec![title.clone(), first.clone(), second.clone()]);
+        assert_eq!(unmanaged_mod_count(&data, id), 1);
 
         std::fs::remove_file(second.join(LAUNCHER_ENABLED)).unwrap();
         assert_eq!(active_dirs(&data, id), vec![title.clone(), first.clone()]);
+        assert_eq!(unmanaged_mod_count(&data, id), 2);
 
         // Turning off the remaining independent package leaves only the legacy root.
         std::fs::remove_file(first.join(LAUNCHER_ENABLED)).unwrap();
         assert_eq!(active_dirs(&data, id), vec![title]);
+        assert_eq!(unmanaged_mod_count(&data, id), 3);
         std::fs::remove_dir_all(data).unwrap();
     }
 }
