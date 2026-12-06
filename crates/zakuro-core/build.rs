@@ -16,6 +16,17 @@ fn collect_c_files(directory: &Path, output: &mut Vec<PathBuf>) {
 }
 
 fn main() {
+    // Keep the example stack large enough on Windows, as the original build
+    // script did before the RecompAchievements C SDK was added.
+    let windows = std::env::var("CARGO_CFG_TARGET_FAMILY").is_ok_and(|family| family == "windows");
+    if windows {
+        let stack = 8 << 20;
+        match std::env::var("CARGO_CFG_TARGET_ENV").as_deref() {
+            Ok("msvc") => println!("cargo:rustc-link-arg-examples=/STACK:{stack}"),
+            _ => println!("cargo:rustc-link-arg-examples=-Wl,--stack,{stack}"),
+        }
+    }
+
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("manifest directory"));
     let sdk = manifest.join("../../vendor/recomp-achievements/sdk");
     let cjson = sdk.join("third_party/cjson");
