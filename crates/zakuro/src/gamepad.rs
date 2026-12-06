@@ -224,7 +224,7 @@ fn pedal_value(raw: f32, range: PedalAxisRange) -> f32 {
         // Auto is deliberately safe for zero-rest wheel axes: negative
         // drift and an idle value of zero cannot apply throttle or brake.
         // Select Bipolar explicitly for an axis whose rest is -1.0.
-        PedalAxisRange::Auto => raw.max(0.0)
+        PedalAxisRange::Auto => raw.max(0.0),
         PedalAxisRange::ZeroToOne => raw.max(0.0),
         PedalAxisRange::Bipolar => (raw + 1.0) * 0.5,
         PedalAxisRange::ZeroToNegativeOne => (-raw).max(0.0),
