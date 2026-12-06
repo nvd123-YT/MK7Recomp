@@ -518,7 +518,7 @@ fn collect_gamebanana_category_tree(value: &serde_json::Value, parent: &str, out
 /// Fetch the live hierarchical category tree for the full Mario Kart 7 hub.
 pub fn gamebanana_mod_categories() -> Result<Vec<GameBananaCategory>, String> {
     let client = reqwest::blocking::Client::builder()
-        .user_agent("MarioKart7Recomp/1.1.3 (GameBanana mod browser)")
+        .user_agent("MarioKart7Recomp/1.1.4 (GameBanana mod browser)")
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
@@ -544,7 +544,7 @@ pub fn fetch_gamebanana_thumbnail(url: &str) -> Result<Vec<u8>, String> {
         return Err("The GameBanana thumbnail URL is not hosted by GameBanana.".into());
     }
     let client = reqwest::blocking::Client::builder()
-        .user_agent("MarioKart7Recomp/1.1.3 (GameBanana thumbnails)")
+        .user_agent("MarioKart7Recomp/1.1.4 (GameBanana thumbnails)")
         .timeout(std::time::Duration::from_secs(20))
         .build()
         .map_err(|error| format!("Could not initialize thumbnail networking: {error}"))?;
@@ -568,7 +568,7 @@ pub fn fetch_gamebanana_thumbnail(url: &str) -> Result<Vec<u8>, String> {
 pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -> Result<GameBananaModFeed, String> {
     let page = page.clamp(1, 200);
     let client = reqwest::blocking::Client::builder()
-        .user_agent("MarioKart7Recomp/1.1.3 (GameBanana mod browser)")
+        .user_agent("MarioKart7Recomp/1.1.4 (GameBanana mod browser)")
         .timeout(std::time::Duration::from_secs(25))
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
@@ -712,7 +712,7 @@ pub fn download_install_gamebanana_mod(
     mod_id: u64,
 ) -> Result<GameBananaInstallReport, String> {
     let client = reqwest::blocking::Client::builder()
-        .user_agent("MarioKart7Recomp/1.1.3 (GameBanana mod installer)")
+        .user_agent("MarioKart7Recomp/1.1.4 (GameBanana mod installer)")
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|error| format!("Could not initialize GameBanana networking: {error}"))?;
