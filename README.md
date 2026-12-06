@@ -219,7 +219,7 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 
 1. Open the repository and select **Releases → Draft a new release**.
 2. In **Choose a tag**, type `v1.1.4`, then select **Create new tag: v1.1.4**.
-3. Set **Target** to `main` so the release tag points to the 1.1.0 implementation.
+3. Set **Target** to `main` so the release tag points to the current 1.1.4 implementation.
 4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.1.4`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
 
 The Rust workspace version is `1.1.4`. The matching release tag is `v1.1.4`; leave all previous version tags unchanged.
