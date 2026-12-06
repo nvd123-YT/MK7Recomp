@@ -200,11 +200,10 @@ impl RecompAchievements {
                     continue;
                 };
 
-                let completed = record & 0x01 != 0;
                 let trophy = (record >> 4) & 0x03;
                 let rank = (record >> 1) & 0x07;
-                let gold = completed && trophy == 3;
-                let three_stars = completed && rank == 6;
+                let gold = is_gold_record(record);
+                let three_stars = is_three_star_record(record);
                 cup_gold |= gold;
                 all_cups_gold &= gold;
                 all_cups_three_stars &= three_stars;

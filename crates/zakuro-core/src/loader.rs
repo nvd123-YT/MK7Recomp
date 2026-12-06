@@ -244,6 +244,9 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
         }
     }
 
+    // System::new starts with no title ID; give the kernel the loaded
+    // program ID before starting title-specific services or saving states.
+    system.kernel.program_id = title.program_id();
     system.title = Some(title);
     system.achievements.start(system.kernel.program_id);
     Ok(system)
