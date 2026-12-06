@@ -9,7 +9,7 @@ use std::os::raw::{c_char, c_void};
 
 use crate::memory::Memory;
 
-const MK7_USA: u64 = 0x0004_0000_0000_0800;
+const MK7_USA: u64 = 0x0004_0000_0003_0800;
 const ROOT_SYSTEM: u32 = 0x0067_89B8;
 const ENGINE_KEY: u32 = 0x75F1_B26B;
 
@@ -73,7 +73,8 @@ pub(crate) struct RecompAchievements {
     mushroom_bounces: u8,
     mushroom_bounces_sent: bool,
     train_hit_sent: bool,
-    item_hit_count: Option<u32>,
+    /// Last hit-reaction state for each CPU kart; 0x12 is the game's no-hit value.
+    item_hit_reactions: [u8; 8],
 }
 
 impl Default for RecompAchievements {
@@ -96,7 +97,7 @@ impl Default for RecompAchievements {
             mushroom_bounces: 0,
             mushroom_bounces_sent: false,
             train_hit_sent: false,
-            item_hit_count: None,
+            item_hit_reactions: [0x12; 8],
         }
     }
 }
@@ -200,8 +201,6 @@ impl RecompAchievements {
                     continue;
                 };
 
-                let trophy = (record >> 4) & 0x03;
-                let rank = (record >> 1) & 0x07;
                 let gold = is_gold_record(record);
                 let three_stars = is_three_star_record(record);
                 cup_gold |= gold;
@@ -230,8 +229,9 @@ impl RecompAchievements {
         }
 
         if !self.gold_part_sent {
-            let tires = read_u16(memory, save + TIRE_UNLOCKS_OFFSET).unwrap_or(0);
-            let gliders = read_u16(memory, save + GLIDER_UNLOCKS_OFFSET).unwrap_or(0);
+            // Both unlock fields are u8 bitfields in the researched save layout.
+            let tires = read_u8(memory, save + TIRE_UNLOCKS_OFFSET).unwrap_or(0);
+            let gliders = read_u8(memory, save + GLIDER_UNLOCKS_OFFSET).unwrap_or(0);
             if (tires | gliders) & (1 << 6) != 0 {
                 emit_event("golden_tires_or_gold_glider_unlocked");
                 self.gold_part_sent = true;
@@ -280,7 +280,7 @@ impl RecompAchievements {
             self.previous_state = None;
             self.previous_lakitu = false;
             self.previous_mushroom_bounce = false;
-            self.item_hit_count = None;
+            self.item_hit_reactions = [0x12; 8];
             return;
         };
 
@@ -290,10 +290,10 @@ impl RecompAchievements {
             self.mushroom_bounces = 0;
             self.mushroom_bounces_sent = false;
             self.train_hit_sent = false;
-            self.item_hit_count = None;
+            self.item_hit_reactions = [0x12; 8];
         }
 
-        if new_goal && race.detail == 0 {
+        if new_goal && race.detail == 0 && race.rule <= 3 {
             emit_event("race_completed");
 
             if race.rank == 1 && race.rule == 3 {
@@ -351,14 +351,31 @@ impl RecompAchievements {
         }
 
         if race.state == 2 {
-            if let Some(count) = race.item_hit_count {
-                if self.item_hit_count.is_some_and(|previous| count > previous) {
+            // Each opponent Vehicle records the item that hit it, who threw it,
+            // and the reaction. A transition away from Dummy (0x12), with the
+            // player as thrower (0) and a real item ID, is a verified hit.
+            for kart in 1..race.kart_count.min(8) as usize {
+                let Some(unit_address) = race.kart_units.checked_add((kart as u32) * 4) else {
+                    continue;
+                };
+                let Some(unit) = read_pointer(memory, unit_address) else {
+                    continue;
+                };
+                let Some(vehicle) = read_pointer(memory, unit.saturating_add(0x2C)) else {
+                    continue;
+                };
+                let Some(reaction) = read_u8(memory, vehicle.saturating_add(0x1168)) else {
+                    continue;
+                };
+                let item = read_u32(memory, vehicle.saturating_add(0x117C)).unwrap_or(u32::MAX);
+                let hit_by = read_u32(memory, vehicle.saturating_add(0x1180)).unwrap_or(u32::MAX);
+                if player_item_hit(self.item_hit_reactions[kart], reaction, item, hit_by) {
                     emit_event("opponent_hit_with_item");
                 }
-                self.item_hit_count = Some(count);
+                self.item_hit_reactions[kart] = reaction;
             }
         } else {
-            self.item_hit_count = race.item_hit_count;
+            self.item_hit_reactions = [0x12; 8];
         }
 
         self.previous_state = Some(race.state);
@@ -377,7 +394,7 @@ impl RecompAchievements {
         self.mushroom_bounces = 0;
         self.mushroom_bounces_sent = false;
         self.train_hit_sent = false;
-        self.item_hit_count = None;
+        self.item_hit_reactions = [0x12; 8];
     }
 }
 
@@ -416,7 +433,8 @@ struct RaceContext {
     vehicle: u32,
     status_flags: u32,
     hit_reaction: Option<u8>,
-    item_hit_count: Option<u32>,
+    kart_units: u32,
+    kart_count: u32,
 }
 
 fn race_context(memory: &Memory) -> Option<RaceContext> {
@@ -442,6 +460,7 @@ fn race_context(memory: &Memory) -> Option<RaceContext> {
 
     let object_director = read_pointer(memory, director_list.checked_add(0x18)?)?;
     let kart_director = read_pointer(memory, director_list.checked_add(0x10)?)?;
+    // Kart::Director::m_units is a sead::Buffer: count at +0x28, data at +0x2C.
     let unit_count = read_u32(memory, kart_director.checked_add(0x28)?)?.min(8);
     let units = read_pointer(memory, kart_director.checked_add(0x2C)?)?;
     if unit_count == 0 {
@@ -452,12 +471,10 @@ fn race_context(memory: &Memory) -> Option<RaceContext> {
     let status_flags = read_u32(memory, vehicle.checked_add(0xC30)?)?;
     let hit_reaction = read_u8(memory, vehicle.checked_add(0x1168)?);
 
-    // LogRecorder::m_logs[USED_ITEM_AND_HIT_SOMEONE] is buffer index 2.
-    let log_recorder = read_pointer(memory, race_director.checked_add(0x1C0)?);
-    let item_hit_count = log_recorder.and_then(|recorder| read_u32(memory, recorder.checked_add(0x10)?));
-
     Some(RaceContext {
         object_director,
+        kart_units: units,
+        kart_count: unit_count,
         state,
         rank,
         course,
@@ -468,7 +485,6 @@ fn race_context(memory: &Memory) -> Option<RaceContext> {
         vehicle,
         status_flags,
         hit_reaction,
-        item_hit_count,
     })
 }
 
@@ -561,18 +577,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cup_record_bits_require_a_completed_gold_trophy() {
+    fn cup_record_bits_match_the_researched_gold_trophy_mask() {
+        assert!(is_gold_record(0x30));
         assert!(is_gold_record(0x31));
-        assert!(!is_gold_record(0x21)); // silver
-        assert!(!is_gold_record(0x11)); // bronze
-        assert!(!is_gold_record(0x30)); // incomplete, even if trophy bits look gold
+        assert!(!is_gold_record(0x20)); // silver
+        assert!(!is_gold_record(0x10)); // bronze
     }
 
     #[test]
-    fn three_star_record_requires_completed_flag() {
+    fn three_star_record_matches_the_researched_rank_mask() {
+        assert!(is_three_star_record(0x0C));
         assert!(is_three_star_record(0x0D));
-        assert!(!is_three_star_record(0x0C));
+        assert!(!is_three_star_record(0x0A));
         assert!(!is_three_star_record(0x0B));
+    }
+
+    #[test]
+    fn item_hit_requires_a_real_item_and_player_as_the_thrower() {
+        assert!(player_item_hit(0x12, 0x04, 1, 0));
+        assert!(!player_item_hit(0x04, 0x04, 1, 0)); // same reaction; not a new hit
+        assert!(!player_item_hit(0x12, 0x04, u32::MAX, 0)); // no item
+        assert!(!player_item_hit(0x12, 0x04, 1, 2)); // another kart threw it
+        assert!(!player_item_hit(0x12, 0x12, 1, 0)); // no reaction
+    }
+
+    #[test]
+    fn usa_title_id_matches_the_mk7_media_id() {
+        assert_eq!(MK7_USA, 0x0004_0000_0003_0800);
     }
 
     #[test]
@@ -595,16 +626,34 @@ mod tests {
             "rosalinas_ice_world_rosalina_gp_win", "golden_tires_or_gold_glider_unlocked",
             "shy_guy_bazaar_shy_guy_gp_win", "opponent_hit_with_item", "three_stars_all_cups_all_cc",
         ]);
+        assert_eq!(names.len(), 30);
         for (index, name) in names.iter().enumerate() {
             assert!(!names[..index].contains(name), "duplicate event: {name}");
         }
+
+        let list: serde_json::Value =
+            serde_json::from_str(include_str!("../../../recomp-achievements.json")).unwrap();
+        let json_events: std::collections::BTreeSet<&str> = list["achievements"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|achievement| achievement["event"].as_str().unwrap())
+            .collect();
+        let code_events: std::collections::BTreeSet<&str> = names.into_iter().collect();
+        assert_eq!(json_events, code_events, "the event list and game emitters must match");
     }
 }
 
 fn is_gold_record(record: u8) -> bool {
-    record & 1 != 0 && (record >> 4) & 3 == 3
+    // Research-verified trophy bits 4-5 are 3 for gold.
+    (record >> 4) & 3 == 3
 }
 
 fn is_three_star_record(record: u8) -> bool {
-    record & 1 != 0 && (record >> 1) & 7 == 6
+    // Research-verified rank bits 1-3 are 6 for a three-star result.
+    (record >> 1) & 7 == 6
+}
+
+fn player_item_hit(previous_reaction: u8, reaction: u8, item: u32, hit_by: u32) -> bool {
+    previous_reaction == 0x12 && reaction != 0x12 && item != u32::MAX && hit_by == 0
 }

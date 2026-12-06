@@ -134,7 +134,9 @@ impl Gamepads {
                         if !left_out(&pad, &reports) {
                             // An unclassified HID axis may be a wheel's hat switch.
                             // Capture a deliberate direction as a digital binding.
-                            if axis == Axis::Unknown && value.abs() >= 0.50 {
+                            if matches!(axis, Axis::Unknown | Axis::DPadX | Axis::DPadY)
+                                && value.abs() >= 0.50
+                            {
                                 self.raw_axis_event = Some(RawAxisInput {
                                     device_id: pad.uuid(),
                                     device_name: pad.name().to_owned(),
