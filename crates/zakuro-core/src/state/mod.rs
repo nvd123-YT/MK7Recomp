@@ -245,6 +245,7 @@ impl System {
         self.pacing = Pacing::default();
         self.prefetch_aborts.clear();
         self.undefined_seen.clear();
+        self.achievements.state_restored();
         Ok(())
     }
 }

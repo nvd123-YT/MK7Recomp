@@ -17,6 +17,7 @@ pub mod mods;
 pub mod plugin_3gx;
 pub mod plugin_3gx_loader;
 pub mod replay;
+mod recomp_achievements;
 pub mod network_identity;
 pub mod nand_import;
 pub mod nand_crypto;
@@ -235,6 +236,8 @@ pub struct System {
     pub microphone: Option<Box<dyn microphone::Microphone>>,
     /// the room local wireless goes through, none with wireless off.
     pub room: Option<room::Link>,
+    /// RecompLauncher event bridge; unlocked achievements remain launcher-owned.
+    achievements: recomp_achievements::RecompAchievements,
     /// errors the title reported through err:f, newest last.
     pub fatal_errors: Vec<String>,
     /// undefined instructions we have seen, so the log stays readable.
@@ -340,6 +343,7 @@ impl System {
             camera: None,
             microphone: None,
             room: None,
+            achievements: recomp_achievements::RecompAchievements::default(),
             fatal_errors: Vec::new(),
             undefined_seen: BTreeMap::new(),
             prefetch_aborts: BTreeMap::new(),
@@ -1057,6 +1061,8 @@ impl System {
     fn end_frame(&mut self) {
         self.idle_interrupted(false);
         self.frames += 1;
+        let program_id = self.kernel.program_id;
+        self.achievements.frame(&self.memory, program_id);
         if self.frames.is_multiple_of(hints::SAVE_EVERY) {
             if let Some(hints) = &mut self.hints {
                 hints.save();

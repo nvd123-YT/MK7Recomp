@@ -245,6 +245,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     }
 
     system.title = Some(title);
+    system.achievements.start(system.kernel.program_id);
     Ok(system)
 }
 

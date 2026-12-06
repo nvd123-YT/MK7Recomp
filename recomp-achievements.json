@@ -1,0 +1,247 @@
+{
+  "format": 1,
+  "game": "mk7recomp",
+  "source": "events",
+  "console": "",
+  "versions": ">=1.1.4",
+  "achievements": [
+    {
+      "id": 1,
+      "title": "Welcome to Mario Kart!",
+      "description": "Play a race!",
+      "points": 5,
+      "event": "race_completed"
+    },
+    {
+      "id": 2,
+      "title": "Shrooms?",
+      "description": "Win the Mushroom Cup on any CC",
+      "points": 5,
+      "type": "win",
+      "event": "mushroom_cup_won"
+    },
+    {
+      "id": 3,
+      "title": "Flowers!",
+      "description": "Win the Flower Cup on any CC",
+      "points": 5,
+      "type": "win",
+      "event": "flower_cup_won"
+    },
+    {
+      "id": 4,
+      "title": "Super Stars!",
+      "description": "Win the Star Cup on any CC",
+      "points": 10,
+      "type": "win",
+      "event": "star_cup_won"
+    },
+    {
+      "id": 5,
+      "title": "You Are Special!",
+      "description": "Win the Special Cup on any CC",
+      "points": 50,
+      "type": "win",
+      "event": "special_cup_won"
+    },
+    {
+      "id": 6,
+      "title": "Green or Red?",
+      "description": "Win the Shell Cup on any CC",
+      "points": 5,
+      "type": "win",
+      "event": "shell_cup_won"
+    },
+    {
+      "id": 7,
+      "title": "That's Bananas!",
+      "description": "Win the Banana Cup on any CC",
+      "points": 5,
+      "type": "win",
+      "event": "banana_cup_won"
+    },
+    {
+      "id": 8,
+      "title": "Mario 3?",
+      "description": "Win the Leaf Cup on any CC",
+      "points": 10,
+      "type": "win",
+      "event": "leaf_cup_won"
+    },
+    {
+      "id": 9,
+      "title": "BAM! Shock Dodge!",
+      "description": "Win the Lightning Cup on any CC",
+      "points": 25,
+      "type": "win",
+      "event": "lightning_cup_won"
+    },
+    {
+      "id": 10,
+      "title": "Mirrors?",
+      "description": "Win any cup on Mirror Mode",
+      "points": 10,
+      "type": "win",
+      "event": "mirror_mode_cup_won"
+    },
+    {
+      "id": 11,
+      "title": "Balloons!",
+      "description": "Win a Balloon Battle",
+      "points": 5,
+      "type": "win",
+      "event": "balloon_battle_won"
+    },
+    {
+      "id": 12,
+      "title": "Run Bandit Run!",
+      "description": "Win a Coin Runners Battle!",
+      "points": 5,
+      "type": "win",
+      "event": "coin_runners_battle_won"
+    },
+    {
+      "id": 13,
+      "title": "Boo!",
+      "description": "Beat any Staff Ghost",
+      "points": 5,
+      "type": "win",
+      "event": "staff_ghost_beaten"
+    },
+    {
+      "id": 14,
+      "title": "Scary!",
+      "description": "Beat 16 Staff Ghosts",
+      "points": 10,
+      "type": "win",
+      "event": "sixteen_staff_ghosts_beaten"
+    },
+    {
+      "id": 15,
+      "title": "Legend!",
+      "description": "Beat 32 Staff Ghosts",
+      "points": 25,
+      "type": "win",
+      "event": "thirty_two_staff_ghosts_beaten"
+    },
+    {
+      "id": 16,
+      "title": "Hall of Famer!",
+      "description": "Win every Cup on every CC",
+      "points": 50,
+      "type": "progression",
+      "event": "all_cups_won_all_cc"
+    },
+    {
+      "id": 17,
+      "title": "You're still alive???",
+      "description": "Get hit by the train on N64 Kalimari Desert",
+      "points": 5,
+      "type": "missable",
+      "event": "kalimari_desert_train_hit"
+    },
+    {
+      "id": 18,
+      "title": "WAHHHHHHH",
+      "description": "Fall off on either Rainbow Road or SNES Rainbow Road",
+      "points": 5,
+      "type": "missable",
+      "event": "rainbow_road_or_snes_rainbow_road_fall"
+    },
+    {
+      "id": 19,
+      "title": "Boing!",
+      "description": "Bounce off mushrooms 10 times in Wii Mushroom Gorge",
+      "points": 5,
+      "type": "missable",
+      "event": "wii_mushroom_gorge_mushroom_bounces_10"
+    },
+    {
+      "id": 20,
+      "title": "Toad Dominance!",
+      "description": "Win as Toad on Toad Circuit (any CC Grand Prix)",
+      "points": 5,
+      "type": "missable",
+      "event": "toad_circuit_toad_gp_win"
+    },
+    {
+      "id": 21,
+      "title": "Truly Bowser's",
+      "description": "Win as Bowser on either Bowser's Castle or GBA Bowser Castle 1 (Any CC Grand Prix)",
+      "points": 5,
+      "type": "missable",
+      "event": "bowsers_castle_or_gba_bowser_castle_1_bowser_gp_win"
+    },
+    {
+      "id": 22,
+      "title": "Koopa's Beach Day",
+      "description": "Win as Koopa Troopa on N64 Koopa Troopa Beach (Any CC Grand Prix)",
+      "points": 5,
+      "type": "missable",
+      "event": "koopa_troopa_beach_koopa_troopa_gp_win"
+    },
+    {
+      "id": 23,
+      "title": "I Hate My Brother",
+      "description": "Win as Wario on Waluigi Pinball (Any CC Grand Prix)",
+      "points": 5,
+      "type": "missable",
+      "event": "waluigi_pinball_wario_gp_win"
+    },
+    {
+      "id": 24,
+      "title": "Green Time!",
+      "description": "Win as Luigi on N64 Luigi Raceway or Luigi's Mansion (Any CC Grand Prix)",
+      "points": 5,
+      "type": "missable",
+      "event": "luigi_raceway_or_luigis_mansion_luigi_gp_win"
+    },
+    {
+      "id": 25,
+      "title": "Barrel Blast!",
+      "description": "Win as Donkey Kong on DK Jungle or DS DK Pass (Any CC Grand Prix)",
+      "points": 5,
+      "type": "missable",
+      "event": "dk_jungle_or_ds_dk_pass_donkey_kong_gp_win"
+    },
+    {
+      "id": 26,
+      "title": "Ice Queen!",
+      "description": "Win as Rosalina on Rosalina's Ice World (Any CC Grand Prix)",
+      "points": 5,
+      "type": "missable",
+      "event": "rosalinas_ice_world_rosalina_gp_win"
+    },
+    {
+      "id": 27,
+      "title": "GOLD!",
+      "description": "Unlock the Golden Tires or Gold Glider",
+      "points": 5,
+      "type": "progression",
+      "event": "golden_tires_or_gold_glider_unlocked"
+    },
+    {
+      "id": 28,
+      "title": "Are you Shy, Guy?",
+      "description": "Win as Shy Guy on Shy Guy Bazaar (Any CC Grand Prix)",
+      "points": 5,
+      "type": "missable",
+      "event": "shy_guy_bazaar_shy_guy_gp_win"
+    },
+    {
+      "id": 29,
+      "title": "Item User!",
+      "description": "Hit someone with an Item",
+      "points": 5,
+      "event": "opponent_hit_with_item"
+    },
+    {
+      "id": 30,
+      "title": "Ultimate Mario Karter!",
+      "description": "Get 3 Stars on Every Cup on Every CC",
+      "points": 50,
+      "type": "progression",
+      "event": "three_stars_all_cups_all_cc"
+    }
+  ]
+}
