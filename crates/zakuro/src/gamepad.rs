@@ -221,11 +221,10 @@ impl Gamepads {
 
 fn pedal_value(raw: f32, range: PedalAxisRange) -> f32 {
     match range {
-        // A zero resting value must stay zero; a bipolar axis at rest=-1
-        // is normalized to zero. A reversed pedal can select 0-to--1.
-        PedalAxisRange::Auto => {
-            if raw >= 0.0 { raw } else { (raw + 1.0) * 0.5 }
-        }
+        // Auto is deliberately safe for zero-rest wheel axes: negative
+        // drift and an idle value of zero cannot apply throttle or brake.
+        // Select Bipolar explicitly for an axis whose rest is -1.0.
+        PedalAxisRange::Auto => raw.max(0.0)
         PedalAxisRange::ZeroToOne => raw.max(0.0),
         PedalAxisRange::Bipolar => (raw + 1.0) * 0.5,
         PedalAxisRange::ZeroToNegativeOne => (-raw).max(0.0),
@@ -370,17 +369,19 @@ mod tests {
     }
 
     #[test]
-    fn automatic_pedals_do_not_treat_zero_rest_as_half_pressed() {
+    fn automatic_pedals_treat_zero_and_negative_drift_as_rest() {
+        assert_eq!(pedal_value(-0.25, PedalAxisRange::Auto), 0.0);
         assert_eq!(pedal_value(0.0, PedalAxisRange::Auto), 0.0);
         assert_eq!(pedal_value(0.25, PedalAxisRange::Auto), 0.25);
         assert_eq!(pedal_value(1.0, PedalAxisRange::Auto), 1.0);
     }
 
     #[test]
-    fn automatic_pedals_support_bipolar_rest_at_minus_one() {
+    fn bipolar_pedals_require_the_explicit_bipolar_range() {
         assert_eq!(pedal_value(-1.0, PedalAxisRange::Auto), 0.0);
-        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto), 1.0);
+        assert_eq!(pedal_value(0.0, PedalAxisRange::Auto), 0.0);
         assert_eq!(pedal_value(-1.0, PedalAxisRange::Bipolar), 0.0);
+        assert_eq!(pedal_value(0.0, PedalAxisRange::Bipolar), 0.5);
         assert_eq!(pedal_value(1.0, PedalAxisRange::Bipolar), 1.0);
     }
 
