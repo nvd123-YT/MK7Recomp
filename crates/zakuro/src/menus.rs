@@ -1433,7 +1433,7 @@ impl Menus {
                         } else if let Some(raw) = raw {
                             format!("Raw {}", raw.code)
                         } else {
-                            button_name(*button)
+                            button_name(*button).to_owned()
                         };
                         let response = ui.add_sized([110.0, 20.0], egui::Button::new(text));
                         let response = match raw {
