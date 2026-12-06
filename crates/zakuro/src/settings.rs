@@ -412,6 +412,73 @@ impl Keys {
     }
 }
 
+/// Which emulated 3DS button a raw HID control can drive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PadKey {
+    A, B, X, Y, L, R, Start, Select, Up, Down, Left, Right, Zl, Zr,
+}
+
+impl PadKey {
+    pub const ALL: [PadKey; 14] = [
+        PadKey::A, PadKey::B, PadKey::X, PadKey::Y, PadKey::L, PadKey::R,
+        PadKey::Start, PadKey::Select, PadKey::Up, PadKey::Down, PadKey::Left,
+        PadKey::Right, PadKey::Zl, PadKey::Zr,
+    ];
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        Self::ALL.get(index).copied()
+    }
+
+    pub fn state(self) -> PadState {
+        match self {
+            PadKey::A => PadState::A,
+            PadKey::B => PadState::B,
+            PadKey::X => PadState::X,
+            PadKey::Y => PadState::Y,
+            PadKey::L => PadState::L,
+            PadKey::R => PadState::R,
+            PadKey::Start => PadState::START,
+            PadKey::Select => PadState::SELECT,
+            PadKey::Up => PadState::UP,
+            PadKey::Down => PadState::DOWN,
+            PadKey::Left => PadState::LEFT,
+            PadKey::Right => PadState::RIGHT,
+            PadKey::Zl => PadState::ZL,
+            PadKey::Zr => PadState::ZR,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            PadKey::A => "A",
+            PadKey::B => "B",
+            PadKey::X => "X",
+            PadKey::Y => "Y",
+            PadKey::L => "L",
+            PadKey::R => "R",
+            PadKey::Start => "Start",
+            PadKey::Select => "Select",
+            PadKey::Up => "D-pad up",
+            PadKey::Down => "D-pad down",
+            PadKey::Left => "D-pad left",
+            PadKey::Right => "D-pad right",
+            PadKey::Zl => "ZL",
+            PadKey::Zr => "ZR",
+        }
+    }
+}
+
+/// A button that has no standard gilrs mapping. The raw code is specific to
+/// its device, so it is stored with the UUID instead of treated as a global button.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawPadBinding {
+    pub key: PadKey,
+    pub device_id: [u8; 16],
+    pub device_name: String,
+    pub code: Code,
+}
+
 /// the controller buttons the console's buttons are on, the face buttons
 /// where the 3DS has them rather than by their letters. the circle pad is
 /// the left stick and the C-stick the right one.
@@ -432,6 +499,9 @@ pub struct PadButtons {
     pub right: Button,
     pub zl: Button,
     pub zr: Button,
+    /// Per-device bindings for buttons gilrs reports as Unknown.
+    #[serde(default)]
+    pub raw: Vec<RawPadBinding>,
 }
 
 impl Default for PadButtons {
@@ -451,6 +521,7 @@ impl Default for PadButtons {
             right: Button::DPadRight,
             zl: Button::LeftTrigger2,
             zr: Button::RightTrigger2,
+            raw: Vec::new(),
         }
     }
 }
@@ -497,22 +568,30 @@ impl PadButtons {
     }
 }
 
-/// Which end of a racing pedal's axis represents a pressed pedal.
+/// How a racing-wheel pedal's axis value represents a pressed amount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PedalAxisRange {
-    /// Gilrs-normalized axis: -1.0 at rest, +1.0 fully pressed.
+    /// Detect common bipolar and zero-based axes, without treating a zero rest
+    /// value as half-pressed. Safest default for racing wheels.
     #[default]
-    NegativeToPositive,
-    /// Trigger-style axis: 0.0 at rest, +1.0 fully pressed.
+    #[serde(alias = "negative_to_positive")]
+    Auto,
+    /// Trigger style: 0.0 at rest, +1.0 fully pressed.
     ZeroToOne,
+    /// Bipolar: -1.0 at rest, +1.0 fully pressed.
+    Bipolar,
+    /// Reverse polarity: 0.0 at rest, -1.0 fully pressed.
+    ZeroToNegativeOne,
 }
 
 impl PedalAxisRange {
     pub fn name(self) -> &'static str {
         match self {
-            PedalAxisRange::NegativeToPositive => "-1 to +1",
+            PedalAxisRange::Auto => "Auto detect",
             PedalAxisRange::ZeroToOne => "0 to +1",
+            PedalAxisRange::Bipolar => "-1 to +1",
+            PedalAxisRange::ZeroToNegativeOne => "0 to -1",
         }
     }
 }

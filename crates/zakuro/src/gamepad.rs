@@ -27,11 +27,21 @@ pub struct AxisInput {
     pub code: Code,
 }
 
+/// A pressed HID button that has no standard gilrs mapping.
+#[derive(Debug, Clone)]
+pub struct RawButtonInput {
+    pub device_id: [u8; 16],
+    pub device_name: String,
+    pub code: Code,
+}
+
 pub struct Gamepads {
     /// none when the system could not be asked for controllers.
     gilrs: Option<Gilrs>,
     buttons: PadButtons,
     axis_event: Option<AxisInput>,
+    /// Most recent pressed control gilrs could not map to a standard button.
+    button_event: Option<RawButtonInput>,
     /// Pro Controllers read from their own reports, on macOS.
     pro: Controllers,
     /// the buttons they held at the last poll, to tell the ones pressed
@@ -55,6 +65,7 @@ impl Gamepads {
             gilrs: None,
             buttons,
             axis_event: None,
+            button_event: None,
             pro: Controllers::new(),
             pro_held: Vec::new(),
         }
@@ -87,16 +98,22 @@ impl Gamepads {
     pub fn poll(&mut self) -> Vec<Button> {
         let mut pressed = Vec::new();
         self.axis_event = None;
+        self.button_event = None;
         let reports = self.pro.reports();
         if let Some(gilrs) = &mut self.gilrs {
             while let Some(event) = gilrs.next_event() {
                 match event.event {
-                    EventType::ButtonPressed(button, _) if !left_out(&gilrs.gamepad(event.id), &reports) => {
-                        // Wheels and other HID devices can expose controls with no SDL mapping.
-                        // gilrs deliberately reports those as Unknown; never feed that sentinel
-                        // to a button lookup or remember it as a bindable input.
+                    EventType::ButtonPressed(button, code) if !left_out(&gilrs.gamepad(event.id), &reports) => {
+                        let pad = gilrs.gamepad(event.id);
                         if let Some(button) = supported_button(button) {
                             pressed.push(button);
+                        } else {
+                            // Keep the raw device code so unmapped wheel controls can still bind.
+                            self.button_event = Some(RawButtonInput {
+                                device_id: pad.uuid(),
+                                device_name: pad.name().to_owned(),
+                                code,
+                            });
                         }
                     },
                     EventType::AxisChanged(_, value, code) => {
@@ -130,6 +147,11 @@ impl Gamepads {
 
     pub fn take_axis(&mut self) -> Option<AxisInput> {
         self.axis_event.take()
+    }
+
+    /// Takes the most recent raw button press, if one arrived this poll.
+    pub fn take_raw_button(&mut self) -> Option<RawButtonInput> {
+        self.button_event.take()
     }
 
     /// whether a controller holds button down.
@@ -167,6 +189,12 @@ impl Gamepads {
                     }
                 }
             }
+            // Raw codes are per-device, and work for controls with no SDL mapping.
+            for binding in &self.buttons.raw {
+                if binding.device_id == pad.uuid() && pad.state().is_pressed(binding.code) {
+                    state.buttons.set(binding.key.state(), true);
+                }
+            }
             // the d-pad of some controllers is a pair of axes
             let dpad = [
                 (PadState::RIGHT, pad.value(Axis::DPadX) > 0.5),
@@ -188,6 +216,19 @@ impl Gamepads {
             }
         }
         state
+    }
+}
+
+fn pedal_value(raw: f32, range: PedalAxisRange) -> f32 {
+    match range {
+        // A zero resting value must stay zero; a bipolar axis at rest=-1
+        // is normalized to zero. A reversed pedal can select 0-to--1.
+        PedalAxisRange::Auto => {
+            if raw >= 0.0 { raw } else { (raw + 1.0) * 0.5 }
+        }
+        PedalAxisRange::ZeroToOne => raw.max(0.0),
+        PedalAxisRange::Bipolar => (raw + 1.0) * 0.5,
+        PedalAxisRange::ZeroToNegativeOne => (-raw).max(0.0),
     }
 }
 
@@ -216,10 +257,7 @@ fn apply_wheel(state: &mut InputState, pad: &Gamepad, wheel: &WheelSettings) {
     let pedal_pressed = |code: Option<Code>, inverted: bool| -> bool {
         let Some(code) = code else { return false };
         let raw = pad.state().value(code).clamp(-1.0, 1.0);
-        let mut value = match wheel.pedal_axis_range {
-            PedalAxisRange::NegativeToPositive => (raw + 1.0) * 0.5,
-            PedalAxisRange::ZeroToOne => raw.max(0.0),
-        };
+        let mut value = pedal_value(raw, wheel.pedal_axis_range);
         if inverted {
             value = 1.0 - value;
         }
@@ -329,6 +367,27 @@ mod tests {
     fn unmapped_hid_buttons_are_ignored_instead_of_reaching_gilrs_assertions() {
         assert_eq!(supported_button(Button::Unknown), None);
         assert_eq!(supported_button(Button::South), Some(Button::South));
+    }
+
+    #[test]
+    fn automatic_pedals_do_not_treat_zero_rest_as_half_pressed() {
+        assert_eq!(pedal_value(0.0, PedalAxisRange::Auto), 0.0);
+        assert_eq!(pedal_value(0.25, PedalAxisRange::Auto), 0.25);
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto), 1.0);
+    }
+
+    #[test]
+    fn automatic_pedals_support_bipolar_rest_at_minus_one() {
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::Auto), 0.0);
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto), 1.0);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::Bipolar), 0.0);
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Bipolar), 1.0);
+    }
+
+    #[test]
+    fn reverse_polarity_pedals_have_an_explicit_range() {
+        assert_eq!(pedal_value(0.0, PedalAxisRange::ZeroToNegativeOne), 0.0);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::ZeroToNegativeOne), 1.0);
     }
 
     #[test]
