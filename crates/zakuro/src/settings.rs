@@ -560,7 +560,7 @@ impl Default for WheelSettings {
             steering_inverted: false,
             accelerator_inverted: false,
             brake_inverted: false,
-            pedal_axis_range: PedalAxisRange::NegativeToPositive,
+            pedal_axis_range: PedalAxisRange::Auto,
             steering_deadzone: 8,
         }
     }

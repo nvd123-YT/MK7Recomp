@@ -12,7 +12,7 @@ use crate::library::{Game, Library, ICON_SIZE};
 use crate::recompile::{Job, Stage, Wanted};
 use crate::gamepad::button_name;
 use crate::settings::{
-    game_key, CameraSource, Filter, GameSettings, Keys, Language, MicrophoneSource, Orientation, PadButtons, Renderer, Screens, Settings, Stereo3d, TopShape, VertexShading,
+    game_key, CameraSource, Filter, GameSettings, Keys, Language, MicrophoneSource, Orientation, PadButtons, PadKey, Renderer, Screens, Settings, Stereo3d, TopShape, VertexShading,
 };
 
 /// Sampled runtime metrics shown by the F3 performance HUD.
@@ -1423,10 +1423,24 @@ impl Menus {
                 ui.separator();
                 ui.heading("Controller");
                 egui::Grid::new("controller").num_columns(4).spacing([12.0, 4.0]).show(ui, |ui| {
+                    let raw_bindings = settings.pad.raw.clone();
                     for (i, (name, button)) in settings.pad.all_mut().into_iter().enumerate() {
+                        let raw = PadKey::from_index(i)
+                            .and_then(|key| raw_bindings.iter().find(|binding| binding.key == key));
                         ui.label(name);
-                        let text = if self.rebinding_pad == Some(i) { "press a button…" } else { button_name(*button) };
-                        if ui.add_sized([110.0, 20.0], egui::Button::new(text)).clicked() {
+                        let text = if self.rebinding_pad == Some(i) {
+                            "press a button…".to_owned()
+                        } else if let Some(raw) = raw {
+                            format!("Raw {}", raw.code)
+                        } else {
+                            button_name(*button)
+                        };
+                        let response = ui.add_sized([110.0, 20.0], egui::Button::new(text));
+                        let response = match raw {
+                            Some(raw) => response.on_hover_text(format!("{} · {}", raw.device_name, raw.code)),
+                            None => response,
+                        };
+                        if response.clicked() {
                             self.rebinding_pad = Some(i);
                             self.rebinding = None;
                             self.rebinding_wheel = None;
@@ -1436,7 +1450,7 @@ impl Menus {
                         }
                     }
                 });
-                ui.label(RichText::new("The circle pad is the left stick, and Home opens the menu over the game.").weak());
+                ui.label(RichText::new("The circle pad is the left stick. Unmapped HID buttons can also be bound by raw code; Home opens the menu.").weak());
                 if ui.button("Default controller").clicked() {
                     settings.pad = PadButtons::default();
                     self.rebinding_pad = None;
@@ -1478,8 +1492,10 @@ impl Menus {
                 egui::ComboBox::from_label("Pedal axis range")
                     .selected_text(settings.wheel.pedal_axis_range.name())
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut settings.wheel.pedal_axis_range, crate::settings::PedalAxisRange::NegativeToPositive, "-1 to +1");
+                        ui.selectable_value(&mut settings.wheel.pedal_axis_range, crate::settings::PedalAxisRange::Auto, "Auto detect (recommended)");
+                        ui.selectable_value(&mut settings.wheel.pedal_axis_range, crate::settings::PedalAxisRange::Bipolar, "-1 to +1");
                         ui.selectable_value(&mut settings.wheel.pedal_axis_range, crate::settings::PedalAxisRange::ZeroToOne, "0 to +1");
+                        ui.selectable_value(&mut settings.wheel.pedal_axis_range, crate::settings::PedalAxisRange::ZeroToNegativeOne, "0 to -1");
                     });
                 ui.add(egui::Slider::new(&mut settings.wheel.steering_deadzone, 0..=35).text("Steering deadzone").suffix("%"));
                 if ui.button("Clear wheel bindings").clicked() {

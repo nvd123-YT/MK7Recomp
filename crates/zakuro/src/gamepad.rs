@@ -304,6 +304,28 @@ mod tests {
     }
 
     #[test]
+    fn automatic_pedals_do_not_press_when_a_zero_based_axis_is_at_rest() {
+        assert_eq!(pedal_value(0.0, PedalAxisRange::Auto), 0.0);
+        assert_eq!(pedal_value(0.25, PedalAxisRange::Auto), 0.25);
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto), 1.0);
+    }
+
+    #[test]
+    fn automatic_pedals_still_support_bipolar_axes() {
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::Auto), 0.0);
+        assert_eq!(pedal_value(0.0, PedalAxisRange::Auto), 0.0);
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto), 1.0);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::Bipolar), 0.0);
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Bipolar), 1.0);
+    }
+
+    #[test]
+    fn reverse_polarity_pedals_have_an_explicit_range() {
+        assert_eq!(pedal_value(0.0, PedalAxisRange::ZeroToNegativeOne), 0.0);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::ZeroToNegativeOne), 1.0);
+    }
+
+    #[test]
     fn unmapped_hid_buttons_are_ignored_instead_of_reaching_gilrs_assertions() {
         assert_eq!(supported_button(Button::Unknown), None);
         assert_eq!(supported_button(Button::South), Some(Button::South));

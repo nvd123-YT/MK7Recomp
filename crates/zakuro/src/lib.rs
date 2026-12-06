@@ -38,7 +38,7 @@ use library::Library;
 use menus::{Action, Menus};
 use present::Backend;
 use recompile::{Job, Stage, Toolchain, Wanted};
-use settings::{CameraSource, MicrophoneSource, Renderer, Screens, Settings};
+use settings::{CameraSource, MicrophoneSource, PadKey, RawPadBinding, Renderer, Screens, Settings};
 
 enum GameBananaTaskMessage {
     Categories {
@@ -1341,10 +1341,41 @@ impl App {
     /// takes in the controllers' buttons, a binding waiting for one takes
     /// it, and Home opens and closes the menu over the game.
     fn poll_gamepads(&mut self) {
-        for button in self.gamepads.poll() {
+        let pressed = self.gamepads.poll();
+
+        // Unknown controls still have a stable raw HID code and device UUID.
+        // Store that binding directly instead of trying to turn it into a
+        // standard gilrs::Button.
+        if let Some(raw) = self.gamepads.take_raw_button() {
             if let Some(index) = self.menus.rebinding_pad.take() {
-                if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
-                    *bound = button;
+                if let Some(key) = PadKey::from_index(index) {
+                    if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
+                        *bound = gilrs::Button::Unknown;
+                    }
+                    self.settings.pad.raw.retain(|binding| binding.key != key);
+                    self.settings.pad.raw.push(RawPadBinding {
+                        key,
+                        device_id: raw.device_id,
+                        device_name: raw.device_name.clone(),
+                        code: raw.code,
+                    });
+                    self.menus.rebinding_wheel = None;
+                    self.menus.toast = Some((
+                        format!("Bound {} to {} (raw HID)", key.name(), raw.device_name),
+                        Instant::now(),
+                    ));
+                    self.apply_settings();
+                }
+            }
+        }
+
+        for button in pressed {
+            if let Some(index) = self.menus.rebinding_pad.take() {
+                if let Some(key) = PadKey::from_index(index) {
+                    if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
+                        *bound = button;
+                    }
+                    self.settings.pad.raw.retain(|binding| binding.key != key);
                 }
                 self.menus.rebinding_wheel = None;
                 self.apply_settings();
