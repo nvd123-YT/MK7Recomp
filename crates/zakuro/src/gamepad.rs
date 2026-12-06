@@ -35,6 +35,15 @@ pub struct RawButtonInput {
     pub code: Code,
 }
 
+/// An unmapped axis direction suitable for a digital button binding.
+#[derive(Debug, Clone)]
+pub struct RawAxisInput {
+    pub device_id: [u8; 16],
+    pub device_name: String,
+    pub code: Code,
+    pub direction: i8,
+}
+
 pub struct Gamepads {
     /// none when the system could not be asked for controllers.
     gilrs: Option<Gilrs>,
@@ -42,6 +51,8 @@ pub struct Gamepads {
     axis_event: Option<AxisInput>,
     /// Most recent pressed control gilrs could not map to a standard button.
     button_event: Option<RawButtonInput>,
+    /// Latest unmapped axis direction suitable for a digital binding.
+    raw_axis_event: Option<RawAxisInput>,
     /// Pro Controllers read from their own reports, on macOS.
     pro: Controllers,
     /// the buttons they held at the last poll, to tell the ones pressed
@@ -66,6 +77,7 @@ impl Gamepads {
             buttons,
             axis_event: None,
             button_event: None,
+            raw_axis_event: None,
             pro: Controllers::new(),
             pro_held: Vec::new(),
         }
@@ -99,6 +111,7 @@ impl Gamepads {
         let mut pressed = Vec::new();
         self.axis_event = None;
         self.button_event = None;
+        self.raw_axis_event = None;
         let reports = self.pro.reports();
         if let Some(gilrs) = &mut self.gilrs {
             while let Some(event) = gilrs.next_event() {
@@ -116,16 +129,28 @@ impl Gamepads {
                             });
                         }
                     },
-                    EventType::AxisChanged(_, value, code) => {
+                    EventType::AxisChanged(axis, value, code) => {
                         let pad = gilrs.gamepad(event.id);
-                        // Keep native axis codes so wheels with unmapped steering
-                        // and pedal axes can still be configured.
-                        if !left_out(&pad, &reports) && value.abs() >= 0.20 {
-                            self.axis_event = Some(AxisInput {
-                                device_id: pad.uuid(),
-                                device_name: pad.name().to_owned(),
-                                code,
-                            });
+                        if !left_out(&pad, &reports) {
+                            // An unclassified HID axis may be a wheel's hat switch.
+                            // Capture a deliberate direction as a digital binding.
+                            if axis == Axis::Unknown && value.abs() >= 0.50 {
+                                self.raw_axis_event = Some(RawAxisInput {
+                                    device_id: pad.uuid(),
+                                    device_name: pad.name().to_owned(),
+                                    code,
+                                    direction: if value >= 0.0 { 1 } else { -1 },
+                                });
+                            }
+                            // Keep native axis codes so wheels with unmapped steering
+                            // and pedal axes can still be configured.
+                            if value.abs() >= 0.20 {
+                                self.axis_event = Some(AxisInput {
+                                    device_id: pad.uuid(),
+                                    device_name: pad.name().to_owned(),
+                                    code,
+                                });
+                            }
                         }
                     }
                     EventType::Connected => {
@@ -152,6 +177,11 @@ impl Gamepads {
     /// Takes the most recent raw button press, if one arrived this poll.
     pub fn take_raw_button(&mut self) -> Option<RawButtonInput> {
         self.button_event.take()
+    }
+
+    /// Takes an unknown axis direction pressed this poll.
+    pub fn take_raw_axis(&mut self) -> Option<RawAxisInput> {
+        self.raw_axis_event.take()
     }
 
     /// whether a controller holds button down.
@@ -191,7 +221,14 @@ impl Gamepads {
             }
             // Raw codes are per-device, and work for controls with no SDL mapping.
             for binding in &self.buttons.raw {
-                if binding.device_id == pad.uuid() && pad.state().is_pressed(binding.code) {
+                if binding.device_id != pad.uuid() {
+                    continue;
+                }
+                let active = match binding.axis_direction {
+                    Some(direction) => raw_axis_pressed(pad.state().value(binding.code), direction),
+                    None => pad.state().is_pressed(binding.code),
+                };
+                if active {
                     state.buttons.set(binding.key.state(), true);
                 }
             }
@@ -217,6 +254,10 @@ impl Gamepads {
         }
         state
     }
+}
+
+fn raw_axis_pressed(value: f32, direction: i8) -> bool {
+    value.clamp(-1.0, 1.0) * f32::from(direction.signum()) >= 0.5
 }
 
 fn pedal_value(raw: f32, range: PedalAxisRange) -> f32 {
@@ -366,6 +407,14 @@ mod tests {
     fn unmapped_hid_buttons_are_ignored_instead_of_reaching_gilrs_assertions() {
         assert_eq!(supported_button(Button::Unknown), None);
         assert_eq!(supported_button(Button::South), Some(Button::South));
+    }
+
+    #[test]
+    fn raw_hat_axis_binding_observes_its_selected_direction_only() {
+        assert!(raw_axis_pressed(0.9, 1));
+        assert!(!raw_axis_pressed(-0.9, 1));
+        assert!(raw_axis_pressed(-0.9, -1));
+        assert!(!raw_axis_pressed(0.2, 1));
     }
 
     #[test]

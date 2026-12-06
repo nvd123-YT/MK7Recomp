@@ -477,6 +477,9 @@ pub struct RawPadBinding {
     pub device_id: [u8; 16],
     pub device_name: String,
     pub code: Code,
+    /// None for a digital HID button; -1 or +1 for an axis direction.
+    #[serde(default)]
+    pub axis_direction: Option<i8>,
 }
 
 /// the controller buttons the console's buttons are on, the face buttons

@@ -1431,13 +1431,21 @@ impl Menus {
                         let text = if self.rebinding_pad == Some(i) {
                             "press a button…".to_owned()
                         } else if let Some(raw) = raw {
-                            format!("Raw {}", raw.code)
+                            match raw.axis_direction {
+                                Some(direction) => format!("Raw axis {} {}", raw.code, if direction > 0 { "+" } else { "-" }),
+                                None => format!("Raw button {}", raw.code),
+                            }
                         } else {
                             button_name(*button).to_owned()
                         };
                         let response = ui.add_sized([110.0, 20.0], egui::Button::new(text));
                         let response = match raw {
-                            Some(raw) => response.on_hover_text(format!("{} · {}", raw.device_name, raw.code)),
+                            Some(raw) => response.on_hover_text(format!(
+                                "{} · {}{}",
+                                raw.device_name,
+                                raw.code,
+                                raw.axis_direction.map(|direction| if direction > 0 { " (+)" } else { " (-)" }).unwrap_or("")
+                            )),
                             None => response,
                         };
                         if response.clicked() {

@@ -1358,10 +1358,35 @@ impl App {
                         device_id: raw.device_id,
                         device_name: raw.device_name.clone(),
                         code: raw.code,
+                        axis_direction: None,
                     });
                     self.menus.rebinding_wheel = None;
                     self.menus.toast = Some((
                         format!("Bound {} to {} (raw HID)", key.name(), raw.device_name),
+                        Instant::now(),
+                    ));
+                    self.apply_settings();
+                }
+            }
+        }
+
+        if let Some(raw) = self.gamepads.take_raw_axis() {
+            if let Some(index) = self.menus.rebinding_pad.take() {
+                if let Some(key) = PadKey::from_index(index) {
+                    if let Some((_, bound)) = self.settings.pad.all_mut().into_iter().nth(index) {
+                        *bound = gilrs::Button::Unknown;
+                    }
+                    self.settings.pad.raw.retain(|binding| binding.key != key);
+                    self.settings.pad.raw.push(RawPadBinding {
+                        key,
+                        device_id: raw.device_id,
+                        device_name: raw.device_name.clone(),
+                        code: raw.code,
+                        axis_direction: Some(raw.direction),
+                    });
+                    self.menus.rebinding_wheel = None;
+                    self.menus.toast = Some((
+                        format!("Bound {} to {} (raw axis {})", key.name(), raw.device_name, if raw.direction > 0 { "+" } else { "-" }),
                         Instant::now(),
                     ));
                     self.apply_settings();

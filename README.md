@@ -2,7 +2,7 @@
 
 - Integrates the official RecompAchievements SDK and the 30-entry event achievement list. The game emits progress events; RecompLauncher retains unlock persistence and account syncing.
 - Detects Mario Kart 7 USA 1.2 cup, ghost, battle, track and item events from researched save/race state.
-- Supports per-device raw HID button bindings for unmapped controls, fixing MOZA R5 and other wheels whose extra controls have no SDL mapping.
+- Supports per-device raw HID button and signed unmapped-axis bindings for wheel controls and hat switches without an SDL mapping, including MOZA R5.
 - Automatically normalizes common 0-to-1 and bipolar pedal axes, with explicit reverse-polarity and invert controls to prevent idle pedals from applying throttle or brake.
 - Bumps the Rust workspace and GameBanana client identity to version 1.1.4.
 
