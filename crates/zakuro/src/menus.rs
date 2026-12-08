@@ -82,8 +82,6 @@ pub enum Action {
     ToggleManagedMod(u64, String, bool),
     /// switch all launcher-managed LayeredFS packages for one title.
     SetAllManagedModsEnabled(u64, bool),
-    /// pin or unpin a game in the library.
-    ToggleFavorite(u64, bool),
     /// remove one package installed by the in-app mod manager.
     RemoveManagedMod(u64, String),
     /// install a .chpack file or ZIP of CTGP-7 character packs.
@@ -214,9 +212,6 @@ pub struct Menus {
     pub managed_mod_search: String,
     /// exclude GameBanana listings explicitly tagged CTGP-7/Chpack-specific.
     pub gamebanana_no_ctgp_only: bool,
-    /// library search and favorites filter.
-    pub library_search: String,
-    pub library_favorites_only: bool,
     /// Downloaded GameBanana thumbnail textures and in-flight image decoders.
     gamebanana_thumbnail_textures: HashMap<u64, egui::TextureHandle>,
     gamebanana_thumbnail_loading: HashMap<u64, Receiver<Result<egui::ColorImage, String>>>,
@@ -375,7 +370,7 @@ impl Menus {
 
     /// the library, filling the window. waiting are the games waiting for
     /// their turn to recompile.
-    pub fn library(&mut self, ui: &mut egui::Ui, library: &Library, settings: &Settings, jobs: &[Job], waiting: &[Wanted]) -> Vec<Action> {
+    pub fn library(&mut self, ui: &mut egui::Ui, library: &Library, settings: &Settings, jobs: &[Job], waiting: &[Wanted], playtime_summary: &str) -> Vec<Action> {
         let mut actions = Vec::new();
         if library.changed {
             self.icons.clear();
@@ -449,7 +444,7 @@ impl Menus {
             if settings.games.is_none() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(ui.available_height() / 3.0);
-                    ui.label("Pick the folder your games are in to see them here.");
+                    ui.label("Pick the folder containing your Mario Kart 7 dump(s).");
                     if ui.button("Choose folder…").clicked() {
                         actions.push(Action::ChooseFolder);
                     }
@@ -459,41 +454,17 @@ impl Menus {
             if library.is_scanning() {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Looking for games…");
+                    ui.label("Looking for Mario Kart 7 dumps…");
                 });
                 return;
             }
             if library.games.is_empty() {
-                ui.label("No .3ds, .cci, .cxi or .cia files in that folder.");
+                ui.label("No supported Mario Kart 7 .3ds, .cci, .cxi or .cia dumps were found in that folder.");
                 return;
             }
-            ui.horizontal_wrapped(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut self.library_search)
-                    .hint_text("Search games by title, publisher or title ID")
-                    .desired_width(280.0));
-                ui.checkbox(&mut self.library_favorites_only, "Favorites only");
-                if ui.small_button("Clear").clicked() {
-                    self.library_search.clear();
-                    self.library_favorites_only = false;
-                }
-            });
-            let search = self.library_search.trim().to_ascii_lowercase();
-            let visible_games: Vec<&Game> = library.games.iter().filter(|game| {
-                let matches_search = search.is_empty()
-                    || game.name.to_ascii_lowercase().contains(search.as_str())
-                    || game.publisher.to_ascii_lowercase().contains(search.as_str())
-                    || format!("{:016x}", game.program_id).contains(search.as_str())
-                    || game.path.to_string_lossy().to_ascii_lowercase().contains(search.as_str());
-                let is_favorite = settings.favorite_games.contains(&game.program_id);
-                matches_search && (!self.library_favorites_only || is_favorite)
-            }).collect();
-            ui.label(RichText::new(format!("Showing {} of {} game(s)", visible_games.len(), library.games.len())).weak().small());
-            if visible_games.is_empty() {
-                ui.label(RichText::new("No games match this search or favorites filter.").weak());
-                return;
-            }
+            ui.label(RichText::new(playtime_summary).weak().small());
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for game in visible_games {
+                for game in &library.games {
                     let job = jobs.iter().find(|job| job.program_id == game.program_id);
                     // over a picture, each game gets a backing to keep it
                     // readable
@@ -519,16 +490,7 @@ impl Menus {
                                 }
                             }
                             ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&game.name).strong().size(16.0));
-                                    let is_favorite = settings.favorite_games.contains(&game.program_id);
-                                    if ui.small_button(if is_favorite { "★" } else { "☆" })
-                                        .on_hover_text(if is_favorite { "Remove from favorites" } else { "Add to favorites" })
-                                        .clicked()
-                                    {
-                                        actions.push(Action::ToggleFavorite(game.program_id, !is_favorite));
-                                    }
-                                });
+                                ui.label(RichText::new(&game.name).strong().size(16.0));
                                 if !game.publisher.is_empty() {
                                     ui.label(&game.publisher);
                                 }
