@@ -6,9 +6,9 @@
   "start": {
     "program": [
       "mario-kart-7.exe",
-      "mario-kart-7-linux-x86_64.AppImage",
       "AppRun",
       "mario-kart-7",
+      "mario-kart-7-linux-x86_64.AppImage",
       "Mario Kart 7 Recompiled.app",
       "Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7"
     ],
@@ -24,9 +24,9 @@
   "prepare": {
     "program": [
       "mario-kart-7.exe",
-      "mario-kart-7-linux-x86_64.AppImage",
       "AppRun",
       "mario-kart-7",
+      "mario-kart-7-linux-x86_64.AppImage",
       "Mario Kart 7 Recompiled.app",
       "Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7"
     ],
