@@ -12,6 +12,8 @@ pub struct FormatInfo {
     pub directories: u32,
     pub files: u32,
     pub duplicate_data: bool,
+    /// SMDH icon size supplied by CreateExtSaveData, zero for ordinary saves.
+    pub icon_size: u32,
 }
 
 impl FormatInfo {
@@ -21,6 +23,7 @@ impl FormatInfo {
         out[4..8].copy_from_slice(&self.directories.to_le_bytes());
         out[8..12].copy_from_slice(&self.files.to_le_bytes());
         out[12] = self.duplicate_data as u8;
+        out[13..16].copy_from_slice(&self.icon_size.to_le_bytes()[..3]);
         out
     }
 
@@ -31,6 +34,10 @@ impl FormatInfo {
             directories: word(4)?,
             files: word(8)?,
             duplicate_data: *data.get(12)? != 0,
+            icon_size: {
+                let bytes = data.get(13..16)?;
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0])
+            },
         })
     }
 }
@@ -142,11 +149,15 @@ impl HostArchive {
         }
 
         let (file_blocks, file_count) = walk(&self.root, block_size);
-        // Quota.dat, the icon and root EXSV metadata each consume one block.
+        let icon_size = self.format_info().map_or(0, |info| info.icon_size) as u64;
+        let icon_blocks = icon_size.saturating_add(block_size - 1) / block_size;
+        // Quota.dat and the root EXSV metadata each consume one block. The
+        // SMDH icon is a physical subfile whose full size is quota-accounted.
         // The first physical file directory also consumes a block; another is
         // needed after every 126 files, irrespective of virtual subfolders.
         let physical_directories = file_count.saturating_add(125) / 126;
-        3u64
+        2u64
+            .saturating_add(icon_blocks.max(1))
             .saturating_add(physical_directories.max(1))
             .saturating_add(file_blocks)
     }
@@ -361,7 +372,7 @@ mod tests {
     fn format_records_its_parameters_and_empties_the_archive() {
         let base = scratch("format");
         let archive = HostArchive::save_data(&base, 1);
-        let info = FormatInfo { total_size: 0x10_0000, directories: 4, files: 8, duplicate_data: true };
+        let info = FormatInfo { total_size: 0x10_0000, directories: 4, files: 8, duplicate_data: true, icon_size: 0 };
         archive.format(info).unwrap();
         archive.create_file("/main", 0x100).unwrap();
         assert_eq!(archive.format_info(), Some(info));
@@ -399,12 +410,12 @@ mod tests {
     fn extdata_quota_usage_counts_directories_and_rounded_file_blocks() {
         let base = scratch("quota");
         let archive = HostArchive::ext_data(&base, 0x308, false);
-        archive.format(FormatInfo { total_size: 0x10_0000, directories: 4, files: 8, duplicate_data: false }).unwrap();
+        archive.format(FormatInfo { total_size: 0x10_0000, directories: 4, files: 8, duplicate_data: false, icon_size: 0x36C0 }).unwrap();
         archive.create_directory("/replay").unwrap();
         archive.create_file("/replay/replayF00.dat", 0x289C).unwrap();
 
-        // Quota + icon + root metadata (3), physical directory (1), ghost (3).
-        assert_eq!(archive.used_blocks(0x1000), 7);
+        // Quota + root metadata (2), SMDH icon (4), physical directory (1), ghost (3).
+        assert_eq!(archive.used_blocks(0x1000), 10);
         let _ = std::fs::remove_dir_all(base);
     }
 
