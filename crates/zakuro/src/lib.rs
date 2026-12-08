@@ -887,6 +887,9 @@ impl App {
         let (game_path, game_name, replay_active, recording_active) = self.game.as_ref()
             .map(|game| (game.path.clone(), game.name.clone(), game.replay.is_some(), game.recorder.is_some()))
             .ok_or_else(|| "Start a game before recording input.".to_owned())?;
+        if game_path.as_os_str().is_empty() {
+            return Err("Input recording is only available while a game is running.".to_owned());
+        }
         if replay_active {
             return Err("Stop replay playback before starting a new recording.".to_owned());
         }
@@ -945,6 +948,9 @@ impl App {
         let game_path = self.game.as_ref()
             .ok_or_else(|| "Load Mario Kart 7 before playing an input recording.".to_owned())?
             .path.clone();
+        if game_path.as_os_str().is_empty() {
+            return Err("Load a game title before playing an input recording.".to_owned());
+        }
         if self.game.as_ref().is_some_and(|game| game.recorder.is_some()) {
             return Err("Stop the active input recording before starting replay playback.".to_owned());
         }
@@ -2711,6 +2717,7 @@ impl App {
         let program_id = self.program_id();
         let recording_active = self.game.as_ref().is_some_and(|game| game.recorder.is_some());
         let playback_active = self.game.as_ref().is_some_and(|game| game.replay.is_some());
+        let game_available = self.game.as_ref().is_some_and(|game| !game.path.as_os_str().is_empty());
         let recording_entries = if self.menus.recordings_open { self.recording_entries() } else { Vec::new() };
         let achievement_progress = if self.menus.achievements_open {
             let user_dir = self.data_dir.as_deref()
@@ -2805,7 +2812,7 @@ impl App {
                 actions.extend(menus.cheats(ui.ctx(), cheats));
             }
             menus.achievements(ui.ctx(), &achievement_progress);
-            actions.extend(menus.recordings(ui.ctx(), &recording_entries, game.is_some(), recording_active, playback_active));
+            actions.extend(menus.recordings(ui.ctx(), &recording_entries, game_available, recording_active, playback_active));
             menus.achievement_notifications(ui.ctx());
             if let Some(request) = &keyboard {
                 actions.extend(menus.keyboard(ui.ctx(), request));
