@@ -237,18 +237,19 @@ impl Mii {
         database[first_node..first_node + 4].copy_from_slice(&store_data[0x0C..0x10]);
         database[first_node + 4..first_node + 10].copy_from_slice(&store_data[0x10..0x16]);
 
+        let main_checksum = crc16(&database[..MAIN_CHECKSUM_OFFSET]);
         database[MAIN_CHECKSUM_OFFSET..MAIN_CHECKSUM_OFFSET + 2]
-            .copy_from_slice(&crc16(&database[..MAIN_CHECKSUM_OFFSET]).to_le_bytes());
+            .copy_from_slice(&main_checksum.to_le_bytes());
 
         // The invitations database is empty, but still needs its section
         // header and checksum for the complete shared-extdata file layout.
         database[INVITATIONS_OFFSET..INVITATIONS_OFFSET + 4].copy_from_slice(b"CFRA");
         database[0xE4AC] = 1;
         database[0xE4AD] = 0;
+        let invitations_checksum =
+            crc16(&database[INVITATIONS_OFFSET..INVITATIONS_CHECKSUM_OFFSET]);
         database[INVITATIONS_CHECKSUM_OFFSET..INVITATIONS_CHECKSUM_OFFSET + 2]
-            .copy_from_slice(
-                &crc16(&database[INVITATIONS_OFFSET..INVITATIONS_CHECKSUM_OFFSET]).to_le_bytes(),
-            );
+            .copy_from_slice(&invitations_checksum.to_le_bytes());
 
         debug_assert_eq!(EXTRA_MII_OFFSET + EXTRA_MII_SIZE, DATABASE_SIZE);
         database
