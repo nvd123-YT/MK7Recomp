@@ -149,6 +149,18 @@ pub enum Action {
     ReloadCheats,
     /// show the cheats folder.
     CheatsFolder,
+    /// start a timestamped input recording in the local recordings folder.
+    StartRecording,
+    /// finish and flush the active input recording.
+    StopRecording,
+    /// open the local input recordings folder.
+    OpenRecordings,
+    /// choose an input recording and replay it from its recorded game clock.
+    PickRecording,
+    /// start a selected recording using the current game's ROM.
+    PlayRecording(PathBuf),
+    /// stop replay playback and resume live input.
+    StopReplay,
 }
 
 #[derive(Default)]
@@ -157,6 +169,9 @@ pub struct Menus {
     pub menu_open: bool,
     /// whether the shared 30-entry achievement catalog is being shown.
     pub achievements_open: bool,
+    /// whether the local input-recording library is being shown.
+    pub recordings_open: bool,
+    recording_search: String,
     achievement_search: String,
     achievement_filter: AchievementFilter,
     achievement_sort: AchievementSort,
@@ -220,6 +235,15 @@ pub struct Menus {
     pub compiler_offer: Option<Vec<Wanted>>,
     icons: HashMap<PathBuf, egui::TextureHandle>,
     background: Background,
+}
+
+/// one validated local input recording, shown in the recordings library.
+#[derive(Debug, Clone)]
+pub struct RecordingEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: String,
+    pub modified: String,
 }
 
 /// the room the player is in, as the multiplayer window shows it.
@@ -355,6 +379,9 @@ impl Menus {
                     }
                     if ui.button("Achievements").clicked() {
                         self.achievements_open = true;
+                    }
+                    if ui.button("Recordings").clicked() {
+                        self.recordings_open = true;
                     }
                     if ui.add_enabled(settings.games.is_some(), egui::Button::new("Refresh")).clicked() {
                         actions.push(Action::Rescan);
@@ -529,6 +556,8 @@ impl Menus {
         waiting: usize,
         saved: Option<&str>,
         backup_available: bool,
+        recording_active: bool,
+        playback_active: bool,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let ctx = ui.ctx().clone();
@@ -546,6 +575,20 @@ impl Menus {
             } else {
                 self.toast = None;
             }
+        }
+        if recording_active || playback_active {
+            egui::Area::new(egui::Id::new("session-capture-status"))
+                .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-8.0, if fast { 38.0 } else { 8.0 }))
+                .interactable(false)
+                .show(&ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        if recording_active {
+                            ui.label(RichText::new("● RECORDING INPUT").color(Color32::LIGHT_RED).strong().monospace());
+                        } else {
+                            ui.label(RichText::new("▶ REPLAY PLAYBACK").color(Color32::LIGHT_GREEN).strong().monospace());
+                        }
+                    });
+                });
         }
         if fast {
             egui::Area::new(egui::Id::new("fast forward"))
@@ -598,7 +641,26 @@ impl Menus {
                     ui.add(egui::DragValue::new(&mut self.slot).range(1..=9).prefix("Slot "));
                     ui.label(RichText::new(saved.unwrap_or("empty")).weak());
                 });
-                ui.label(RichText::new("F2 mute · F3 performance HUD · F6/F7 slots · F5 save · F8 load").weak().small());
+                ui.label(RichText::new("F2 mute · F3 performance HUD · F6/F7 slots · F5 save · F8 load · F12 record").weak().small());
+                ui.horizontal(|ui| {
+                    if recording_active {
+                        if ui.add_sized([98.0, 26.0], egui::Button::new("Stop recording")).clicked() {
+                            actions.push(Action::StopRecording);
+                        }
+                    } else if !playback_active && ui.add_sized([98.0, 26.0], egui::Button::new("Start recording")).clicked() {
+                        actions.push(Action::StartRecording);
+                    }
+                    if playback_active {
+                        if ui.add_sized([98.0, 26.0], egui::Button::new("Stop replay")).clicked() {
+                            actions.push(Action::StopReplay);
+                        }
+                    } else if !recording_active && ui.add_sized([98.0, 26.0], egui::Button::new("Play recording…")).clicked() {
+                        actions.push(Action::PickRecording);
+                    }
+                });
+                if ui.add_sized([200.0, 26.0], egui::Button::new("Open recordings")).clicked() {
+                    actions.push(Action::OpenRecordings);
+                }
                 if let Some(perf) = performance {
                     if ui.button("Copy performance report").on_hover_text("Copy frame-time percentiles, CPU/GPU-host timings and geometry workload.").clicked() {
                         ui.ctx().copy_text(perf.report());
@@ -655,6 +717,9 @@ impl Menus {
                 if wide(ui, "Achievements") {
                     self.achievements_open = true;
                 }
+                if wide(ui, "Recordings") {
+                    self.recordings_open = true;
+                }
                 if wide(ui, "Cheats") {
                     self.cheats_open = true;
                 }
@@ -686,6 +751,80 @@ impl Menus {
                     ui.label(RichText::new(format!("{waiting} more waiting to recompile")).weak());
                 }
             });
+        actions
+    }
+
+    /// local input recordings available for replay with the currently loaded game.
+    pub fn recordings(
+        &mut self,
+        ctx: &egui::Context,
+        entries: &[RecordingEntry],
+        game_available: bool,
+        recording_active: bool,
+        playback_active: bool,
+    ) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let mut open = self.recordings_open;
+        egui::Window::new("Input Recordings")
+            .open(&mut open)
+            .default_width(600.0)
+            .default_height(460.0)
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Record controller, keyboard, circle-pad and touch input, then replay it from the original emulated clock. Replays use the currently loaded game; keep the recording with the same game version and updates.").weak());
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.recording_search)
+                        .hint_text("Filter recordings")
+                        .desired_width(210.0));
+                    if ui.button("Open folder").clicked() {
+                        actions.push(Action::OpenRecordings);
+                    }
+                    if ui.button("Import / play…").add_enabled(game_available && !recording_active, egui::Sense::click()).clicked() {
+                        actions.push(Action::PickRecording);
+                    }
+                });
+                if recording_active {
+                    ui.colored_label(Color32::LIGHT_RED, "Recording is active. Stop the current recording before playing one back.");
+                } else if playback_active {
+                    ui.colored_label(Color32::LIGHT_GREEN, "A recording is playing. Stop replay to return to live input.");
+                    if ui.button("Stop replay and resume live input").clicked() {
+                        actions.push(Action::StopReplay);
+                    }
+                }
+                ui.separator();
+                let search = self.recording_search.trim().to_lowercase();
+                let visible: Vec<_> = entries.iter()
+                    .filter(|entry| search.is_empty() || entry.name.to_lowercase().contains(&search))
+                    .collect();
+                if visible.is_empty() {
+                    ui.label(RichText::new(if entries.is_empty() {
+                        "No recordings yet. Start one from the pause menu or press F12 while a game is running."
+                    } else {
+                        "No recordings match this search."
+                    }).weak());
+                }
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    for entry in visible {
+                        egui::Frame::group(ui.style()).show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new(&entry.name).strong());
+                                    ui.label(RichText::new(format!("{} · {}", entry.size, entry.modified)).weak().small());
+                                });
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui.add_enabled(game_available && !recording_active, egui::Button::new("Play"))
+                                        .on_hover_text("Restart the currently loaded game and play this recording from its saved clock.")
+                                        .clicked()
+                                    {
+                                        actions.push(Action::PlayRecording(entry.path.clone()));
+                                    }
+                                });
+                            });
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            });
+        self.recordings_open = open;
         actions
     }
 
