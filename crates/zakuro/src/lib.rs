@@ -903,7 +903,10 @@ impl App {
             .collect();
         let safe_name = safe_name.trim_matches('_');
         let safe_name = if safe_name.is_empty() { "Mario-Kart-7" } else { safe_name };
-        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| format!("Could not read the system clock: {error}"))?
+            .as_secs();
         let mut path = directory.join(format!("{safe_name}-{stamp}.zkr"));
         let mut suffix = 1u32;
         while path.exists() {
