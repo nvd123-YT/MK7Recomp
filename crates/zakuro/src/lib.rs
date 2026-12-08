@@ -1543,6 +1543,10 @@ impl App {
                 }
                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
+                KeyCode::F11 if (self.modifiers.control_key() || self.modifiers.super_key()) && self.game.is_some() => {
+                    if let Err(error) = self.save_screenshot() { self.menus.message = Some(error); }
+                    return;
+                }
                 KeyCode::F11 => self.toggle_fullscreen(),
                 KeyCode::F12 if (self.modifiers.control_key() || self.modifiers.super_key()) && self.game.is_some() => {
                     if self.clip_capture.is_some() {
@@ -1550,10 +1554,6 @@ impl App {
                     } else if let Err(error) = self.start_clip_capture() {
                         self.menus.message = Some(error);
                     }
-                    return;
-                }
-                KeyCode::F11 if (self.modifiers.control_key() || self.modifiers.super_key()) && self.game.is_some() => {
-                    if let Err(error) = self.save_screenshot() { self.menus.message = Some(error); }
                     return;
                 }
                 KeyCode::F12 if self.game.is_some() => {
