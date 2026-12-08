@@ -110,6 +110,39 @@ impl HostArchive {
         Some(FormatInfo::decode(&data).unwrap_or_default())
     }
 
+    /// Estimates extdata quota usage in allocation blocks. The extdata quota
+    /// reserves blocks for its quota table and filesystem root, then charges
+    /// one block per subdirectory and each file rounded up to a whole block.
+    pub fn used_blocks(&self, block_size: u64) -> u64 {
+        if block_size == 0 || !self.root.is_dir() {
+            return 0;
+        }
+
+        fn walk(directory: &Path, block_size: u64, used: &mut u64) {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    *used = used.saturating_add(1);
+                    walk(&entry.path(), block_size, used);
+                } else if kind.is_file() {
+                    let size = entry.metadata().map_or(0, |metadata| metadata.len());
+                    let blocks = size.saturating_add(block_size - 1) / block_size;
+                    *used = used.saturating_add(blocks.max(1));
+                }
+            }
+        }
+
+        // Quota.dat and the root filesystem metadata each consume a block.
+        let mut used = 2;
+        walk(&self.root, block_size, &mut used);
+        used
+    }
+
     fn format_path(&self) -> PathBuf {
         let mut name = self.root.clone().into_os_string();
         name.push(".format");
@@ -351,6 +384,19 @@ mod tests {
         assert_eq!(listing, vec![DirectoryEntry { name: "data.bin".into(), is_directory: false, size: 6 }]);
         assert_eq!(archive.delete_directory("/dir", false), Err(errors::FS_DIRECTORY_NOT_EMPTY));
         archive.delete_directory("/dir", true).unwrap();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn extdata_quota_usage_counts_directories_and_rounded_file_blocks() {
+        let base = scratch("quota");
+        let archive = HostArchive::ext_data(&base, 0x308, false);
+        archive.format(FormatInfo { total_size: 0x10_0000, directories: 4, files: 8, duplicate_data: false }).unwrap();
+        archive.create_directory("/replay").unwrap();
+        archive.create_file("/replay/replayF00.dat", 0x289C).unwrap();
+
+        // Quota + root metadata (2), replay directory (1), ghost file (3).
+        assert_eq!(archive.used_blocks(0x1000), 6);
         let _ = std::fs::remove_dir_all(base);
     }
 
