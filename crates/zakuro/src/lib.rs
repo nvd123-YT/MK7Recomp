@@ -878,23 +878,26 @@ impl ApplicationHandler for App {
 }
 
 impl App {
-    /// begins an input recording in the user's application-data folder.
+    /// restarts the current title and begins recording from its first frame.
+    /// Rebooting is essential: a replay only reproduces a run when its input
+    /// stream begins at the same deterministic game state as the playback.
     fn start_recording(&mut self) -> Result<PathBuf, String> {
         let data_dir = self.data_dir.as_ref()
             .ok_or_else(|| "The application data folder isn't available on this system.".to_owned())?;
-        let game = self.game.as_ref()
+        let (game_path, game_name, replay_active, recording_active) = self.game.as_ref()
+            .map(|game| (game.path.clone(), game.name.clone(), game.replay.is_some(), game.recorder.is_some()))
             .ok_or_else(|| "Start a game before recording input.".to_owned())?;
-        if game.replay.is_some() {
+        if replay_active {
             return Err("Stop replay playback before starting a new recording.".to_owned());
         }
-        if game.recorder.is_some() {
+        if recording_active {
             return Err("An input recording is already active.".to_owned());
         }
 
         let directory = data_dir.join("replays");
         std::fs::create_dir_all(&directory)
             .map_err(|error| format!("Could not create the recordings folder: {error}"))?;
-        let safe_name: String = game.name.chars()
+        let safe_name: String = game_name.chars()
             .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') { ch } else { '_' })
             .take(48)
             .collect();
@@ -907,13 +910,14 @@ impl App {
             path = directory.join(format!("{safe_name}-{stamp}-{suffix:02}.zkr"));
             suffix = suffix.saturating_add(1);
         }
-        let clock = zakuro_core::memory::config::host_clock();
-        let recorder = zakuro_core::replay::Recorder::create(&path, clock)
-            .map_err(|error| format!("Could not start the input recording: {error}"))?;
-        let game = self.game.as_mut().expect("game was checked above");
-        game.recording_path = Some(path.clone());
-        game.recorder = Some(recorder);
-        self.menus.toast = Some((format!("Recording input to {}", path.file_name().unwrap_or_default().to_string_lossy()), Instant::now()));
+
+        // Start the emulator again with the recorder attached before frame 0.
+        // This preserves the replay format's deterministic clock/input contract.
+        self.play_with_session(&game_path, Some(path.clone()), None)?;
+        if !self.game.as_ref().is_some_and(|game| game.recorder.is_some()) {
+            return Err("The game restarted, but its input recorder could not be started. Check the application log.".to_owned());
+        }
+        self.menus.toast = Some((format!("Recording from game start: {}", path.file_name().unwrap_or_default().to_string_lossy()), Instant::now()));
         Ok(path)
     }
 
@@ -957,7 +961,7 @@ impl App {
         let mut found = Vec::new();
         for entry in entries.flatten() {
             let path = entry.path();
-            if !path.is_file() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zkr") || ext.eq_ignore_ascii_case("txt")) {
+            if !path.is_file() || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("zkr") || ext.eq_ignore_ascii_case("txt")) {
                 continue;
             }
             let Ok(metadata) = entry.metadata() else { continue };
