@@ -237,7 +237,7 @@ pub struct Menus {
     background: Background,
 }
 
-/// one validated local input recording, shown in the recordings library.
+/// one local input recording, shown in the recordings library.
 #[derive(Debug, Clone)]
 pub struct RecordingEntry {
     pub path: PathBuf,
