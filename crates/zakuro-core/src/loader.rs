@@ -248,7 +248,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     // program ID before starting title-specific services or saving states.
     system.kernel.program_id = title.program_id();
     system.title = Some(title);
-    system.achievements.start(system.kernel.program_id);
+    system.achievements.start(system.kernel.program_id, &system.services.fs.user_dir);
     Ok(system)
 }
 
