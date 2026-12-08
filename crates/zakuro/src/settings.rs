@@ -713,9 +713,6 @@ pub struct GameSettings {
 pub struct Settings {
     /// the folder the library lists games from.
     pub games: Option<PathBuf>,
-    /// title IDs pinned by the player in the library.
-    #[serde(default)]
-    pub favorite_games: Vec<u64>,
     /// online network provider; Pretendo enables guest IPv4 sockets, HTTP, FRD/NASC, NAT probes and AC reachability while NEX racing awaits live validation.
     #[serde(default)]
     pub network_provider: zakuro_core::NetworkProvider,
@@ -813,7 +810,6 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             games: None,
-            favorite_games: Vec::new(),
             network_provider: zakuro_core::NetworkProvider::Off,
             auto_repair_uidhmac: false,
             language: Language::English,
@@ -1026,7 +1022,7 @@ mod tests {
     #[test]
     fn settings_come_back_as_they_were_saved() {
         let mut settings =
-            Settings { games: Some("/games".into()), favorite_games: vec![0x0004_0000_0003_0800], show_fps: true, layout: Screens::TopOnly, language: Language::German, ..Settings::default() };
+            Settings { games: Some("/games".into()), show_fps: true, layout: Screens::TopOnly, language: Language::German, ..Settings::default() };
         settings.keys.a = KeyCode::KeyK;
         settings.pad.a = Button::South;
         let text = toml::to_string_pretty(&settings).unwrap();
@@ -1046,7 +1042,6 @@ mod tests {
         let settings: Settings = toml::from_str("show_fps = true\n[keys]\na = \"KeyK\"\n").unwrap();
         assert!(settings.show_fps);
         assert_eq!(settings.resolution, 2);
-        assert!(settings.favorite_games.is_empty());
         assert_eq!(settings.vertex_shading, VertexShading::Auto);
         assert_eq!(settings.keys.a, KeyCode::KeyK);
         assert_eq!(settings.keys.b, Keys::default().b);
