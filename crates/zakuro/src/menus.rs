@@ -746,11 +746,11 @@ impl Menus {
                         });
                     if ui.button("Copy progress").on_hover_text("Copy your unlock count, points and unlocked achievement names.").clicked() {
                         let mut report = format!(
-                            "Mario Kart 7 Recompiled achievements\\nUnlocked: {unlocked}/{}\\nPoints: {earned_points}/{total_points}\\n\\n",
+                            "Mario Kart 7 Recompiled achievements\nUnlocked: {unlocked}/{}\nPoints: {earned_points}/{total_points}\n\n",
                             achievements.len()
                         );
                         for item in achievements.iter().filter(|item| item.unlocked) {
-                            report.push_str(&format!("- {} ({} points)\\n", item.title, item.points));
+                            report.push_str(&format!("- {} ({} points)\n", item.title, item.points));
                         }
                         ui.ctx().copy_text(report);
                         self.toast = Some(("Achievement progress copied".to_owned(), std::time::Instant::now()));
