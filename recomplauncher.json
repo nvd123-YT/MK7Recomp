@@ -7,10 +7,9 @@
     "program": [
       "mario-kart-7.exe",
       "AppRun",
+      "usr/bin/mario-kart-7",
       "mario-kart-7",
-      "mario-kart-7-linux-x86_64.AppImage",
-      "Mario Kart 7 Recompiled.app",
-      "Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7"
+      "Mario Kart 7 Recompiled.app"
     ],
     "args": [
       "--game={input:game}",
@@ -25,10 +24,9 @@
     "program": [
       "mario-kart-7.exe",
       "AppRun",
+      "usr/bin/mario-kart-7",
       "mario-kart-7",
-      "mario-kart-7-linux-x86_64.AppImage",
-      "Mario Kart 7 Recompiled.app",
-      "Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7"
+      "Mario Kart 7 Recompiled.app"
     ],
     "args": [
       "--prepare",
@@ -36,7 +34,10 @@
       "--data",
       "{data}"
     ],
-    "label": "Recompiling Mario Kart 7's code on your PC"
+    "label": "Recompiling Mario Kart 7's code on your PC",
+    "done": [
+      "{data}/prepared-1.1.7"
+    ]
   },
   "config": [
     {
