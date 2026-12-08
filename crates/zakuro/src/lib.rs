@@ -2520,6 +2520,14 @@ impl App {
         let backup_available = self.menus.menu_open
             && self.state_path(self.menus.slot).is_some_and(|path| latest_state_backup(&path, self.menus.slot).is_some());
         let program_id = self.program_id();
+        let achievement_progress = if self.menus.achievements_open {
+            let user_dir = self.data_dir.as_deref()
+                .map(|directory| directory.join("user"))
+                .unwrap_or_else(|| PathBuf::from("user"));
+            zakuro_core::achievements::load(&user_dir)
+        } else {
+            Vec::new()
+        };
         let (Some(gui), Some(window)) = (&mut self.gui, &self.window) else { return Overlay::default() };
         let show_fps = self.settings.show_fps;
         let game = self.game.as_ref().map(|game| (game.name.clone(), game.performance, game.system.recompiled.is_some()));
@@ -2604,6 +2612,7 @@ impl App {
             if let Some(cheats) = &cheats {
                 actions.extend(menus.cheats(ui.ctx(), cheats));
             }
+            menus.achievements(ui.ctx(), &achievement_progress);
             if let Some(request) = &keyboard {
                 actions.extend(menus.keyboard(ui.ctx(), request));
             }
