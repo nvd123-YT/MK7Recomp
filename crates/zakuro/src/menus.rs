@@ -115,6 +115,10 @@ pub enum Action {
     ChooseFolder,
     /// import the user's own 3DS NAND backup and extract its device identity.
     ImportNand,
+    /// import a checksummed 3DS Mii record from a .mii/.bin file.
+    ImportMii,
+    /// export the current checksummed 3DS Mii record to a .mii file.
+    ExportMii,
     ChooseBackground,
     /// pick the picture the cameras see.
     ChooseCameraPicture,
@@ -195,6 +199,8 @@ pub struct Menus {
     cheat_name: String,
     cheat_code: String,
     pub settings_open: bool,
+    /// whether the editable console Mii window is open.
+    pub mii_editor_open: bool,
     /// the game whose own settings are open, its id and its name.
     pub game_settings: Option<(u64, String)>,
     /// the title whose LayeredFS packages are being managed in the library.
@@ -300,6 +306,16 @@ struct Background {
     path: Option<PathBuf>,
     texture: Option<egui::TextureHandle>,
     loading: Option<Receiver<Result<egui::ColorImage, String>>>,
+}
+
+/// a bounded numeric Mii attribute in its native 3DS field range.
+fn mii_slider(ui: &mut egui::Ui, label: &str, value: &mut u8, maximum: u8) {
+    ui.add(egui::Slider::new(value, 0..=maximum).text(label));
+}
+
+/// a Mii value whose valid range starts above zero (eyebrow height).
+fn mii_slider_range(ui: &mut egui::Ui, label: &str, value: &mut u8, minimum: u8, maximum: u8) {
+    ui.add(egui::Slider::new(value, minimum..=maximum).text(label));
 }
 
 /// the longest side a background is kept at, bigger ones are scaled down.
@@ -1748,6 +1764,15 @@ impl Menus {
                 ui.separator();
                 ui.heading("Emulation");
                 language(ui, &mut settings.language);
+                ui.separator();
+                ui.heading("Mii Profile");
+                ui.horizontal(|ui| {
+                    ui.label(format!("Current Mii: {}", settings.mii.name));
+                    if ui.button("Edit Mii…").clicked() {
+                        self.mii_editor_open = true;
+                    }
+                });
+                ui.label(RichText::new("This Mii is used by Mario Kart 7 even without an imported NAND. It is saved with your settings.").weak().small());
                 egui::ComboBox::from_label("Cameras").selected_text(settings.camera.name()).show_ui(ui, |ui| {
                     for source in CameraSource::ALL {
                         ui.selectable_value(&mut settings.camera, source, source.name());
@@ -1964,6 +1989,107 @@ impl Menus {
             actions.push(Action::Settings);
         }
         actions
+    }
+
+    /// edits the profile used by the emulated console's Mii selector.
+    pub fn mii_editor(&mut self, ctx: &egui::Context, mii: &mut zakuro_core::services::mii_selector::Mii) -> (bool, Option<Action>) {
+        if !self.mii_editor_open { return (false, None); }
+        let before = mii.clone();
+        let mut action = None;
+        let mut open = self.mii_editor_open;
+        egui::Window::new("Mii Editor")
+            .id(egui::Id::new("mii-editor"))
+            .open(&mut open)
+            .vscroll(true)
+            .default_size([520.0, 680.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Create the console's Mii. Mario Kart 7 receives this saved profile through the 3DS Mii selector and Friends service.").weak());
+                ui.horizontal(|ui| {
+                    if ui.button("Import .mii…").on_hover_text("Load a checksummed 3DS Mii record exported by another Mii editor or 3DS tool.").clicked() {
+                        action = Some(Action::ImportMii);
+                    }
+                    if ui.button("Export .mii…").on_hover_text("Save this profile as a standard 0x60-byte 3DS Mii record.").clicked() {
+                        action = Some(Action::ExportMii);
+                    }
+                });
+                ui.separator();
+                ui.heading("Identity");
+                ui.horizontal(|ui| { ui.label("Mii name"); ui.add(egui::TextEdit::singleline(&mut mii.name).char_limit(10).desired_width(180.0)); });
+                ui.horizontal(|ui| { ui.label("Creator"); ui.add(egui::TextEdit::singleline(&mut mii.author).char_limit(10).desired_width(180.0)); });
+                ui.checkbox(&mut mii.female, "Female");
+                ui.checkbox(&mut mii.favorite, "Favorite Mii");
+                mii_slider(ui, "Birthday month (0 = none)", &mut mii.birthday_month, 12);
+                mii_slider(ui, "Birthday day (0 = none)", &mut mii.birthday_day, 31);
+                mii_slider(ui, "Shirt color", &mut mii.favorite_color, 11);
+                mii_slider(ui, "Height", &mut mii.height, 127);
+                mii_slider(ui, "Build", &mut mii.width, 127);
+                egui::CollapsingHeader::new("Face").default_open(true).show(ui, |ui| {
+                    mii_slider(ui, "Face shape", &mut mii.face_shape, 11);
+                    mii_slider(ui, "Skin tone", &mut mii.skin_color, 5);
+                    mii_slider(ui, "Wrinkles", &mut mii.wrinkles, 11);
+                    mii_slider(ui, "Makeup", &mut mii.makeup, 11);
+                });
+                egui::CollapsingHeader::new("Hair").default_open(true).show(ui, |ui| {
+                    mii_slider(ui, "Hair style", &mut mii.hair_style, 132);
+                    mii_slider(ui, "Hair color", &mut mii.hair_color, 7);
+                    ui.checkbox(&mut mii.hair_flip, "Flip hairstyle");
+                });
+                egui::CollapsingHeader::new("Eyes").show(ui, |ui| {
+                    mii_slider(ui, "Eye style", &mut mii.eye_style, 60);
+                    mii_slider(ui, "Eye color", &mut mii.eye_color, 5);
+                    mii_slider(ui, "Size", &mut mii.eye_scale, 7);
+                    mii_slider(ui, "Shape", &mut mii.eye_aspect, 6);
+                    mii_slider(ui, "Rotation", &mut mii.eye_rotation, 7);
+                    mii_slider(ui, "Spacing", &mut mii.eye_spacing, 12);
+                    mii_slider(ui, "Height", &mut mii.eye_height, 18);
+                });
+                egui::CollapsingHeader::new("Eyebrows").show(ui, |ui| {
+                    mii_slider(ui, "Eyebrow style", &mut mii.eyebrow_style, 24);
+                    mii_slider(ui, "Eyebrow color", &mut mii.eyebrow_color, 7);
+                    mii_slider(ui, "Size", &mut mii.eyebrow_scale, 8);
+                    mii_slider(ui, "Shape", &mut mii.eyebrow_aspect, 6);
+                    mii_slider(ui, "Rotation", &mut mii.eyebrow_rotation, 11);
+                    mii_slider(ui, "Spacing", &mut mii.eyebrow_spacing, 12);
+                    mii_slider_range(ui, "Height", &mut mii.eyebrow_height, 3, 18);
+                });
+                egui::CollapsingHeader::new("Nose").show(ui, |ui| {
+                    mii_slider(ui, "Nose style", &mut mii.nose_style, 17);
+                    mii_slider(ui, "Size", &mut mii.nose_scale, 8);
+                    mii_slider(ui, "Height", &mut mii.nose_height, 18);
+                });
+                egui::CollapsingHeader::new("Mouth").show(ui, |ui| {
+                    mii_slider(ui, "Mouth style", &mut mii.mouth_style, 35);
+                    mii_slider(ui, "Mouth color", &mut mii.mouth_color, 4);
+                    mii_slider(ui, "Size", &mut mii.mouth_scale, 8);
+                    mii_slider(ui, "Shape", &mut mii.mouth_aspect, 6);
+                    mii_slider(ui, "Height", &mut mii.mouth_height, 18);
+                });
+                egui::CollapsingHeader::new("Facial hair").show(ui, |ui| {
+                    mii_slider(ui, "Mustache style", &mut mii.mustache_style, 5);
+                    mii_slider(ui, "Beard style", &mut mii.beard_style, 5);
+                    mii_slider(ui, "Color", &mut mii.facial_hair_color, 7);
+                    mii_slider(ui, "Size", &mut mii.facial_hair_scale, 8);
+                    mii_slider(ui, "Height", &mut mii.facial_hair_height, 16);
+                });
+                egui::CollapsingHeader::new("Glasses").show(ui, |ui| {
+                    mii_slider(ui, "Glasses style", &mut mii.glasses_style, 8);
+                    mii_slider(ui, "Glasses color", &mut mii.glasses_color, 5);
+                    mii_slider(ui, "Size", &mut mii.glasses_scale, 7);
+                    mii_slider(ui, "Height", &mut mii.glasses_height, 20);
+                });
+                egui::CollapsingHeader::new("Mole").show(ui, |ui| {
+                    ui.checkbox(&mut mii.mole_enabled, "Show mole");
+                    ui.add_enabled_ui(mii.mole_enabled, |ui| {
+                        mii_slider(ui, "Size", &mut mii.mole_scale, 8);
+                        mii_slider(ui, "Horizontal position", &mut mii.mole_x, 16);
+                        mii_slider(ui, "Vertical position", &mut mii.mole_y, 30);
+                    });
+                });
+                ui.separator();
+                ui.label(RichText::new("Changes are saved automatically and apply to the next Mii request. A restart is not required.").weak().small());
+            });
+        self.mii_editor_open = open;
+        (*mii != before, action)
     }
 
     /// the window of what a game has of its own, when open.

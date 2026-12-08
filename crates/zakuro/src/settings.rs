@@ -797,6 +797,9 @@ pub struct Settings {
     pub microphone: MicrophoneSource,
     /// the name the player goes by in rooms, the console's own too.
     pub nickname: String,
+    /// the Mii Mario Kart 7 receives from the console's Mii services.
+    #[serde(default)]
+    pub mii: zakuro_core::services::mii_selector::Mii,
     /// the number that tells this console apart over local wireless, made
     /// once.
     pub console_id: u64,
@@ -847,6 +850,7 @@ impl Default for Settings {
             camera_picture: None,
             microphone: MicrophoneSource::Nothing,
             nickname: String::new(),
+            mii: zakuro_core::services::mii_selector::Mii::default(),
             console_id: 0,
             room_address: String::new(),
             room_name: String::new(),
