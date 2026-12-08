@@ -3,97 +3,43 @@
   "format": 1,
   "name": "Mario Kart 7 Recompiled",
   "repo": "nvd123-YT/MK7Recomp",
-  "game": {
-    "kind": "iso",
-    "label": "Your own decrypted Mario Kart 7 dump (.3ds, .cci, .cxi or .cia). Japan, Europe, USA, Korea, Taiwan and China releases are supported.",
-    "dumps": [
-      {
-        "name": "USA",
-        "size": 1073741824,
-        "crc32": "ED9D4190"
-      },
-      {
-        "name": "USA (Rev 1)",
-        "size": 1073741824,
-        "crc32": "7C332CD9"
-      },
-      {
-        "name": "Europe",
-        "size": 1073741824,
-        "crc32": "C1DE31D8"
-      },
-      {
-        "name": "Europe (Rev 1)",
-        "size": 1073741824,
-        "crc32": "EB2D7677"
-      },
-      {
-        "name": "Europe (Rev 2)",
-        "size": 1073741824,
-        "crc32": "C6F90629"
-      },
-      {
-        "name": "Japan",
-        "size": 1073741824,
-        "crc32": "C9B8BF28"
-      },
-      {
-        "name": "Japan (Rev 1)",
-        "size": 1073741824,
-        "crc32": "BDFBE04D"
-      },
-      {
-        "name": "Japan (Rev 2)",
-        "size": 1073741824,
-        "crc32": "1A8ED81C"
-      },
-      {
-        "name": "Korea",
-        "size": 1073741824,
-        "crc32": "FC5DEC6D"
-      },
-      {
-        "name": "Taiwan",
-        "size": 1073741824,
-        "crc32": "B0B98E02"
-      },
-      {
-        "name": "China",
-        "size": 1073741824,
-        "crc32": "B3DA3E4D"
-      }
-    ]
-  },
   "start": {
     "program": [
       "mario-kart-7.exe",
-      "mario-kart-7-linux-x86_64.AppImage",
       "AppRun",
+      "usr/bin/mario-kart-7",
       "mario-kart-7",
+      "Mario Kart 7 Recompiled.app",
       "Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7"
     ],
     "args": [
-      "--game",
-      "{game}"
+      "--game={input:game}",
+      "--data",
+      "{data}"
     ],
     "env": {
-      "MARIO_KART_7_SETTINGS_PATH": "{local}/mario-kart-7/settings.toml"
+      "MARIO_KART_7_SETTINGS_PATH": "{data}/settings.toml"
     }
   },
   "prepare": {
     "program": [
       "mario-kart-7.exe",
-      "mario-kart-7-linux-x86_64.AppImage",
       "AppRun",
+      "usr/bin/mario-kart-7",
       "mario-kart-7",
+      "Mario Kart 7 Recompiled.app",
       "Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7"
     ],
     "args": [
       "--prepare",
-      "--game",
-      "{game}"
+      "--game={input:game}",
+      "--data",
+      "{data}"
     ],
-    "label": "Recompiling Mario Kart 7's code on your PC"
+    "label": "Recompiling Mario Kart 7's code on your PC",
+    "done": [
+      "{data}/prepared-1.1.7"
+    ]
   },
   "config": [
     {
@@ -101,7 +47,7 @@
       "format": "toml",
       "file": [
         {
-          "path": "{local}/mario-kart-7/settings.toml"
+          "path": "{data}/settings.toml"
         }
       ],
       "new": {
@@ -134,6 +80,12 @@
     }
   ],
   "saves": [
+    "{data}/user/savedata",
+    "{data}/user/extdata",
+    "{data}/user/nand/system-save",
+    "{data}/states",
+    "{data}/cheats",
+    "{data}/settings.toml",
     "{config}/mario-kart-7/user/savedata",
     "{config}/mario-kart-7/user/extdata",
     "{config}/mario-kart-7/user/nand/system-save",
@@ -149,10 +101,15 @@
     "{home}/Library/Application Support/mario-kart-7/user/nand/system-save",
     "{home}/Library/Application Support/mario-kart-7/states",
     "{home}/Library/Application Support/mario-kart-7/cheats",
-    "{local}/mario-kart-7/settings.toml"
+    "{local}/mario-kart-7/settings.toml",
+    "{data}/playtime.toml"
   ],
   "folders": {
     "saves": [
+      {
+        "path": "{data}/user/savedata",
+        "if": "{data}/user/savedata"
+      },
       {
         "path": "{config}/mario-kart-7/user/savedata",
         "if": "{config}/mario-kart-7/user/savedata"
@@ -167,6 +124,10 @@
     ],
     "logs": [
       {
+        "path": "{data}",
+        "if": "{data}/zakuro.log"
+      },
+      {
         "path": "{config}/mario-kart-7",
         "if": "{config}/mario-kart-7/zakuro.log"
       },
@@ -180,6 +141,10 @@
       }
     ],
     "online_data": [
+      {
+        "path": "{data}/sysdata",
+        "if": "{data}/sysdata"
+      },
       {
         "path": "{config}/mario-kart-7/sysdata",
         "if": "{config}/mario-kart-7/sysdata"
@@ -199,6 +164,10 @@
     ],
     "friends_account": [
       {
+        "path": "{data}/user/nand/system-save/0000000000010032",
+        "if": "{data}/user/nand/system-save/0000000000010032"
+      },
+      {
         "path": "{config}/mario-kart-7/user/nand/system-save/0000000000010032",
         "if": "{config}/mario-kart-7/user/nand/system-save/0000000000010032"
       },
@@ -217,6 +186,10 @@
     ],
     "mods": [
       {
+        "path": "{data}/mods",
+        "if": "{data}/mods"
+      },
+      {
         "path": "{config}/mario-kart-7/mods",
         "if": "{config}/mario-kart-7/mods"
       },
@@ -234,6 +207,10 @@
     ],
     "plugins": [
       {
+        "path": "{data}/luma/plugins",
+        "if": "{data}/luma/plugins"
+      },
+      {
         "path": "{config}/mario-kart-7/luma/plugins",
         "if": "{config}/mario-kart-7/luma/plugins"
       },
@@ -250,6 +227,10 @@
       }
     ],
     "replays": [
+      {
+        "path": "{data}/replays",
+        "if": "{data}/replays"
+      },
       {
         "path": "{config}/mario-kart-7/replays",
         "if": "{config}/mario-kart-7/replays"
@@ -1001,6 +982,80 @@
       "defaults": {
         "auto_repair_uidhmac": "false"
       }
+    }
+  ],
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your own decrypted Mario Kart 7 dump (.3ds, .cci, .cxi or .cia). Japan, Europe, USA, Korea, Taiwan and China releases are supported.",
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "3ds",
+            "cci",
+            "cxi",
+            "cia"
+          ]
+        }
+      ],
+      "dumps": [
+        {
+          "name": "USA",
+          "size": 1073741824,
+          "crc32": "ED9D4190"
+        },
+        {
+          "name": "USA (Rev 1)",
+          "size": 1073741824,
+          "crc32": "7C332CD9"
+        },
+        {
+          "name": "Europe",
+          "size": 1073741824,
+          "crc32": "C1DE31D8"
+        },
+        {
+          "name": "Europe (Rev 1)",
+          "size": 1073741824,
+          "crc32": "EB2D7677"
+        },
+        {
+          "name": "Europe (Rev 2)",
+          "size": 1073741824,
+          "crc32": "C6F90629"
+        },
+        {
+          "name": "Japan",
+          "size": 1073741824,
+          "crc32": "C9B8BF28"
+        },
+        {
+          "name": "Japan (Rev 1)",
+          "size": 1073741824,
+          "crc32": "BDFBE04D"
+        },
+        {
+          "name": "Japan (Rev 2)",
+          "size": 1073741824,
+          "crc32": "1A8ED81C"
+        },
+        {
+          "name": "Korea",
+          "size": 1073741824,
+          "crc32": "FC5DEC6D"
+        },
+        {
+          "name": "Taiwan",
+          "size": 1073741824,
+          "crc32": "B0B98E02"
+        },
+        {
+          "name": "China",
+          "size": 1073741824,
+          "crc32": "B3DA3E4D"
+        }
+      ]
     }
   ]
 }

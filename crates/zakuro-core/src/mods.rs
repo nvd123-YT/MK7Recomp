@@ -48,6 +48,8 @@ pub struct GameBananaMod {
     pub name: String,
     pub author: String,
     pub category: String,
+    /// True only when the GameBanana title or category explicitly identifies CTGP-7/Chpack.
+    pub requires_ctgp7: bool,
     pub thumbnail_url: Option<String>,
     pub profile_url: String,
 }
@@ -563,6 +565,32 @@ pub fn fetch_gamebanana_thumbnail(url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Whether GameBanana explicitly marks a listing as CTGP-7/Chpack-specific.
+fn gamebanana_category_requires_ctgp7(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Array(values) => values.iter().any(gamebanana_category_requires_ctgp7),
+        serde_json::Value::Object(object) => {
+            let marked = object.get("_sName")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|name| {
+                    let name = name.trim().to_ascii_lowercase();
+                    name.contains("chpack") || name.contains("ctgp-7") || name.contains("ctgp7")
+                        || name.contains("character packs")
+                });
+            marked || object.values().any(gamebanana_category_requires_ctgp7)
+        }
+        _ => false,
+    }
+}
+
+fn gamebanana_mod_requires_ctgp7(name: &str, record: &serde_json::Value) -> bool {
+    let name = name.to_ascii_lowercase();
+    let title_marked = ["ctgp-7", "ctgp7", "chpack"].iter().any(|marker| name.contains(marker));
+    ["_aSubCategory", "_aCategory", "_aRootCategory"].iter().any(|key| {
+        record.get(*key).is_some_and(gamebanana_category_requires_ctgp7)
+    }) || title_marked
+}
+
 /// Browse or search every public Mod submission for Mario Kart 7.
 /// Category filtering is optional; with no category selected this is the full game hub.
 pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -> Result<GameBananaModFeed, String> {
@@ -634,6 +662,7 @@ pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -
             .filter(|url| url.starts_with("https://gamebanana.com/"))
             .map(str::to_owned)
             .unwrap_or_else(|| format!("https://gamebanana.com/mods/{id}"));
+        let requires_ctgp7 = gamebanana_mod_requires_ctgp7(&name, record);
         let thumbnail_url = record.get("_aPreviewMedia")
             .and_then(|media| media.get("_aImages"))
             .and_then(serde_json::Value::as_array)
@@ -646,7 +675,7 @@ pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -
                 let url = format!("{}/{}", base.trim_end_matches('/'), file.trim_start_matches('/'));
                 url.starts_with("https://").then_some(url)
             });
-        items.push(GameBananaMod { id, name, author, category: category_name, thumbnail_url, profile_url });
+        items.push(GameBananaMod { id, name, author, category: category_name, requires_ctgp7, thumbnail_url, profile_url });
     }
     Ok(GameBananaModFeed { items, total_count, per_page, page })
 }
@@ -933,7 +962,17 @@ pub fn set_managed_mod_enabled(data_dir: &Path, program_id: u64, folder: &str, e
     Ok(())
 }
 
-
+/// Switch every launcher-managed package for a title on or off. Manual packages are untouched.
+pub fn set_all_managed_mods_enabled(data_dir: &Path, program_id: u64, enabled: bool) -> Result<usize, String> {
+    let packages = managed_mods(data_dir, program_id);
+    let mut changed = 0;
+    for package in packages.iter().filter(|package| package.enabled != enabled) {
+        set_managed_mod_enabled(data_dir, program_id, &package.folder, enabled)
+            .map_err(|error| format!("Could not {} {}: {error}", if enabled { "enable" } else { "disable" }, package.folder))?;
+        changed += 1;
+    }
+    Ok(changed)
+}
 
 /// Install a ZIP containing exactly one LayeredFS package. Archives with several independent
 /// package roots are rejected instead of silently selecting the wrong region or variant.
@@ -1444,6 +1483,47 @@ mod tests {
             ]
         );
         assert_eq!(categories.iter().map(|category| category.id).collect::<Vec<_>>(), [10, 11, 12, 13]);
+    }
+
+    #[test]
+    fn bulk_mod_switch_only_changes_launcher_managed_packages() {
+        let data = temp("bulk-mod-switch");
+        let program_id = 0x0004_0000_0003_0800;
+        let root = dir(&data, program_id);
+        let enabled = root.join("Enabled pack");
+        let disabled = root.join("Disabled pack");
+        let manual = root.join("Manual pack");
+        for folder in [&enabled, &disabled, &manual] {
+            std::fs::create_dir_all(folder.join("romfs")).unwrap();
+            std::fs::write(folder.join("romfs/file.bin"), b"test").unwrap();
+        }
+        set_managed_mod_enabled(&data, program_id, "Enabled pack", true).unwrap();
+        set_managed_mod_enabled(&data, program_id, "Disabled pack", false).unwrap();
+
+        assert_eq!(set_all_managed_mods_enabled(&data, program_id, false).unwrap(), 1);
+        assert!(managed_mods(&data, program_id).iter().all(|package| !package.enabled));
+        assert!(!manual.join(LAUNCHER_MANAGED).exists());
+        assert_eq!(set_all_managed_mods_enabled(&data, program_id, true).unwrap(), 2);
+        assert!(managed_mods(&data, program_id).iter().all(|package| package.enabled));
+        assert!(!manual.join(LAUNCHER_ENABLED).exists());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
+    fn gamebanana_ctgp_filter_only_marks_explicit_chpack_or_ctgp7_listings() {
+        let chpack = serde_json::json!({
+            "_aSubCategory": {"_sName": "Toad"},
+            "_aCategory": {"_sName": "Chpacks"},
+            "_aRootCategory": {"_sName": "Skins"}
+        });
+        let ordinary_skin = serde_json::json!({
+            "_aSubCategory": {"_sName": "Custom Characters"},
+            "_aCategory": {"_sName": "Skins"},
+            "_aRootCategory": {"_sName": "Mods"}
+        });
+        assert!(gamebanana_mod_requires_ctgp7("Toad", &chpack));
+        assert!(gamebanana_mod_requires_ctgp7("Fuwawa for CTGP-7", &ordinary_skin));
+        assert!(!gamebanana_mod_requires_ctgp7("Custom HUD", &ordinary_skin));
     }
 
     #[test]
