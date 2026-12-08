@@ -667,8 +667,6 @@ impl Menus {
         actions
     }
 
-    /// the cheats window over a game, when open, its cheats by name, whether
-    /// each is on, and their notes.
     /// the shared RecompAchievements catalog and this installation's locally
     /// persisted unlock progress, available in standalone and RecompLauncher runs.
     pub fn achievements(
@@ -696,7 +694,7 @@ impl Menus {
                 ui.separator();
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for item in achievements {
-                        ui.horizontal_top(|ui| {
+                        ui.horizontal(|ui| {
                             let status = if item.unlocked { "✓" } else { "○" };
                             let color = if item.unlocked {
                                 ui.visuals().hyperlink_color
@@ -719,6 +717,8 @@ impl Menus {
         self.achievements_open = open;
     }
 
+    /// the cheats window over a game, when open, its cheats by name, whether
+    /// each is on, and their notes.
     pub fn cheats(&mut self, ctx: &egui::Context, cheats: &[(String, bool, String, bool)]) -> Vec<Action> {
         let mut actions = Vec::new();
         let mut open = self.cheats_open;
