@@ -1034,6 +1034,21 @@ impl App {
     }
 
 
+
+    /// opens the folder containing lossless two-screen screenshots.
+    fn open_screenshots_folder(&mut self) {
+        match self.data_dir.as_deref() {
+            Some(data_dir) => {
+                let folder = data_dir.join("screenshots");
+                match std::fs::create_dir_all(&folder) {
+                    Ok(()) => show_folder(&folder),
+                    Err(error) => self.menus.message = Some(format!("The screenshots folder can't be opened: {error}")),
+                }
+            }
+            None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
+        }
+    }
+
     /// removes only an inactive .zkr/.txt recording inside the app-owned replay folder.
     fn delete_recording(&mut self, path: &Path) -> Result<(), String> {
         let data_dir = self.data_dir.as_ref()
@@ -1309,6 +1324,11 @@ impl App {
         record: Option<PathBuf>,
         replay: Option<PathBuf>,
     ) -> Result<(), String> {
+        // Finish the previous session before replacing its game, so an MP4
+        // can never contain frames or audio from two different titles.
+        if self.clip_capture.is_some() {
+            self.stop_clip_capture().map_err(|error| format!("Could not finalize the previous gameplay clip: {error}"))?;
+        }
         // the old game and what it holds on the GPU go first, its sound too,
         // and the overlay's line about it
         self.game = None;
@@ -2317,6 +2337,7 @@ impl App {
                 if let Err(error) = self.save_screenshot() { self.menus.message = Some(error); }
             }
             Action::OpenClipsFolder => self.open_clips_folder(),
+            Action::OpenScreenshotsFolder => self.open_screenshots_folder(),
             Action::SaveState => self.save_state(),
             Action::LoadState => self.load_state(),
             Action::RestoreStateBackup => self.restore_state_backup(),
