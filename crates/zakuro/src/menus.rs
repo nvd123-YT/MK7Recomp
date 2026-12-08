@@ -647,7 +647,7 @@ impl Menus {
                         if ui.add_sized([98.0, 26.0], egui::Button::new("Stop recording")).clicked() {
                             actions.push(Action::StopRecording);
                         }
-                    } else if !playback_active && ui.add_sized([98.0, 26.0], egui::Button::new("Start recording")).clicked() {
+                    } else if !playback_active && ui.add_sized([128.0, 26.0], egui::Button::new("Restart & record")).on_hover_text("Restart Mario Kart 7 and begin capturing from the first frame, so the replay can reproduce the same session.").clicked() {
                         actions.push(Action::StartRecording);
                     }
                     if playback_active {
@@ -770,7 +770,7 @@ impl Menus {
             .default_width(600.0)
             .default_height(460.0)
             .show(ctx, |ui| {
-                ui.label(RichText::new("Record controller, keyboard, circle-pad and touch input, then replay it from the original emulated clock. Replays use the currently loaded game; keep the recording with the same game version and updates.").weak());
+                ui.label(RichText::new("Record controller, keyboard, circle-pad and touch input from the first frame, then replay it from the original emulated clock. Starting a recording restarts the current game. Replays use the currently loaded game; keep the recording with the same game version and updates.").weak());
                 ui.horizontal(|ui| {
                     ui.add(egui::TextEdit::singleline(&mut self.recording_search)
                         .hint_text("Filter recordings")
