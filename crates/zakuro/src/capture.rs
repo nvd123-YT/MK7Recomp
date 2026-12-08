@@ -15,6 +15,8 @@ use image::{ImageBuffer, Rgba, RgbaImage};
 
 const FRAME_RATE: u32 = 60;
 const AUDIO_RATE: u32 = zakuro_core::AUDIO_SAMPLE_RATE as u32;
+/// AAC's supported output rate; FFmpeg resamples from the emulated DSP rate.
+const OUTPUT_AUDIO_RATE: u32 = 48_000;
 
 fn safe_name(value: &str) -> String {
     let name: String = value.chars()
@@ -220,7 +222,7 @@ impl Capture {
             .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r"])
             .arg(&frame_rate)
             .args(["-c:a", "aac", "-b:a", "192k", "-ar"])
-            .arg(AUDIO_RATE.to_string())
+            .arg(OUTPUT_AUDIO_RATE.to_string())
             .args(["-shortest", "-movflags", "+faststart"])
             .arg(&self.output)
             .output()
