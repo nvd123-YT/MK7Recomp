@@ -511,6 +511,10 @@ struct Running {
     /// the inputs a recording wrote down, ZAKURO_REPLAY=file, played back in
     /// place of the keyboard's and the controllers', and the frames run.
     replay: Option<zakuro_core::replay::Replay>,
+    /// file being written by the active interactive or command-line recording.
+    recording_path: Option<PathBuf>,
+    /// the source file of the active playback, empty for live input.
+    replay_path: Option<PathBuf>,
     frame: u64,
     frames: u32,
     counting_since: Instant,
@@ -542,6 +546,8 @@ impl Running {
             name,
             recorder: None,
             replay: None,
+            recording_path: None,
+            replay_path: None,
             frame: 0,
             frames: 0,
             counting_since: now,
@@ -872,6 +878,106 @@ impl ApplicationHandler for App {
 }
 
 impl App {
+    /// begins an input recording in the user's application-data folder.
+    fn start_recording(&mut self) -> Result<PathBuf, String> {
+        let data_dir = self.data_dir.as_ref()
+            .ok_or_else(|| "The application data folder isn't available on this system.".to_owned())?;
+        let game = self.game.as_ref()
+            .ok_or_else(|| "Start a game before recording input.".to_owned())?;
+        if game.replay.is_some() {
+            return Err("Stop replay playback before starting a new recording.".to_owned());
+        }
+        if game.recorder.is_some() {
+            return Err("An input recording is already active.".to_owned());
+        }
+
+        let directory = data_dir.join("replays");
+        std::fs::create_dir_all(&directory)
+            .map_err(|error| format!("Could not create the recordings folder: {error}"))?;
+        let safe_name: String = game.name.chars()
+            .map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.') { ch } else { '_' })
+            .take(48)
+            .collect();
+        let safe_name = safe_name.trim_matches('_');
+        let safe_name = if safe_name.is_empty() { "Mario-Kart-7" } else { safe_name };
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+        let mut path = directory.join(format!("{safe_name}-{stamp}.zkr"));
+        let mut suffix = 1u32;
+        while path.exists() {
+            path = directory.join(format!("{safe_name}-{stamp}-{suffix:02}.zkr"));
+            suffix = suffix.saturating_add(1);
+        }
+        let clock = zakuro_core::memory::config::host_clock();
+        let recorder = zakuro_core::replay::Recorder::create(&path, clock)
+            .map_err(|error| format!("Could not start the input recording: {error}"))?;
+        let game = self.game.as_mut().expect("game was checked above");
+        game.recording_path = Some(path.clone());
+        game.recorder = Some(recorder);
+        self.menus.toast = Some((format!("Recording input to {}", path.file_name().unwrap_or_default().to_string_lossy()), Instant::now()));
+        Ok(path)
+    }
+
+    /// flushes and closes the current input recording.
+    fn stop_recording(&mut self) -> Result<(), String> {
+        let Some(game) = &mut self.game else {
+            return Err("There is no game running.".to_owned());
+        };
+        let Some(path) = game.recording_path.take() else {
+            return Err("There is no active recording.".to_owned());
+        };
+        let Some(recorder) = game.recorder.take() else {
+            return Err("There is no active recording.".to_owned());
+        };
+        drop(recorder);
+        self.menus.toast = Some((format!("Recording saved: {}", path.file_name().unwrap_or_default().to_string_lossy()), Instant::now()));
+        Ok(())
+    }
+
+    /// restarts the current ROM and replays a selected input file from its saved clock.
+    fn play_recording(&mut self, replay_path: &Path) -> Result<(), String> {
+        let game_path = self.game.as_ref()
+            .ok_or_else(|| "Load Mario Kart 7 before playing an input recording.".to_owned())?
+            .path.clone();
+        if self.game.as_ref().is_some_and(|game| game.recorder.is_some()) {
+            return Err("Stop the active input recording before starting replay playback.".to_owned());
+        }
+        // Validate the file before the current game is torn down.
+        zakuro_core::replay::Replay::open(replay_path)
+            .map_err(|error| format!("Could not open recording {}: {error}", replay_path.display()))?;
+        self.play_with_session(&game_path, None, Some(replay_path.to_owned()))?;
+        self.menus.toast = Some((format!("Playing recording: {}", replay_path.file_name().unwrap_or_default().to_string_lossy()), Instant::now()));
+        Ok(())
+    }
+
+    /// newest-first list of validated recording files in the local recordings folder.
+    fn recording_entries(&self) -> Vec<menus::RecordingEntry> {
+        let Some(data_dir) = &self.data_dir else { return Vec::new() };
+        let directory = data_dir.join("replays");
+        let Ok(entries) = std::fs::read_dir(directory) else { return Vec::new() };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zkr") || ext.eq_ignore_ascii_case("txt")) {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else { continue };
+            let modified = metadata.modified().ok();
+            let size = metadata.len();
+            let size_text = if size < 1024 {
+                format!("{size} B")
+            } else if size < 1024 * 1024 {
+                format!("{:.1} KiB", size as f64 / 1024.0)
+            } else {
+                format!("{:.1} MiB", size as f64 / (1024.0 * 1024.0))
+            };
+            let modified_text = modified.map(ago).unwrap_or_else(|| "date unavailable".to_owned());
+            let name = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_else(|| "Input recording".to_owned());
+            found.push((modified, menus::RecordingEntry { path, name, size: size_text, modified: modified_text }));
+        }
+        found.sort_by(|a, b| b.0.cmp(&a.0));
+        found.into_iter().map(|(_, entry)| entry).collect()
+    }
+
     /// the id of the running game, none without one, or with the test
     /// pattern.
     fn program_id(&self) -> Option<u64> {
@@ -1083,9 +1189,20 @@ impl App {
         }
     }
 
-    /// starts the game at path, in place of any other, with what it has of
-    /// its own in the settings.
+    /// starts the game at path, retaining the environment-variable interface for automation.
     fn play(&mut self, path: &Path) -> Result<(), String> {
+        let record = std::env::var_os("ZAKURO_RECORD").map(PathBuf::from);
+        let replay = std::env::var_os("ZAKURO_REPLAY").map(PathBuf::from);
+        self.play_with_session(path, record, replay)
+    }
+
+    /// starts a game normally or with an explicitly selected input session.
+    fn play_with_session(
+        &mut self,
+        path: &Path,
+        record: Option<PathBuf>,
+        replay: Option<PathBuf>,
+    ) -> Result<(), String> {
         // the old game and what it holds on the GPU go first, its sound too,
         // and the overlay's line about it
         self.game = None;
@@ -1103,7 +1220,7 @@ impl App {
             return Err("This build only supports Mario Kart 7 (Japan, Europe, USA, Korea and Taiwan releases).".to_owned());
         }
         self.active = self.settings.for_game(program_id);
-        let started = self.start_game(path);
+        let started = self.start_game_with_session(path, record, replay);
         if started.is_err() {
             self.active = self.settings.clone();
         }
@@ -1111,8 +1228,13 @@ impl App {
         started
     }
 
-    /// loads the game at path, which the settings in force are for.
-    fn start_game(&mut self, path: &Path) -> Result<(), String> {
+    /// loads the game with the optional input recording or replay session.
+    fn start_game_with_session(
+        &mut self,
+        path: &Path,
+        record: Option<PathBuf>,
+        replay_path: Option<PathBuf>,
+    ) -> Result<(), String> {
         let mut config = self.config(&self.active);
         config.wireless_reboot = self.wireless_reboot.take();
         // the update, DLC and Download Play child found with the game in
@@ -1128,16 +1250,15 @@ impl App {
             config.dlc = dlc.into_iter().map(|dlc| dlc.path).collect();
             config.dlp_child = dlp_child.map(|child| child.path);
         }
-        // a recording starts the clock at a known time, for playing it back
-        let record = std::env::var_os("ZAKURO_RECORD").map(PathBuf::from);
+        // A recording starts at a known clock; playback restores that clock.
         let clock = zakuro_core::memory::config::host_clock();
         if record.is_some() {
             config.clock = Some(clock);
         }
-        // and plays back from the clock it was made at
-        let replay = match std::env::var_os("ZAKURO_REPLAY").map(PathBuf::from) {
+        let replay = match replay_path.as_ref() {
             Some(file) => {
-                let replay = zakuro_core::replay::Replay::open(&file).map_err(|error| format!("could not read {}, {error}", file.display()))?;
+                let replay = zakuro_core::replay::Replay::open(file)
+                    .map_err(|error| format!("could not read {}, {error}", file.display()))?;
                 log::info!("playing back the inputs in {}", file.display());
                 config.clock = Some(replay.clock());
                 Some(replay)
@@ -1177,6 +1298,8 @@ impl App {
             .unwrap_or_default();
         let mut game = Running::new(system, path.to_owned(), name);
         game.replay = replay;
+        game.replay_path = replay_path;
+        game.recording_path = record.clone();
         if let Some(record) = record {
             match zakuro_core::replay::Recorder::create(&record, clock) {
                 Ok(recorder) => {
@@ -1311,6 +1434,14 @@ impl App {
                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
                 KeyCode::F11 => self.toggle_fullscreen(),
+                KeyCode::F12 if self.game.is_some() => {
+                    let recording = self.game.as_ref().is_some_and(|game| game.recorder.is_some());
+                    let result = if recording { self.stop_recording().map(|_| None) } else { self.start_recording().map(Some) };
+                    if let Err(error) = result {
+                        self.menus.message = Some(error);
+                    }
+                    return;
+                }
                 KeyCode::F5 if self.game.is_some() => self.save_state(),
                 KeyCode::F6 if self.game.is_some() => {
                     self.menus.slot = if self.menus.slot <= 1 { 9 } else { self.menus.slot - 1 };
