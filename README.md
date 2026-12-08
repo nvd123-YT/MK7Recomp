@@ -178,6 +178,15 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 - Playback restarts the currently loaded ROM and restores the recorded clock before replaying input. Use the same game dump, region, update, and relevant mods/settings that were active when recording; the recording file does not bundle those assets.
 - Existing `ZAKURO_RECORD` and `ZAKURO_REPLAY` environment-variable workflows remain supported for automated capture and playback.
 
+## Gameplay clips and screenshots
+
+- Press **Ctrl+F12** (or **Command+F12** on macOS) to start an MP4 gameplay clip; press it again to stop and encode the clip. The pause menu has matching Record MP4 / Stop MP4 clip controls.
+- Clips combine both emulator screens into one upright video at 60 FPS and include the game's stereo audio, captured directly from the emulated audio stream. The recording does not include the desktop, window borders, or menu overlay.
+- MP4 encoding requires **FFmpeg** with the H.264 encoder available. The app checks for FFmpeg before it starts recording. Put `ffmpeg` on PATH or set `ZAKURO_FFMPEG` to the executable path. Frames are kept as temporary lossless PNGs and audio as a WAV until the clip is finalized, so allow enough free disk space for long sessions.
+- Final MP4 clips are saved under the application's `clips` data folder, accessible from the pause menu. Temporary source frames are removed after a successful encode; if encoding fails, the source files are kept so the clip can be recovered manually.
+- Press **Ctrl+F11** (or **Command+F11** on macOS) to save a combined two-screen PNG screenshot. Screenshots are stored in the application's `screenshots` folder. The pause menu also has a Screenshot button.
+- MP4 capture is separate from the deterministic F12 input recorder: video clips preserve what was rendered and heard, while `.zkr` recordings preserve input for replay.
+
 ## Playing
 
 1. Download the package for your operating system from [Releases](https://github.com/nvd123-YT/MK7Recomp/releases).
