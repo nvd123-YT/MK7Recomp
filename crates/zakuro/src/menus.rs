@@ -480,10 +480,10 @@ impl Menus {
             let search = self.library_search.trim().to_ascii_lowercase();
             let visible_games: Vec<&Game> = library.games.iter().filter(|game| {
                 let matches_search = search.is_empty()
-                    || game.name.to_ascii_lowercase().contains(&search)
-                    || game.publisher.to_ascii_lowercase().contains(&search)
-                    || format!("{:016x}", game.program_id).contains(&search)
-                    || game.path.to_string_lossy().to_ascii_lowercase().contains(&search);
+                    || game.name.to_ascii_lowercase().contains(search.as_str())
+                    || game.publisher.to_ascii_lowercase().contains(search.as_str())
+                    || format!("{:016x}", game.program_id).contains(search.as_str())
+                    || game.path.to_string_lossy().to_ascii_lowercase().contains(search.as_str());
                 let is_favorite = settings.favorite_games.contains(&game.program_id);
                 matches_search && (!self.library_favorites_only || is_favorite)
             }).collect();

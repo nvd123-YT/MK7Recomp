@@ -574,7 +574,7 @@ fn gamebanana_category_requires_ctgp7(value: &serde_json::Value) -> bool {
                 .and_then(serde_json::Value::as_str)
                 .is_some_and(|name| {
                     let name = name.trim().to_ascii_lowercase();
-                    name == "chpack" || name.contains("ctgp-7") || name.contains("ctgp7")
+                    name.contains("chpack") || name.contains("ctgp-7") || name.contains("ctgp7")
                         || name.contains("character packs")
                 });
             marked || object.values().any(gamebanana_category_requires_ctgp7)
@@ -1489,7 +1489,7 @@ mod tests {
     fn gamebanana_ctgp_filter_only_marks_explicit_chpack_or_ctgp7_listings() {
         let chpack = serde_json::json!({
             "_aSubCategory": {"_sName": "Toad"},
-            "_aCategory": {"_sName": "Chpack"},
+            "_aCategory": {"_sName": "Chpacks"},
             "_aRootCategory": {"_sName": "Skins"}
         });
         let ordinary_skin = serde_json::json!({
