@@ -71,26 +71,43 @@ pub fn bad_word_list() -> Vec<u8> {
 }
 
 /// where the Mii resources dumped from a console are looked for, relative
-/// to the working directory and then to the user's data directory, as the
-/// shared font is.
-const MII_RESOURCE_PATHS: &[&str] = &["sysdata/CFL_Res.dat", "CFL_Res.dat"];
+/// to the working directory and then to the user's data directory.
+const MII_RESOURCE_PATHS: &[&str] = &[
+    "sysdata/CFL_Res.dat",
+    "sysdata/CFL_Res.data",
+    "CFL_Res.dat",
+    "CFL_Res.data",
+];
 
-/// builds the Mii data archive, which holds the models and textures Miis
-/// are drawn from, the user's own when dumped. titles load it whole while
-/// starting up and give up when it is missing, an empty resource file lets
-/// them start, with nothing to draw a Mii from.
+/// Open-source replacement RomFS used by Azahar/Citra when the console's
+/// Mii component archive is unavailable. It contains a real CFL_Res.dat
+/// with replacement face, hair, eye, nose and other component data.
+const MII_FALLBACK_ROMFS: &[u8] =
+    include_bytes!("../../../../assets/mii/mii.app.romfs");
+
+/// serves the Mii component archive. A user's own extracted CFL_Res.dat
+/// always takes priority; otherwise the bundled open-source archive ensures
+/// Miis still have drawable heads without a NAND/system-title installation.
 pub fn mii_data(data_dir: Option<&std::path::Path>) -> Vec<u8> {
     let dumped = MII_RESOURCE_PATHS
         .iter()
         .map(std::path::PathBuf::from)
         .chain(MII_RESOURCE_PATHS.iter().filter_map(|path| Some(data_dir?.join(path))))
         .find_map(|path| std::fs::read(path).ok().filter(|data| !data.is_empty()));
-    match &dumped {
-        Some(data) => log::info!("using the dumped Mii resources ({} KiB)", data.len() / 1024),
-        None => log::info!("no Mii resource file found, Miis will have nothing to be drawn from"),
+
+    match dumped {
+        Some(data) => {
+            log::info!("using the user's dumped Mii resources ({} KiB)", data.len() / 1024);
+            romfs_build::build(&[BuildFile { path: "CFL_Res.dat".into(), data }])
+        }
+        None => {
+            log::info!(
+                "no dumped Mii resources found; using bundled open-source Mii archive ({} KiB)",
+                MII_FALLBACK_ROMFS.len() / 1024
+            );
+            MII_FALLBACK_ROMFS.to_vec()
+        }
     }
-    let data = dumped.unwrap_or_else(|| vec![0u8; 0x1000]);
-    romfs_build::build(&[BuildFile { path: "CFL_Res.dat".into(), data }])
 }
 
 /// where a decrypted NAND dump's shared TLS-root-certificate RomFS is
@@ -248,12 +265,12 @@ mod tests {
         out
     }
 
-    /// a CFL_Res.dat dumped from the user's own console, in their data
-    /// folder, is what the Mii data archive hands out, Miis need it to be
-    /// drawn, and an empty stand-in otherwise.
+    /// A user-provided CFL_Res.dat wins, but a valid open-source component
+    /// archive is supplied when no NAND/system resource dump is available.
     #[test]
-    fn the_mii_data_archive_takes_a_dumped_resource_file() {
+    fn the_mii_data_archive_prefers_user_resources_and_has_a_real_fallback() {
         let dir = std::env::temp_dir().join(format!("zakuro-mii-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("sysdata")).unwrap();
         let dumped: Vec<u8> = (0..0x2000u32).map(|i| (i * 7) as u8).collect();
         std::fs::write(dir.join("sysdata/CFL_Res.dat"), &dumped).unwrap();
@@ -263,9 +280,18 @@ mod tests {
             let start = romfs.file_data_offset(&entry) as usize;
             image[start..start + entry.data_size as usize].to_vec()
         };
+
         assert_eq!(resource(mii_data(Some(&dir))), dumped);
         std::fs::remove_dir_all(&dir).unwrap();
-        assert!(resource(mii_data(Some(&dir))).iter().all(|&byte| byte == 0));
+
+        let fallback_image = mii_data(Some(&dir));
+        assert_eq!(
+            fallback_image.as_slice(),
+            include_bytes!("../../../../assets/mii/mii.app.romfs")
+        );
+        let fallback_resource = resource(fallback_image);
+        assert!(fallback_resource.len() > 0x1000);
+        assert!(fallback_resource.iter().any(|byte| *byte != 0));
     }
 
     /// the TLS trust store is loaded from the user's own decrypted NAND

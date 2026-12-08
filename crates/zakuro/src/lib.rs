@@ -1314,6 +1314,7 @@ impl App {
             device: self.backend.as_ref().and_then(Backend::shared_device),
             username: self.nickname(),
             console_id: settings.console_id,
+            mii: settings.mii.clone(),
             slider_3d: settings.slider_3d(),
             ..Config::default()
         }
@@ -1827,6 +1828,7 @@ impl App {
         self.settings.save();
         self.active = self.settings.for_game(self.program_id());
         if let Some(game) = &mut self.game {
+            game.system.config.mii = self.settings.mii.clone();
             if game.system.gpu.interpolates() != self.active.frame_interpolation {
                 let on = game.system.set_interpolation(self.active.frame_interpolation);
                 log::info!("frame interpolation {}", if on { "on" } else { "off" });
@@ -2505,6 +2507,37 @@ impl App {
                     }
                 }
             }
+            Action::ImportMii => {
+                let selected = rfd::FileDialog::new()
+                    .set_title("Import a Nintendo 3DS Mii record")
+                    .add_filter("3DS Mii record", &["mii", "bin"])
+                    .pick_file();
+                if let Some(path) = selected {
+                    match std::fs::read(&path).map_err(|error| error.to_string())
+                        .and_then(|bytes| zakuro_core::services::mii_selector::Mii::from_store_data(&bytes))
+                    {
+                        Ok(mii) => {
+                            let name = mii.name.clone();
+                            self.settings.mii = mii;
+                            self.apply_settings();
+                            self.menus.toast = Some((format!("Imported Mii: {name}"), Instant::now()));
+                        }
+                        Err(error) => self.menus.message = Some(format!("Could not import {}: {error}", path.display())),
+                    }
+                }
+            }
+            Action::ExportMii => {
+                let selected = rfd::FileDialog::new()
+                    .set_title("Export Nintendo 3DS Mii record")
+                    .add_filter("3DS Mii record", &["mii"])
+                    .save_file();
+                if let Some(path) = selected {
+                    match std::fs::write(&path, self.settings.mii.store_data()) {
+                        Ok(()) => self.menus.toast = Some((format!("Exported Mii to {}", path.display()), Instant::now())),
+                        Err(error) => self.menus.message = Some(format!("Could not export the Mii: {error}")),
+                    }
+                }
+            }
             Action::Quit => {
                 self.playtime.end_session();
                 event_loop.exit();
@@ -3010,6 +3043,9 @@ impl App {
             }
             let own = program_id.is_some_and(|id| settings.has_own(id));
             actions.extend(menus.settings(ui.ctx(), settings, own));
+            let (mii_changed, mii_action) = menus.mii_editor(ui.ctx(), &mut settings.mii);
+            if mii_changed { actions.push(Action::Settings); }
+            if let Some(action) = mii_action { actions.push(action); }
             actions.extend(menus.game_settings(ui.ctx(), settings));
             if show_mod_manager {
                 actions.extend(menus.mods(

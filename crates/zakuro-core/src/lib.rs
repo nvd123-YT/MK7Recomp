@@ -118,6 +118,8 @@ pub struct Config {
     /// the console owner's name, up to ten characters, which titles show
     /// and local wireless tells others.
     pub username: String,
+    /// the user's editable Mii, returned by the Mii selector and FRD.
+    pub mii: services::mii_selector::Mii,
     /// the number that tells this console apart from others over local
     /// wireless, the configuration's block 0x00090000.
     pub console_id: u64,
@@ -161,6 +163,7 @@ impl Default for Config {
             clock: None,
             interpolate: false,
             username: "Zakuro".into(),
+            mii: services::mii_selector::Mii::default(),
             console_id: 0x5A4B_0000_0000_0001,
             dlp_child: None,
             wireless_reboot: None,

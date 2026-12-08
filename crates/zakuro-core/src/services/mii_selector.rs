@@ -1,102 +1,305 @@
-//! the Mii selector, the library applet a title starts to have a Mii picked,
-//! for a save file or a racer. there is no list to pick from, so it picks
-//! the console's own Mii right away, the one Mii every console has.
+//! the Mii selector applet and the console's persistent user Mii.
 
 use crate::memory::config::MAC_ADDRESS;
 use crate::services::cfg::CONSOLE_HASH;
 
-/// the Mii selector's two applet ids, as a system applet and as a title
-/// starts it.
+/// the Mii selector's two applet ids, as a system applet and as a title starts it.
 pub const APPLET_IDS: [u32; 2] = [0x202, 0x402];
 
-/// a Mii the way titles keep it, its data, two bytes of padding and a
-/// checksum of everything before it, big endian.
-const STORE_DATA_SIZE: usize = 0x60;
+/// A user-editable 3DS Mii profile. Appearance values use the native 3DS Mii
+/// field ranges; identity and checksum are generated for this virtual console.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Mii {
+    pub name: String,
+    pub author: String,
+    pub female: bool,
+    pub birthday_month: u8,
+    pub birthday_day: u8,
+    pub favorite_color: u8,
+    pub favorite: bool,
+    pub height: u8,
+    pub width: u8,
+    pub face_shape: u8,
+    pub skin_color: u8,
+    pub wrinkles: u8,
+    pub makeup: u8,
+    pub hair_style: u8,
+    pub hair_color: u8,
+    pub hair_flip: bool,
+    pub eye_style: u8,
+    pub eye_color: u8,
+    pub eye_scale: u8,
+    pub eye_aspect: u8,
+    pub eye_rotation: u8,
+    pub eye_spacing: u8,
+    pub eye_height: u8,
+    pub eyebrow_style: u8,
+    pub eyebrow_color: u8,
+    pub eyebrow_scale: u8,
+    pub eyebrow_aspect: u8,
+    pub eyebrow_rotation: u8,
+    pub eyebrow_spacing: u8,
+    pub eyebrow_height: u8,
+    pub nose_style: u8,
+    pub nose_scale: u8,
+    pub nose_height: u8,
+    pub mouth_style: u8,
+    pub mouth_color: u8,
+    pub mouth_scale: u8,
+    pub mouth_aspect: u8,
+    pub mouth_height: u8,
+    pub mustache_style: u8,
+    pub beard_style: u8,
+    pub facial_hair_color: u8,
+    pub facial_hair_scale: u8,
+    pub facial_hair_height: u8,
+    pub glasses_style: u8,
+    pub glasses_color: u8,
+    pub glasses_scale: u8,
+    pub glasses_height: u8,
+    pub mole_enabled: bool,
+    pub mole_scale: u8,
+    pub mole_x: u8,
+    pub mole_y: u8,
+}
+
+impl Default for Mii {
+    fn default() -> Self {
+        Self {
+            name: "Zakuro".into(),
+            author: "Zakuro".into(),
+            female: false,
+            birthday_month: 0,
+            birthday_day: 0,
+            favorite_color: 0,
+            favorite: false,
+            height: 64,
+            width: 64,
+            face_shape: 0,
+            skin_color: 0,
+            wrinkles: 0,
+            makeup: 0,
+            hair_style: 33,
+            hair_color: 1,
+            hair_flip: false,
+            eye_style: 2,
+            eye_color: 0,
+            eye_scale: 4,
+            eye_aspect: 3,
+            eye_rotation: 4,
+            eye_spacing: 2,
+            eye_height: 12,
+            eyebrow_style: 6,
+            eyebrow_color: 1,
+            eyebrow_scale: 4,
+            eyebrow_aspect: 3,
+            eyebrow_rotation: 6,
+            eyebrow_spacing: 2,
+            eyebrow_height: 10,
+            nose_style: 1,
+            nose_scale: 4,
+            nose_height: 9,
+            mouth_style: 23,
+            mouth_color: 0,
+            mouth_scale: 4,
+            mouth_aspect: 3,
+            mouth_height: 13,
+            mustache_style: 0,
+            beard_style: 0,
+            facial_hair_color: 0,
+            facial_hair_scale: 4,
+            facial_hair_height: 10,
+            glasses_style: 0,
+            glasses_color: 0,
+            glasses_scale: 4,
+            glasses_height: 10,
+            mole_enabled: false,
+            mole_scale: 4,
+            mole_x: 2,
+            mole_y: 20,
+        }
+    }
+}
+
+/// a Mii store record: 0x5C bytes of MiiData, two padding bytes, then CRC-16.
+pub const STORE_DATA_SIZE: usize = 0x60;
 const CHECKSUM: usize = 0x5E;
 
-// where the fields of the selector's answer sit
-const GUEST_MII_INDEX: usize = 0x08;
-const MII: usize = 0x0C;
-/// a guest Mii's name follows the Mii, then the answer ends.
-const RESULT_SIZE: usize = 0x84;
-
-/// what the selector hands back, a Mii picked, not a guest, the console's.
-pub fn result() -> Vec<u8> {
-    let mut result = vec![0; RESULT_SIZE];
-    result[GUEST_MII_INDEX..GUEST_MII_INDEX + 4].copy_from_slice(&u32::MAX.to_le_bytes());
-    result[MII..MII + STORE_DATA_SIZE].copy_from_slice(&console_mii());
+/// what the selector hands back, the user's saved Mii and not a guest.
+pub fn result(mii: &Mii) -> Vec<u8> {
+    let mut result = vec![0; 0x84];
+    result[0x08..0x0C].copy_from_slice(&u32::MAX.to_le_bytes());
+    result[0x0C..0x6C].copy_from_slice(&mii.store_data());
     result
 }
 
-/// a normal Mii and not a special one, made the day the 3DS came out, in
-/// two second steps since 2010.
-const MII_ID: u32 = 0x9000_0000 | (421 * 86_400 / 2);
+impl Mii {
+    /// creates a native 3DS Mii record with this virtual console's identity.
+    pub fn store_data(&self) -> [u8; STORE_DATA_SIZE] {
+        let mut mii = [0u8; STORE_DATA_SIZE];
+        mii[0x00] = 3;
+        mii[0x01] = 1; // allow copying
+        mii[0x02] = 0x10; // standard Mii selector slot
+        mii[0x03] = 3 << 4; // made on a 3DS
+        mii[0x04..0x0C].copy_from_slice(&CONSOLE_HASH.to_be_bytes());
+        const MII_ID: u32 = 0x9000_0000 | (421 * 86_400 / 2);
+        mii[0x0C..0x10].copy_from_slice(&MII_ID.to_be_bytes());
+        mii[0x10..0x16].copy_from_slice(&MAC_ADDRESS);
 
-/// the console's own Mii, named after the console's user as cfg names it,
-/// with the face a new male Mii starts with.
-fn console_mii() -> [u8; STORE_DATA_SIZE] {
-    let mut mii = [0u8; STORE_DATA_SIZE];
-    // the format's version, then made on a 3DS
-    mii[0x00] = 3;
-    mii[0x03] = 3 << 4;
-    // made on this console, a title's Mii library tells by comparing these
-    // bytes with the hash cfg answers, as it sits in memory
-    mii[0x04..0x0C].copy_from_slice(&CONSOLE_HASH.to_le_bytes());
-    mii[0x0C..0x10].copy_from_slice(&MII_ID.to_be_bytes());
-    // with the console's MAC address
-    mii[0x10..0x16].copy_from_slice(&MAC_ADDRESS);
-    // male, no birthday and red as the favorite color are all zero
-    put_name(&mut mii[0x1A..0x2E], "Zakuro");
-    // height and build
-    mii[0x2E] = 64;
-    mii[0x2F] = 64;
-    // face shape and color, wrinkles and makeup are zero, then the hair and
-    // its color
-    mii[0x32] = 33;
-    mii[0x33] = 1;
-    // the eyes' type, color, scale, aspect, rotation, spacing and height
-    let eyes = pack(&[(2, 6), (0, 3), (4, 4), (3, 3), (4, 5), (2, 4), (12, 5)]);
-    mii[0x34..0x38].copy_from_slice(&eyes.to_le_bytes());
-    // eyebrows the same, with a bit unused before the rotation
-    let eyebrows = pack(&[(6, 5), (1, 3), (4, 4), (3, 3), (0, 1), (6, 5), (2, 4), (10, 5)]);
-    mii[0x38..0x3C].copy_from_slice(&eyebrows.to_le_bytes());
-    let halfwords = [
-        // the nose's type, scale and height
-        pack(&[(1, 5), (4, 4), (9, 5)]),
-        // the mouth's type, color, scale and aspect
-        pack(&[(23, 6), (0, 3), (4, 4), (3, 3)]),
-        // the mouth's height, then no mustache
-        pack(&[(13, 5), (0, 3)]),
-        // no beard, then the mustache's scale and height
-        pack(&[(0, 3), (0, 3), (4, 4), (10, 5)]),
-        // no glasses, their color, scale and height
-        pack(&[(0, 4), (0, 3), (4, 4), (10, 5)]),
-        // no mole, its scale and where it would be
-        pack(&[(0, 1), (4, 4), (2, 5), (20, 5)]),
-    ];
-    for (i, halfword) in halfwords.into_iter().enumerate() {
-        mii[0x3C + i * 2..0x3E + i * 2].copy_from_slice(&(halfword as u16).to_le_bytes());
+        let details = pack(&[
+            (u32::from(self.female), 1),
+            (self.birthday_month.min(12) as u32, 4),
+            (self.birthday_day.min(31) as u32, 5),
+            (self.favorite_color.min(11) as u32, 4),
+            (u32::from(self.favorite), 1),
+        ]) as u16;
+        mii[0x18..0x1A].copy_from_slice(&details.to_be_bytes());
+        put_name(&mut mii[0x1A..0x2E], &self.name);
+        mii[0x2E] = self.height.min(127);
+        mii[0x2F] = self.width.min(127);
+        mii[0x30] = pack(&[(0, 1), (self.face_shape.min(11) as u32, 4), (self.skin_color.min(5) as u32, 3)]) as u8;
+        mii[0x31] = pack(&[(self.wrinkles.min(15) as u32, 4), (self.makeup.min(15) as u32, 4)]) as u8;
+        mii[0x32] = self.hair_style.min(131);
+        mii[0x33] = pack(&[(self.hair_color.min(7) as u32, 3), (u32::from(self.hair_flip), 1)]) as u8;
+
+        let eyes = pack(&[
+            (self.eye_style.min(63) as u32, 6), (self.eye_color.min(7) as u32, 3),
+            (self.eye_scale.min(15) as u32, 4), (self.eye_aspect.min(7) as u32, 3),
+            (self.eye_rotation.min(31) as u32, 5), (self.eye_spacing.min(15) as u32, 4),
+            (self.eye_height.min(31) as u32, 5),
+        ]);
+        mii[0x34..0x38].copy_from_slice(&eyes.to_be_bytes());
+        let eyebrows = pack(&[
+            (self.eyebrow_style.min(31) as u32, 5), (self.eyebrow_color.min(7) as u32, 3),
+            (self.eyebrow_scale.min(15) as u32, 4), (self.eyebrow_aspect.min(7) as u32, 3),
+            (0, 1), (self.eyebrow_rotation.min(31) as u32, 5),
+            (self.eyebrow_spacing.min(15) as u32, 4), (self.eyebrow_height.min(31) as u32, 5),
+        ]);
+        mii[0x38..0x3C].copy_from_slice(&eyebrows.to_be_bytes());
+        let halfwords = [
+            pack(&[(self.nose_style.min(31) as u32, 5), (self.nose_scale.min(15) as u32, 4), (self.nose_height.min(31) as u32, 5)]),
+            pack(&[(self.mouth_style.min(63) as u32, 6), (self.mouth_color.min(7) as u32, 3), (self.mouth_scale.min(15) as u32, 4), (self.mouth_aspect.min(7) as u32, 3)]),
+            pack(&[(self.mouth_height.min(31) as u32, 5), (self.mustache_style.min(7) as u32, 3)]),
+            pack(&[(self.beard_style.min(7) as u32, 3), (self.facial_hair_color.min(7) as u32, 3), (self.facial_hair_scale.min(15) as u32, 4), (self.facial_hair_height.min(31) as u32, 5)]),
+            pack(&[(self.glasses_style.min(15) as u32, 4), (self.glasses_color.min(7) as u32, 3), (self.glasses_scale.min(15) as u32, 4), (self.glasses_height.min(31) as u32, 5)]),
+            pack(&[(u32::from(self.mole_enabled), 1), (self.mole_scale.min(15) as u32, 4), (self.mole_x.min(31) as u32, 5), (self.mole_y.min(31) as u32, 5)]),
+        ];
+        for (index, value) in halfwords.into_iter().enumerate() {
+            mii[0x3C + index * 2..0x3E + index * 2].copy_from_slice(&(value as u16).to_be_bytes());
+        }
+        put_name(&mut mii[0x48..0x5C], &self.author);
+        let checksum = crc16(&mii[..CHECKSUM]);
+        mii[CHECKSUM..].copy_from_slice(&checksum.to_be_bytes());
+        mii
     }
-    // the user made it
-    put_name(&mut mii[0x48..0x5C], "Zakuro");
-    let checksum = crc16(&mii[..CHECKSUM]);
-    mii[CHECKSUM..].copy_from_slice(&checksum.to_be_bytes());
-    mii
+
+    /// imports a native, checksummed 0x60-byte 3DS Mii store record.
+    /// Console identity is deliberately regenerated for this installation.
+    pub fn from_store_data(bytes: &[u8]) -> Result<Self, String> {
+        if bytes.len() != STORE_DATA_SIZE {
+            return Err(format!("A 3DS .mii file must be exactly {STORE_DATA_SIZE:#X} bytes; got {:#X}.", bytes.len()));
+        }
+        if bytes[0] != 3 {
+            return Err(format!("Unsupported Mii record version {} (expected 3).", bytes[0]));
+        }
+        let expected = u16::from_be_bytes([bytes[CHECKSUM], bytes[CHECKSUM + 1]]);
+        let actual = crc16(&bytes[..CHECKSUM]);
+        if expected != actual {
+            return Err("The Mii file's CRC-16 checksum is invalid or the file is damaged.".into());
+        }
+
+        let details = u16::from_be_bytes(bytes[0x18..0x1A].try_into().unwrap());
+        let eyes = u32::from_be_bytes(bytes[0x34..0x38].try_into().unwrap());
+        let eyebrows = u32::from_be_bytes(bytes[0x38..0x3C].try_into().unwrap());
+        let nose = u16::from_be_bytes(bytes[0x3C..0x3E].try_into().unwrap()) as u32;
+        let mouth = u16::from_be_bytes(bytes[0x3E..0x40].try_into().unwrap()) as u32;
+        let mustache = u16::from_be_bytes(bytes[0x40..0x42].try_into().unwrap()) as u32;
+        let beard = u16::from_be_bytes(bytes[0x42..0x44].try_into().unwrap()) as u32;
+        let glasses = u16::from_be_bytes(bytes[0x44..0x46].try_into().unwrap()) as u32;
+        let mole = u16::from_be_bytes(bytes[0x46..0x48].try_into().unwrap()) as u32;
+        let face = bytes[0x30];
+        let face_details = bytes[0x31];
+        let hair_details = bytes[0x33];
+
+        Ok(Self {
+            name: get_name(&bytes[0x1A..0x2E])?,
+            author: get_name(&bytes[0x48..0x5C])?,
+            female: details & 1 != 0,
+            birthday_month: ((details >> 1) & 0x0F).min(12) as u8,
+            birthday_day: ((details >> 5) & 0x1F).min(31) as u8,
+            favorite_color: ((details >> 10) & 0x0F).min(11) as u8,
+            favorite: details & (1 << 14) != 0,
+            height: bytes[0x2E].min(127),
+            width: bytes[0x2F].min(127),
+            face_shape: ((face >> 1) & 0x0F).min(11),
+            skin_color: ((face >> 5) & 0x07).min(5),
+            wrinkles: face_details & 0x0F,
+            makeup: (face_details >> 4) & 0x0F,
+            hair_style: bytes[0x32].min(131),
+            hair_color: (hair_details & 0x07).min(7),
+            hair_flip: hair_details & 0x08 != 0,
+            eye_style: (eyes & 0x3F).min(63) as u8,
+            eye_color: ((eyes >> 6) & 0x07) as u8,
+            eye_scale: ((eyes >> 9) & 0x0F) as u8,
+            eye_aspect: ((eyes >> 13) & 0x07) as u8,
+            eye_rotation: ((eyes >> 16) & 0x1F) as u8,
+            eye_spacing: ((eyes >> 21) & 0x0F) as u8,
+            eye_height: ((eyes >> 25) & 0x1F) as u8,
+            eyebrow_style: (eyebrows & 0x1F).min(31) as u8,
+            eyebrow_color: ((eyebrows >> 5) & 0x07) as u8,
+            eyebrow_scale: ((eyebrows >> 8) & 0x0F) as u8,
+            eyebrow_aspect: ((eyebrows >> 12) & 0x07) as u8,
+            eyebrow_rotation: ((eyebrows >> 16) & 0x1F) as u8,
+            eyebrow_spacing: ((eyebrows >> 21) & 0x0F) as u8,
+            eyebrow_height: ((eyebrows >> 25) & 0x1F) as u8,
+            nose_style: (nose & 0x1F).min(31) as u8,
+            nose_scale: ((nose >> 5) & 0x0F) as u8,
+            nose_height: ((nose >> 9) & 0x1F) as u8,
+            mouth_style: (mouth & 0x3F).min(63) as u8,
+            mouth_color: ((mouth >> 6) & 0x07) as u8,
+            mouth_scale: ((mouth >> 9) & 0x0F) as u8,
+            mouth_aspect: ((mouth >> 13) & 0x07) as u8,
+            mouth_height: (mustache & 0x1F) as u8,
+            mustache_style: ((mustache >> 5) & 0x07).min(7) as u8,
+            beard_style: (beard & 0x07).min(5) as u8,
+            facial_hair_color: ((beard >> 3) & 0x07) as u8,
+            facial_hair_scale: ((beard >> 6) & 0x0F) as u8,
+            facial_hair_height: ((beard >> 10) & 0x1F) as u8,
+            glasses_style: (glasses & 0x0F).min(15) as u8,
+            glasses_color: ((glasses >> 4) & 0x07) as u8,
+            glasses_scale: ((glasses >> 7) & 0x0F) as u8,
+            glasses_height: ((glasses >> 11) & 0x1F) as u8,
+            mole_enabled: mole & 1 != 0,
+            mole_scale: ((mole >> 1) & 0x0F) as u8,
+            mole_x: ((mole >> 5) & 0x1F) as u8,
+            mole_y: ((mole >> 10) & 0x1F) as u8,
+        })
+    }
 }
 
-/// fields of the given widths, the first in the lowest bits.
+fn get_name(bytes: &[u8]) -> Result<String, String> {
+    let units: Vec<u16> = bytes.chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|unit| *unit != 0)
+        .collect();
+    String::from_utf16(&units).map_err(|_| "The Mii contains an invalid UTF-16 name.".to_owned())
+}
+
 fn pack(fields: &[(u32, u32)]) -> u32 {
     fields.iter().rev().fold(0, |packed, &(value, bits)| packed << bits | value)
 }
 
-/// a name of up to ten UTF-16 units.
 fn put_name(out: &mut [u8], name: &str) {
-    for (i, unit) in name.encode_utf16().take(out.len() / 2).enumerate() {
-        out[i * 2..i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+    let mut units: Vec<u16> = name.encode_utf16().take(out.len() / 2).collect();
+    if units.last().is_some_and(|unit| (0xD800..=0xDBFF).contains(unit)) {
+        units.pop();
+    }
+    for (index, unit) in units.into_iter().enumerate() {
+        out[index * 2..index * 2 + 2].copy_from_slice(&unit.to_le_bytes());
     }
 }
 
-/// CRC-16/XMODEM, what Mii data is checked with.
 fn crc16(bytes: &[u8]) -> u16 {
     bytes.iter().fold(0, |crc, &byte| {
         (0..8).fold(crc ^ (byte as u16) << 8, |crc, _| {
@@ -110,30 +313,57 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_checksum_is_crc16_xmodem() {
+    fn checksum_is_crc16_xmodem() {
         assert_eq!(crc16(b"123456789"), 0x31C3);
     }
 
     #[test]
-    fn fields_pack_from_the_lowest_bits() {
-        assert_eq!(pack(&[(1, 5), (4, 4), (9, 5)]), 1 | 4 << 5 | 9 << 9);
+    fn profile_generates_a_valid_store_record_and_keeps_names() {
+        let profile = Mii { name: "PlayerOne".into(), author: "Creator".into(), female: true, birthday_month: 8, birthday_day: 22, favorite_color: 5, favorite: true, ..Mii::default() };
+        let bytes = profile.store_data();
+        assert_eq!(bytes.len(), STORE_DATA_SIZE);
+        assert_eq!(u16::from_be_bytes([bytes[CHECKSUM], bytes[CHECKSUM + 1]]), crc16(&bytes[..CHECKSUM]));
+        assert_eq!(bytes[0], 3);
+        assert_eq!(&bytes[0x04..0x0C], &CONSOLE_HASH.to_be_bytes());
+        assert_eq!(bytes[0x02], 0x10);
+        let expected_eyes = pack(&[
+            (profile.eye_style as u32, 6), (profile.eye_color as u32, 3),
+            (profile.eye_scale as u32, 4), (profile.eye_aspect as u32, 3),
+            (profile.eye_rotation as u32, 5), (profile.eye_spacing as u32, 4),
+            (profile.eye_height as u32, 5),
+        ]).to_be_bytes();
+        assert_eq!(&bytes[0x34..0x38], &expected_eyes);
+        assert_eq!(bytes[0x18..0x1A], (pack(&[(1, 1), (8, 4), (22, 5), (5, 4), (1, 1)]) as u16).to_be_bytes());
+        let name: Vec<u16> = bytes[0x1A..0x2E].as_chunks::<2>().0.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
+        assert_eq!(String::from_utf16_lossy(&name).trim_end_matches('\0'), "PlayerOne");
     }
 
-    /// the answer reads as a Mii picked, with data a title's checks take.
     #[test]
-    fn the_selector_answers_with_the_consoles_mii() {
-        let result = result();
-        assert_eq!(result.len(), RESULT_SIZE);
-        assert_eq!(result[..8], [0; 8], "a Mii was picked, not a guest");
-        let mii = &result[MII..MII + STORE_DATA_SIZE];
-        assert_eq!(mii[0], 3);
-        assert_eq!(u16::from_be_bytes([mii[CHECKSUM], mii[CHECKSUM + 1]]), crc16(&mii[..CHECKSUM]));
-        let name: Vec<u16> = mii[0x1A..0x2E].as_chunks::<2>().0.iter().map(|&u| u16::from_le_bytes(u)).collect();
-        assert_eq!(String::from_utf16_lossy(&name).trim_end_matches('\0'), "Zakuro");
-        // the eyes' height, the last of their fields
-        assert_eq!(u32::from_le_bytes(mii[0x34..0x38].try_into().unwrap()) >> 25 & 0x1F, 12);
-        // made on this console, Super Mario 3D Land's Mii library compares
-        // these eight bytes with the hash it got from cfg
-        assert_eq!(mii[0x04..0x0C], CONSOLE_HASH.to_le_bytes());
+    fn imported_mii_records_roundtrip_and_corrupt_checksums_are_rejected() {
+        let original = Mii {
+            name: "PlayerOne".into(), author: "Creator".into(), female: true,
+            birthday_month: 8, birthday_day: 22, favorite_color: 5, favorite: true,
+            eye_style: 38, eyebrow_style: 20, nose_style: 12, mouth_style: 29,
+            mustache_style: 3, beard_style: 2, glasses_style: 5, mole_enabled: true,
+            mole_x: 9, mole_y: 18, ..Mii::default()
+        };
+        let bytes = original.store_data();
+        let imported = Mii::from_store_data(&bytes).unwrap();
+        assert_eq!(imported, original);
+        assert_eq!(imported.store_data(), bytes);
+
+        let mut damaged = bytes;
+        damaged[0x35] ^= 0x20;
+        assert!(Mii::from_store_data(&damaged).unwrap_err().contains("checksum"));
+        assert!(Mii::from_store_data(&bytes[..0x5C]).unwrap_err().contains("exactly"));
+    }
+
+    #[test]
+    fn selector_returns_the_customized_mii_as_a_non_guest() {
+        let profile = Mii { name: "KartRacer".into(), hair_style: 75, glasses_style: 3, ..Mii::default() };
+        let answer = result(&profile);
+        assert_eq!(answer.len(), 0x84);
+        assert_eq!(u32::from_le_bytes(answer[8..12].try_into().unwrap()), u32::MAX);
+        assert_eq!(&answer[0x0C..0x6C], &profile.store_data());
     }
 }

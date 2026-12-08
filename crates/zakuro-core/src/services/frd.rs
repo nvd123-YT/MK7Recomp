@@ -1650,8 +1650,12 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
             let words: Vec<u32> = name.as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
             buffer.reply(&mut system.memory, command, &words);
         }
-        // GetMyMii
-        0x000A => buffer.reply(&mut system.memory, command, &[0; 24]),
+        // GetMyMii returns the 0x60-byte checksummed Mii store record.
+        0x000A => {
+            let bytes = system.config.mii.store_data();
+            let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect();
+            buffer.reply(&mut system.memory, command, &words);
+        }
         // GetMyLocalAccountId, from the imported Friends account record.
         0x000B => {
             let id = load_friend_account(system).map_or(0, |account| account.local_account_id);

@@ -144,6 +144,14 @@ packaging/macos-app.sh target/release/mario-kart-7 1.1.7 mario-kart-7-macos-arm6
 
 For a normal user, the prebuilt packages on the Releases page are the easiest option.
 
+## Mii editor
+
+- Open **Settings → Mii Profile → Edit Mii** to create the console's Mii without importing a NAND.
+- Customize identity, gender, birthday, shirt color, height/build, face, hairstyle, eyes, eyebrows, nose, mouth, facial hair, glasses and mole. The profile is saved in `settings.toml`.
+- Import/export checksummed 0x60-byte `.mii` records. Damaged or unsupported records are rejected before replacing the current profile.
+- Mario Kart 7 receives the Mii through the 3DS Mii selector applet and FRD `GetMyMii`. Changes apply on the next Mii request without restarting the game.
+- The user's own extracted `sysdata/CFL_Res.dat` takes priority; otherwise the runtime uses the attributed open-source component archive bundled with this PR.
+
 ## Attribution and legal notes
 
 This project is an unofficial, game-specific fork of [fearkov/zakuro](https://github.com/fearkov/zakuro) and uses [fearkov/3dsrecomp](https://github.com/fearkov/3dsrecomp). The original Zakuro project and the existing MIT-licensed portions retain their original notices in [LICENSE-MIT](LICENSE-MIT). The project is now distributed under GPL-3.0-or-later to permit integration of GPL-compatible 3DS runtime components; see [LICENSE](LICENSE).
