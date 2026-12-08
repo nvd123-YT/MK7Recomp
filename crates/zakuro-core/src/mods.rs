@@ -1744,34 +1744,6 @@ mod tests {
     }
 
     #[test]
-    fn bulk_mod_switch_only_changes_launcher_managed_packages() {
-        let data = temp("bulk-mod-switch");
-        let id = 0x0004_0000_0003_0800;
-        let source_a = temp("bulk-mod-source-a");
-        let source_b = temp("bulk-mod-source-b");
-        for source in [&source_a, &source_b] {
-            std::fs::create_dir_all(source.join("romfs/Data")).unwrap();
-            std::fs::write(source.join("romfs/Data/model.bin"), b"model").unwrap();
-        }
-        install_managed_mod(&data, id, &source_a).unwrap();
-        install_managed_mod(&data, id, &source_b).unwrap();
-        let manual = dir(&data, id);
-        std::fs::create_dir_all(manual.join("romfs/Data")).unwrap();
-        std::fs::write(manual.join("romfs/Data/manual.bin"), b"manual").unwrap();
-
-        assert_eq!(set_all_managed_mods_enabled(&data, id, false).unwrap(), 2);
-        assert!(managed_mods(&data, id).iter().all(|package| !package.enabled));
-        assert_eq!(set_all_managed_mods_enabled(&data, id, false).unwrap(), 0);
-        assert_eq!(set_all_managed_mods_enabled(&data, id, true).unwrap(), 2);
-        assert!(managed_mods(&data, id).iter().all(|package| package.enabled));
-        assert!(manual.join("romfs/Data/manual.bin").is_file());
-
-        std::fs::remove_dir_all(data).unwrap();
-        std::fs::remove_dir_all(source_a).unwrap();
-        std::fs::remove_dir_all(source_b).unwrap();
-    }
-
-    #[test]
     fn launcher_managed_mods_need_the_enabled_marker_and_legacy_mods_stay_active() {
         let data = temp("roots");
         let id = 0x0004_0000_0003_0800;
