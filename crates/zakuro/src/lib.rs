@@ -4,6 +4,7 @@
 
 mod audio;
 mod camera;
+mod capture;
 mod cli;
 mod gamepad;
 mod gui;
@@ -25,7 +26,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, KeyEvent, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 use zakuro_common::Screen;
@@ -145,6 +146,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         library: Library::new(data_dir.clone()),
         data_dir,
         game: None,
+        clip_capture: None,
+        modifiers: ModifiersState::default(),
         menus: {
             let mut menus = Menus::default();
             menus.slot = 1;
@@ -628,6 +631,10 @@ struct App {
     overlay_corner: Option<String>,
     data_dir: Option<PathBuf>,
     game: Option<Running>,
+    /// the active MP4 gameplay clip, including captured emulator audio.
+    clip_capture: Option<capture::Capture>,
+    /// key modifiers used to keep capture shortcuts separate from existing F-keys.
+    modifiers: ModifiersState,
     library: Library,
     menus: Menus,
     jobs: Vec<Job>,
@@ -832,7 +839,13 @@ impl ApplicationHandler for App {
             _ => false,
         };
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => {
+                if self.clip_capture.is_some() {
+                    if let Err(error) = self.stop_clip_capture() { self.menus.message = Some(error); }
+                }
+                event_loop.exit();
+            }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
             // keys let go while another window has the keyboard never come
             // Windows Gaming Input needs an in-focus window when gilrs
             // is created. Initialize the controller backend here, not before
@@ -963,6 +976,63 @@ impl App {
     }
 
     /// newest-first list of validated recording files in the local recordings folder.
+
+    /// begins an MP4 capture of the currently running game's screens and audio.
+    fn start_clip_capture(&mut self) -> Result<PathBuf, String> {
+        if self.clip_capture.is_some() {
+            return Err("An MP4 clip is already recording. Stop it before starting another.".into());
+        }
+        let data_dir = self.data_dir.as_ref()
+            .ok_or_else(|| "The application data folder isn't available on this system.".to_owned())?;
+        let game = self.game.as_ref()
+            .filter(|game| !game.path.as_os_str().is_empty())
+            .ok_or_else(|| "Start Mario Kart 7 before recording a gameplay clip.".to_owned())?;
+        let capture = capture::Capture::start(&data_dir.join("clips"), &game.name)?;
+        let path = capture.output_path().to_owned();
+        self.clip_capture = Some(capture);
+        self.menus.toast = Some(("MP4 clip recording started · Ctrl/Cmd+F12 to stop".into(), Instant::now()));
+        Ok(path)
+    }
+
+    /// finalizes the active clip to an H.264/AAC MP4 file.
+    fn stop_clip_capture(&mut self) -> Result<PathBuf, String> {
+        let capture = self.clip_capture.take()
+            .ok_or_else(|| "There is no MP4 clip recording active.".to_owned())?;
+        let path = capture.finish()?;
+        self.menus.toast = Some((format!("Saved gameplay clip: {}", path.file_name().unwrap_or_default().to_string_lossy()), Instant::now()));
+        Ok(path)
+    }
+
+    /// saves both emulated screens as one lossless PNG without the desktop UI.
+    fn save_screenshot(&mut self) -> Result<PathBuf, String> {
+        let data_dir = self.data_dir.as_ref()
+            .ok_or_else(|| "The application data folder isn't available on this system.".to_owned())?;
+        let game = self.game.as_mut()
+            .filter(|game| !game.path.as_os_str().is_empty())
+            .ok_or_else(|| "Start Mario Kart 7 before taking a screenshot.".to_owned())?;
+        let top = game.system.upright_screen(Screen::Top, false)
+            .unwrap_or_else(|| game.system.read_screen_scaled(Screen::Top));
+        let bottom = game.system.upright_screen(Screen::Bottom, false)
+            .unwrap_or_else(|| game.system.read_screen_scaled(Screen::Bottom));
+        let path = capture::screenshot(&data_dir.join("screenshots"), &game.name, &top, &bottom)?;
+        self.menus.toast = Some((format!("Screenshot saved: {}", path.file_name().unwrap_or_default().to_string_lossy()), Instant::now()));
+        Ok(path)
+    }
+
+    /// opens the folder containing finalized MP4 clips.
+    fn open_clips_folder(&mut self) {
+        match self.data_dir.as_deref() {
+            Some(data_dir) => {
+                let folder = data_dir.join("clips");
+                match std::fs::create_dir_all(&folder) {
+                    Ok(()) => show_folder(&folder),
+                    Err(error) => self.menus.message = Some(format!("The clips folder can't be opened: {error}")),
+                }
+            }
+            None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
+        }
+    }
+
     fn recording_entries(&self) -> Vec<menus::RecordingEntry> {
         let Some(data_dir) = &self.data_dir else { return Vec::new() };
         let directory = data_dir.join("replays");
@@ -1359,6 +1429,9 @@ impl App {
     }
 
     fn back_to_library(&mut self) {
+        if self.clip_capture.is_some() {
+            if let Err(error) = self.stop_clip_capture() { self.menus.message = Some(error); }
+        }
         self.game = None;
         self.overlay_corner = None;
         if let Some(room) = &self.room {
@@ -1448,6 +1521,18 @@ impl App {
                 KeyCode::F9 => self.set_layout(self.active.layout.next()),
                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
                 KeyCode::F11 => self.toggle_fullscreen(),
+                KeyCode::F12 if (self.modifiers.control_key() || self.modifiers.super_key()) && self.game.is_some() => {
+                    if self.clip_capture.is_some() {
+                        if let Err(error) = self.stop_clip_capture() { self.menus.message = Some(error); }
+                    } else if let Err(error) = self.start_clip_capture() {
+                        self.menus.message = Some(error);
+                    }
+                    return;
+                }
+                KeyCode::F11 if (self.modifiers.control_key() || self.modifiers.super_key()) && self.game.is_some() => {
+                    if let Err(error) = self.save_screenshot() { self.menus.message = Some(error); }
+                    return;
+                }
                 KeyCode::F12 if self.game.is_some() => {
                     if self.game.as_ref().is_some_and(|game| game.recorder.is_some()) {
                         if let Err(error) = self.stop_recording() {
@@ -2194,6 +2279,16 @@ impl App {
                     _ => self.menus.message = Some("There is no replay playing.".to_owned()),
                 }
             }
+            Action::StartClipCapture => {
+                if let Err(error) = self.start_clip_capture() { self.menus.message = Some(error); }
+            }
+            Action::StopClipCapture => {
+                if let Err(error) = self.stop_clip_capture() { self.menus.message = Some(error); }
+            }
+            Action::SaveScreenshot => {
+                if let Err(error) = self.save_screenshot() { self.menus.message = Some(error); }
+            }
+            Action::OpenClipsFolder => self.open_clips_folder(),
             Action::SaveState => self.save_state(),
             Action::LoadState => self.load_state(),
             Action::RestoreStateBackup => self.restore_state_backup(),
@@ -2457,7 +2552,25 @@ impl App {
             }
         }
         game.count_frame(emulation_elapsed);
+        if outcome == FrameOutcome::Completed {
+            let frame_result = if let Some(capture) = self.clip_capture.as_mut() {
+                let top = game.system.upright_screen(Screen::Top, false)
+                    .unwrap_or_else(|| game.system.read_screen_scaled(Screen::Top));
+                let bottom = game.system.upright_screen(Screen::Bottom, false)
+                    .unwrap_or_else(|| game.system.read_screen_scaled(Screen::Bottom));
+                Some(capture.push_frame(&top, &bottom))
+            } else { None };
+            if let Some(Err(error)) = frame_result {
+                self.clip_capture.take();
+                self.menus.message = Some(format!("MP4 clip capture stopped: {error}"));
+            }
+        }
         let sound = game.system.take_audio();
+        let audio_result = self.clip_capture.as_mut().and_then(|capture| capture.push_audio(&sound).err());
+        if let Some(error) = audio_result {
+            self.clip_capture.take();
+            self.menus.message = Some(format!("MP4 clip capture stopped: {error}"));
+        }
         // fast forward plays no sound, there is too much of it too soon
         if let (Some(audio), false) = (&self.audio, self.fast_forwarding) {
             audio.push(&sound);
@@ -2723,6 +2836,7 @@ impl App {
         let program_id = self.program_id();
         let recording_active = self.game.as_ref().is_some_and(|game| game.recorder.is_some());
         let playback_active = self.game.as_ref().is_some_and(|game| game.replay.is_some());
+        let clip_capture_active = self.clip_capture.is_some();
         let game_available = self.game.as_ref().is_some_and(|game| !game.path.as_os_str().is_empty());
         let recording_entries = if self.menus.recordings_open { self.recording_entries() } else { Vec::new() };
         let achievement_progress = if self.menus.achievements_open {
@@ -2780,7 +2894,7 @@ impl App {
         let overlay = gui.frame(window, |ui| {
             match &game {
                 Some((name, performance, recompiled)) => {
-                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*performance), *recompiled, fast, jobs, waiting.len(), saved.as_deref(), backup_available, recording_active, playback_active));
+                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*performance), *recompiled, fast, jobs, waiting.len(), saved.as_deref(), backup_available, recording_active, playback_active, clip_capture_active));
                     if let Some(text) = &corner {
                         menus::corner(ui.ctx(), text);
                     }
