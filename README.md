@@ -170,6 +170,14 @@ For a title-specific plugin, place the `.3gx` file in the emulated SD-card folde
 
 The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher flow, plugin dependencies, sound behavior, and gameplay still need validation against the real CTGP-7 plugin and matching v1.2 update on macOS.
 
+## Input recording and replay
+
+- Press **F12** while a game is running to restart it and begin recording input from frame zero. Press F12 again to stop and flush the recording.
+- The pause menu has the same **Restart & record**, **Stop recording**, **Play recording**, and **Open recordings** controls. The library toolbar also opens the recordings browser, which can search and replay saved sessions.
+- Recordings are stored as `.zkr` files in the application's `replays` data folder. They contain input changes and the emulated start clock, not the game ROM or copyrighted game data.
+- Playback restarts the currently loaded ROM and restores the recorded clock before replaying input. Use the same game dump, region, update, and relevant mods/settings that were active when recording; the recording file does not bundle those assets.
+- Existing `ZAKURO_RECORD` and `ZAKURO_REPLAY` environment-variable workflows remain supported for automated capture and playback.
+
 ## Playing
 
 1. Download the package for your operating system from [Releases](https://github.com/nvd123-YT/MK7Recomp/releases).
