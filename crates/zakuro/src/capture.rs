@@ -13,8 +13,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use image::{ImageBuffer, Rgba, RgbaImage};
 
-const FRAME_RATE: u32 = 60;
-const AUDIO_RATE: u32 = zakuro_core::AUDIO_SAMPLE_RATE as u32;
+/// Exact 3DS refresh cadence, CPU clock divided by cycles per frame.
+const FRAME_RATE: &str = "16756991/280071";
+const AUDIO_RATE: u32 = 32_728;
+const CYCLES_PER_AUDIO_SAMPLE: u64 = 8_192;
 /// AAC's supported output rate; FFmpeg resamples from the emulated DSP rate.
 const OUTPUT_AUDIO_RATE: u32 = 48_000;
 
@@ -139,7 +141,12 @@ impl Capture {
     }
 
     /// elapsed media time, rather than wall time, so pausing does not make the timer drift.
-    pub fn elapsed(&self) -> Duration { Duration::from_secs_f64(self.frame_count as f64 / FRAME_RATE as f64) }
+    pub fn elapsed(&self) -> Duration {
+        Duration::from_secs_f64(
+            self.frame_count as f64 * zakuro_core::CYCLES_PER_FRAME as f64
+                / zakuro_core::kernel::thread::CPU_CLOCK_HZ as f64,
+        )
+    }
 
     /// stores one game frame, with no desktop UI or window borders.
     pub fn push_frame(
@@ -178,7 +185,9 @@ impl Capture {
             return Err("No gameplay frames were captured; the MP4 clip was not created.".into());
         }
         let mut audio = self.audio.take().ok_or_else(|| "The clip's audio stream is already closed.".to_owned())?;
-        let expected_samples = self.frame_count.saturating_mul(AUDIO_RATE as u64) / FRAME_RATE as u64;
+        let expected_samples = self.frame_count
+            .saturating_mul(zakuro_core::CYCLES_PER_FRAME)
+            / CYCLES_PER_AUDIO_SAMPLE;
         let missing = expected_samples.saturating_sub(self.audio_bytes / 4);
         let silence_bytes = missing.saturating_mul(4);
         if self.audio_bytes.checked_add(silence_bytes).is_none_or(|total| total > u32::MAX as u64) {
@@ -206,14 +215,14 @@ impl Capture {
 
         let pattern = self.frames.join("%08d.png");
         let audio_path = self.work.join("audio.wav");
-        let frame_rate = FRAME_RATE.to_string();
+        let frame_rate = FRAME_RATE;
         let output = Command::new(encoder())
             .args(["-y", "-hide_banner", "-loglevel", "error", "-framerate"])
-            .arg(&frame_rate)
+            .arg(frame_rate)
             .arg("-i").arg(pattern)
             .arg("-i").arg(&audio_path)
             .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r"])
-            .arg(&frame_rate)
+            .arg(frame_rate)
             .args(["-c:a", "aac", "-b:a", "192k", "-ar"])
             .arg(OUTPUT_AUDIO_RATE.to_string())
             .args(["-shortest", "-movflags", "+faststart"])
