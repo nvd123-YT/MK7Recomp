@@ -1449,9 +1449,11 @@ impl App {
                 KeyCode::F10 if self.active.layout.other_screen() != self.active.layout => self.set_layout(self.active.layout.other_screen()),
                 KeyCode::F11 => self.toggle_fullscreen(),
                 KeyCode::F12 if self.game.is_some() => {
-                    let recording = self.game.as_ref().is_some_and(|game| game.recorder.is_some());
-                    let result = if recording { self.stop_recording().map(|_| None) } else { self.start_recording().map(Some) };
-                    if let Err(error) = result {
+                    if self.game.as_ref().is_some_and(|game| game.recorder.is_some()) {
+                        if let Err(error) = self.stop_recording() {
+                            self.menus.message = Some(error);
+                        }
+                    } else if let Err(error) = self.start_recording() {
                         self.menus.message = Some(error);
                     }
                     return;
@@ -2239,8 +2241,12 @@ impl App {
                 self.keyboard.release();
             }
             Action::Reset => {
-                if let Some(path) = self.game.as_ref().map(|game| game.path.clone()) {
-                    if let Err(error) = self.play(&path) {
+                if let Some((path, replay_path)) = self.game.as_ref().map(|game| (game.path.clone(), game.replay_path.clone())) {
+                    let result = match replay_path {
+                        Some(replay) => self.play_with_session(&path, None, Some(replay)),
+                        None => self.play(&path),
+                    };
+                    if let Err(error) = result {
                         self.menus.message = Some(error);
                     }
                 }
