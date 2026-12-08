@@ -99,7 +99,8 @@
     "{home}/Library/Application Support/mario-kart-7/user/nand/system-save",
     "{home}/Library/Application Support/mario-kart-7/states",
     "{home}/Library/Application Support/mario-kart-7/cheats",
-    "{local}/mario-kart-7/settings.toml"
+    "{local}/mario-kart-7/settings.toml",
+    "{data}/playtime.toml"
   ],
   "folders": {
     "saves": [
