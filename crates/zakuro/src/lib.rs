@@ -1345,6 +1345,7 @@ impl App {
         self.menus.menu_open = false;
         self.menus.settings_open = false;
         self.menus.game_settings = None;
+        self.menus.recordings_open = false;
         self.keyboard.release();
         self.paused = false;
         self.next_frame = Instant::now();
