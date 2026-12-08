@@ -2245,6 +2245,9 @@ impl App {
         let emulation_started = Instant::now();
         let outcome = game.system.run_frame();
         let emulation_elapsed = emulation_started.elapsed();
+        for achievement in game.system.take_achievement_notifications() {
+            self.menus.achievement_unlocked(achievement.title, achievement.points);
+        }
         // the overlay reads the game the program was built on, not another
         // one its library opened
         let ours = self.linked.as_ref().is_none_or(|linked| game.system.title.as_ref().is_some_and(|title| title.program_id() == linked.program_id()));
@@ -2613,6 +2616,7 @@ impl App {
                 actions.extend(menus.cheats(ui.ctx(), cheats));
             }
             menus.achievements(ui.ctx(), &achievement_progress);
+            menus.achievement_notifications(ui.ctx());
             if let Some(request) = &keyboard {
                 actions.extend(menus.keyboard(ui.ctx(), request));
             }
