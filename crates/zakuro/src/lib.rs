@@ -360,6 +360,10 @@ fn show_folder(folder: &Path) {
 /// the system's place for a program's data.
 fn default_data_dir() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    // RecompLauncher creates and supplies this folder for the installed game.
+    if let Some(dir) = var("RECOMPLAUNCHER_DATA") {
+        return Some(dir);
+    }
     let dir = if cfg!(windows) {
         var("APPDATA")
     } else if cfg!(target_os = "macos") {
@@ -1128,20 +1132,6 @@ impl App {
             .unwrap_or_default();
     }
 
-    /// Opt into CTGP's 3GX loader only after a character-pack install explicitly
-    /// requests it, and only when the CTGP plugin is actually present.
-    fn enable_ctgp_plugins_after_pack_install(&mut self) -> bool {
-        let plugin_available = self.data_dir.as_deref()
-            .is_some_and(zakuro_core::mods::ctgp_plugin_available);
-        if plugin_available && !self.settings.plugins_3gx_enabled {
-            self.settings.plugins_3gx_enabled = true;
-            self.settings.save();
-            true
-        } else {
-            false
-        }
-    }
-
     fn load_gamebanana_categories(&mut self) {
         if self.gamebanana_categories_loading || !self.gamebanana_categories.is_empty() {
             return;
@@ -1232,15 +1222,15 @@ impl App {
                             };
                             let plugin_available = is_character_pack && self.data_dir.as_deref()
                                 .is_some_and(zakuro_core::mods::ctgp_plugin_available);
-                            let plugin_enabled_now = plugin_available && self.enable_ctgp_plugins_after_pack_install();
+                            let plugin_enabled = is_character_pack && self.settings.plugins_3gx_enabled;
                             let next_step = if !is_character_pack {
                                 "The mod takes effect next time the game starts."
                             } else if !plugin_available {
                                 "CTGP-7.3gx was not found, so the pack is stored but cannot be loaded until the CTGP-7 plugin/resources are installed."
-                            } else if plugin_enabled_now {
-                                "3GX plugin loading was enabled automatically; restart the game to load the character."
+                            } else if !plugin_enabled {
+                                "3GX loading was left disabled. Enable it manually in Compatibility settings only if you want to test CTGP-7."
                             } else {
-                                "Restart the game to load the character through CTGP-7."
+                                "Your existing 3GX setting is already enabled; restart the game to load the character."
                             };
                             self.menus.toast = Some((
                                 format!("Installed or updated {} file(s) from {name} in {location}. {next_step}", report.installed.len()),
@@ -2015,6 +2005,21 @@ impl App {
                     self.menus.message = Some(error);
                 }
             }
+            Action::ToggleFavorite(program_id, favorite) => {
+                if favorite {
+                    if !self.settings.favorite_games.contains(&program_id) {
+                        self.settings.favorite_games.push(program_id);
+                        self.settings.favorite_games.sort_unstable();
+                    }
+                } else {
+                    self.settings.favorite_games.retain(|id| *id != program_id);
+                }
+                self.settings.save();
+                self.menus.toast = Some((
+                    if favorite { "Added to favorites".to_owned() } else { "Removed from favorites".to_owned() },
+                    Instant::now(),
+                ));
+            }
             Action::Recompile(games) => self.recompile(games, false),
             Action::DownloadCompiler(games) => self.recompile(games, true),
             Action::Mods(program_id) => {
@@ -2086,6 +2091,24 @@ impl App {
                     None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                 }
             }
+            Action::SetAllManagedModsEnabled(program_id, enabled) => {
+                let result = self.data_dir.as_deref()
+                    .map(|data_dir| zakuro_core::mods::set_all_managed_mods_enabled(data_dir, program_id, enabled));
+                match result {
+                    Some(Ok(changed)) => {
+                        self.refresh_managed_mods(program_id);
+                        self.menus.toast = Some((
+                            format!("{} {changed} managed mod package(s). Changes apply next time the game starts.", if enabled { "Enabled" } else { "Disabled" }),
+                            Instant::now(),
+                        ));
+                    }
+                    Some(Err(error)) => {
+                        self.refresh_managed_mods(program_id);
+                        self.menus.message = Some(format!("Could not update all managed mods: {error}"));
+                    }
+                    None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
+                }
+            }
             Action::RemoveManagedMod(program_id, folder) => {
                 let result = self.data_dir.as_deref()
                     .map(|data_dir| zakuro_core::mods::remove_managed_mod(data_dir, program_id, &folder));
@@ -2115,20 +2138,12 @@ impl App {
 
                                 .is_some_and(zakuro_core::mods::ctgp_plugin_available);
 
-                            let plugin_enabled_now = plugin_available && self.enable_ctgp_plugins_after_pack_install();
-
                             let next_step = if !plugin_available {
-
                                 "CTGP-7.3gx was not found, so the packs cannot load until the CTGP-7 plugin/resources are installed."
-
-                            } else if plugin_enabled_now {
-
-                                "3GX plugin loading was enabled automatically; restart the game to load them."
-
+                            } else if !self.settings.plugins_3gx_enabled {
+                                "3GX loading was left disabled. Enable it manually in Compatibility settings only if you want to test CTGP-7."
                             } else {
-
-                                "Restart the game to load them through CTGP-7."
-
+                                "Your existing 3GX setting is already enabled; restart the game to load the packs."
                             };
 
                             self.menus.toast = Some((format!("Installed {} CTGP-7 character pack(s). {next_step}", names.len()), Instant::now()));
