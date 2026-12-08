@@ -650,6 +650,7 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) -> 
                 directories: buffer.get(&mut system.memory, 2),
                 files: buffer.get(&mut system.memory, 3),
                 duplicate_data: buffer.get(&mut system.memory, 6) & 0xFF != 0,
+                icon_size: 0,
             };
             let archive = HostArchive::save_data(&system.services.fs.user_dir, system.kernel.program_id);
             let result = archive.format(info);
@@ -668,6 +669,7 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) -> 
                 directories: buffer.get(&mut system.memory, 5),
                 files: buffer.get(&mut system.memory, 6),
                 duplicate_data: buffer.get(&mut system.memory, 9) & 0xFF != 0,
+                icon_size: 0,
             };
             let path_ptr = buffer.get(&mut system.memory, 11);
             let path = path_bytes(system, path_size, path_ptr);
@@ -762,6 +764,7 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) -> 
                 directories: buffer.get(&mut system.memory, 5),
                 files: buffer.get(&mut system.memory, 6),
                 duplicate_data: false,
+                icon_size: buffer.get(&mut system.memory, 9),
             };
             let icon_descriptor = buffer.get(&mut system.memory, 10);
             let icon_ptr = buffer.get(&mut system.memory, 11);
