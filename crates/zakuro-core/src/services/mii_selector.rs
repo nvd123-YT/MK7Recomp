@@ -262,7 +262,7 @@ impl Mii {
             mouth_aspect: ((mouth >> 13) & 0x07) as u8,
             mouth_height: (mustache & 0x1F) as u8,
             mustache_style: ((mustache >> 5) & 0x07).min(7) as u8,
-            beard_style: (beard & 0x07).min(5) as u8,
+            beard_style: (beard & 0x07).min(7) as u8,
             facial_hair_color: ((beard >> 3) & 0x07) as u8,
             facial_hair_scale: ((beard >> 6) & 0x0F) as u8,
             facial_hair_height: ((beard >> 10) & 0x1F) as u8,
@@ -343,8 +343,8 @@ mod tests {
         let original = Mii {
             name: "PlayerOne".into(), author: "Creator".into(), female: true,
             birthday_month: 8, birthday_day: 22, favorite_color: 5, favorite: true,
-            eye_style: 38, eyebrow_style: 20, nose_style: 12, mouth_style: 29,
-            mustache_style: 3, beard_style: 2, glasses_style: 5, mole_enabled: true,
+            eye_style: 38, eyebrow_style: 20, nose_style: 31, mouth_style: 63,
+            mustache_style: 7, beard_style: 7, glasses_style: 15, mole_enabled: true,
             mole_x: 9, mole_y: 18, ..Mii::default()
         };
         let bytes = original.store_data();
