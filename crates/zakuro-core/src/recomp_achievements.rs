@@ -389,7 +389,7 @@ impl RecompAchievements {
 
     /// Sends the event to RecompLauncher when connected and always records it
     /// in the normal launcher's per-installation achievement file.
-    fn self.emit_event(&mut self, name: &str) {
+    fn emit_event(&mut self, name: &str) {
         if let Ok(event) = CString::new(name) {
             unsafe { rl_ach_event(event.as_ptr()) };
         }
