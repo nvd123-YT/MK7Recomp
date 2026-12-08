@@ -383,8 +383,11 @@ fn open_host_archive(system: &System, archive_id: u32, path: &[u8]) -> Result<Ho
         return Ok(archive);
     }
     let id = path.get(4..8).map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()));
-    if archive_id == ARCHIVE_SHARED_EXTDATA && id == PLAY_COINS && !archive.exists() {
-        make_play_coins(&archive)?;
+    if archive_id == ARCHIVE_SHARED_EXTDATA && id == PLAY_COINS {
+        if !archive.exists() {
+            make_play_coins(&archive)?;
+        }
+        seed_mii_database(&archive, &system.config.mii);
     }
     if archive.exists() {
         return Ok(archive);
@@ -398,6 +401,45 @@ fn open_host_archive(system: &System, archive_id: u32, path: &[u8]) -> Result<Ho
 /// the shared extra data holding the play coins, which every console has
 /// and titles open without ever creating it.
 const PLAY_COINS: u32 = 0xF000_000B;
+
+/// Creates the first personal Mii database only when the shared extdata
+/// has no database yet. A pre-existing CFL_DB.dat is user data and is never
+/// replaced by the editor's local profile.
+fn seed_mii_database(
+    archive: &HostArchive,
+    mii: &crate::services::mii_selector::Mii,
+) {
+    let path = match archive.resolve("CFL_DB.dat") {
+        Ok(path) => path,
+        Err(error) => {
+            log::warn!("fs: could not resolve the Mii database path: {error:?}");
+            return;
+        }
+    };
+
+    match std::fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_file() && metadata.len() > 0 => return,
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            log::warn!("fs: refusing to replace a non-file Mii database path {}", path.display());
+            return;
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            log::warn!("fs: could not inspect Mii database {}: {error}", path.display());
+            return;
+        }
+    }
+
+    let database = mii.database_data();
+    match std::fs::write(&path, database) {
+        Ok(()) => log::info!(
+            "fs: initialized shared extdata with the Mii Editor profile ({:#X} byte CFL_DB.dat)",
+            0x4BD20
+        ),
+        Err(error) => log::warn!("fs: could not initialize Mii database {}: {error}", path.display()),
+    }
+}
 
 /// makes the play coins' extra data the way a console that never walked
 /// anywhere has it, a magic, 42 coins, no steps and the date they were
@@ -1544,6 +1586,34 @@ mod sdmc_compatibility_tests {
         assert!(is_sdmc_path(root, Path::new("/user/sdmc/Nintendo 3DS/title.bin")));
         assert!(!is_sdmc_path(root, Path::new("/user/savedata/title.bin")));
         assert!(!is_sdmc_path(root, Path::new("/user/sdmc-other/title.bin")));
+    }
+}
+
+#[cfg(test)]
+mod mii_database_seed_tests {
+    use super::*;
+
+    #[test]
+    fn shared_extdata_gets_a_personal_mii_once_without_overwriting_existing_data() {
+        let root = std::env::temp_dir().join(format!("zakuro-mii-db-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let archive = HostArchive::ext_data(&root, u64::from(PLAY_COINS), true);
+        std::fs::create_dir_all(archive.resolve("").unwrap()).unwrap();
+
+        let profile = crate::services::mii_selector::Mii {
+            name: "PlayerOne".into(),
+            ..Default::default()
+        };
+        let database_path = archive.resolve("CFL_DB.dat").unwrap();
+        seed_mii_database(&archive, &profile);
+        assert_eq!(std::fs::read(&database_path).unwrap(), profile.database_data());
+
+        let existing = b"preserve an existing Mii database";
+        std::fs::write(&database_path, existing).unwrap();
+        seed_mii_database(&archive, &crate::services::mii_selector::Mii::default());
+        assert_eq!(std::fs::read(&database_path).unwrap(), existing);
+
+        std::fs::remove_dir_all(root).unwrap();
     }
 }
 
