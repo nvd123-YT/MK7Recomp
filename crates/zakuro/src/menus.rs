@@ -169,6 +169,8 @@ pub enum Action {
     SaveScreenshot,
     /// open the local gameplay clips folder.
     OpenClipsFolder,
+    /// delete an input recording after the user confirms.
+    DeleteRecording(PathBuf),
 }
 
 #[derive(Default)]
@@ -180,6 +182,7 @@ pub struct Menus {
     /// whether the local input-recording library is being shown.
     pub recordings_open: bool,
     recording_search: String,
+    removing_recording: Option<PathBuf>,
     achievement_search: String,
     achievement_filter: AchievementFilter,
     achievement_sort: AchievementSort,
@@ -566,9 +569,10 @@ impl Menus {
         backup_available: bool,
         recording_active: bool,
         playback_active: bool,
-        clip_capture_active: bool,
+        clip_capture_elapsed: Option<u64>,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
+        let clip_capture_active = clip_capture_elapsed.is_some();
         let ctx = ui.ctx().clone();
         if let Some((text, since)) = &self.toast {
             if since.elapsed() < std::time::Duration::from_millis(2500) {
@@ -591,8 +595,8 @@ impl Menus {
                 .interactable(false)
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        if clip_capture_active {
-                            ui.label(RichText::new("● RECORDING MP4 CLIP").color(Color32::LIGHT_RED).strong().monospace());
+                        if let Some(seconds) = clip_capture_elapsed {
+                            ui.label(RichText::new(format!("● MP4 REC  {:02}:{:02}", seconds / 60, seconds % 60)).color(Color32::LIGHT_RED).strong().monospace());
                         } else if recording_active {
                             ui.label(RichText::new("● RECORDING INPUT").color(Color32::LIGHT_RED).strong().monospace());
                         } else {
@@ -673,8 +677,8 @@ impl Menus {
                     actions.push(Action::OpenRecordings);
                 }
                 ui.horizontal(|ui| {
-                    if clip_capture_active {
-                        if ui.add_sized([98.0, 26.0], egui::Button::new("Stop MP4 clip")).clicked() {
+                    if let Some(seconds) = clip_capture_elapsed {
+                        if ui.add_sized([98.0, 26.0], egui::Button::new(format!("Stop MP4 · {:02}:{:02}", seconds / 60, seconds % 60))).clicked() {
                             actions.push(Action::StopClipCapture);
                         }
                     } else if ui.add_sized([98.0, 26.0], egui::Button::new("Record MP4")).on_hover_text("Capture both game screens and the game's audio to an H.264/AAC MP4 file. FFmpeg is required.").clicked() {
@@ -846,6 +850,9 @@ impl Menus {
                                     {
                                         actions.push(Action::PlayRecording(entry.path.clone()));
                                     }
+                                    if ui.button("Delete").on_hover_text("Remove this local input recording. A confirmation is required.").clicked() {
+                                        self.removing_recording = Some(entry.path.clone());
+                                    }
                                 });
                             });
                         });
@@ -853,6 +860,24 @@ impl Menus {
                     }
                 });
             });
+        if let Some(path) = self.removing_recording.clone() {
+            egui::Window::new("Delete input recording?")
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(path.file_name().unwrap_or_default().to_string_lossy().as_ref());
+                    ui.label("This removes the local .zkr file. It cannot be undone.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.removing_recording = None;
+                        }
+                        if ui.button(RichText::new("Delete recording").color(Color32::LIGHT_RED)).clicked() {
+                            actions.push(Action::DeleteRecording(path.clone()));
+                            self.removing_recording = None;
+                        }
+                    });
+                });
+        }
         self.recordings_open = open;
         actions
     }
