@@ -432,6 +432,64 @@ mod tests {
     }
 
     #[test]
+    fn personal_mii_database_has_valid_records_links_and_checksums() {
+        const RECORD_OFFSET: usize = 0x08;
+        const LIST_OFFSET: usize = 0x2400;
+        const NODE_SIZE: usize = 0x0E;
+        const MAIN_CHECKSUM: usize = 0xC81E;
+        const INVITATIONS: usize = 0xC820;
+        const INVITATIONS_CHECKSUM: usize = 0xE4BE;
+
+        let profile = Mii {
+            name: "PlayerOne".into(),
+            author: "Creator".into(),
+            favorite: true,
+            ..Mii::default()
+        };
+        let store_data = profile.store_data();
+        let database = profile.database_data();
+
+        assert_eq!(database.len(), 0x4BD20);
+        assert_eq!(&database[..4], b"CFOG");
+        assert_eq!(u32::from_le_bytes(database[4..8].try_into().unwrap()), 0x100);
+        assert_eq!(&database[RECORD_OFFSET..RECORD_OFFSET + 0x5C], &store_data[..0x5C]);
+
+        assert_eq!(&database[0x23F8..0x23FC], b"CFHE");
+        assert_eq!(u16::from_le_bytes(database[0x23FC..0x23FE].try_into().unwrap()), 0);
+        assert_eq!(u16::from_le_bytes(database[0x23FE..0x2400].try_into().unwrap()), 0);
+        assert_eq!(&database[LIST_OFFSET..LIST_OFFSET + 4], &store_data[0x0C..0x10]);
+        assert_eq!(&database[LIST_OFFSET + 4..LIST_OFFSET + 10], &store_data[0x10..0x16]);
+        assert_eq!(
+            u16::from_le_bytes(database[LIST_OFFSET + 10..LIST_OFFSET + 12].try_into().unwrap()),
+            0x7FFF
+        );
+        assert_eq!(
+            u16::from_le_bytes(database[LIST_OFFSET + 12..LIST_OFFSET + 14].try_into().unwrap()),
+            0x7FFF
+        );
+        let second_node = LIST_OFFSET + NODE_SIZE;
+        assert!(database[second_node..second_node + 10].iter().all(|byte| *byte == 0));
+        assert_eq!(
+            u16::from_le_bytes(database[second_node + 10..second_node + 12].try_into().unwrap()),
+            0x7FFF
+        );
+        assert_eq!(
+            u16::from_le_bytes(database[second_node + 12..second_node + 14].try_into().unwrap()),
+            0x7FFF
+        );
+        assert_eq!(
+            u16::from_le_bytes(database[MAIN_CHECKSUM..MAIN_CHECKSUM + 2].try_into().unwrap()),
+            crc16(&database[..MAIN_CHECKSUM])
+        );
+
+        assert_eq!(&database[INVITATIONS..INVITATIONS + 4], b"CFRA");
+        assert_eq!(
+            u16::from_le_bytes(database[INVITATIONS_CHECKSUM..INVITATIONS_CHECKSUM + 2].try_into().unwrap()),
+            crc16(&database[INVITATIONS..INVITATIONS_CHECKSUM])
+        );
+    }
+
+    #[test]
     fn selector_returns_the_customized_mii_as_a_non_guest() {
         let profile = Mii { name: "KartRacer".into(), hair_style: 75, glasses_style: 3, ..Mii::default() };
         let answer = result(&profile);
