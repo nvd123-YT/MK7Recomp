@@ -42,6 +42,21 @@ For a title-specific plugin, place the `.3gx` file in the emulated SD-card folde
 
 The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher flow, plugin dependencies, sound behavior, and gameplay still need validation against the real CTGP-7 plugin and matching v1.2 update on macOS.
 
+## Input recording and replay
+
+- Press **F12** while a game is running to restart it and begin recording controller, keyboard, circle-pad and touch input from frame zero. Press F12 again to stop and flush the recording.
+- The pause menu and library toolbar open the **Input Recordings** browser. Search the local list, replay a selected session, import a recording file, or delete an old local recording after confirmation.
+- Recordings are stored as `.zkr` files in the application's `replays` data folder. Playback restarts the currently loaded ROM and restores the saved emulated clock. Use the same game dump, region, update, mods and relevant settings that were active when recording; the file does not bundle game data.
+- Existing `ZAKURO_RECORD` and `ZAKURO_REPLAY` environment-variable workflows remain supported.
+
+## Gameplay clips and screenshots
+
+- Press **Ctrl+F12** (or **Command+F12** on macOS) to start an MP4 gameplay clip; press it again to stop and encode the clip. The pause menu has matching Record MP4 / Stop MP4 clip controls.
+- Clips combine both emulator screens into one upright video at the emulator's exact ~59.83 FPS refresh cadence and include the game's stereo audio, captured directly from the emulated audio stream. The recording excludes the desktop, window borders and menu overlay.
+- MP4 encoding requires **FFmpeg built with the libx264 and AAC encoders**. The app checks for both before recording. Put `ffmpeg` on PATH or set `ZAKURO_FFMPEG` to its executable path. Frames are kept as temporary lossless PNGs and audio as a WAV until the clip is finalized, so allow enough disk space for longer sessions.
+- Final MP4 clips are saved under the application's `clips` data folder, accessible from the pause menu. Temporary source frames are removed after a successful encode; if encoding fails, the source files remain for recovery.
+- Press **Ctrl+F11** (or **Command+F11** on macOS) to save a combined two-screen PNG screenshot in the application's `screenshots` folder. The pause menu has a Screenshot button and an Open screenshots folder shortcut.
+
 ## Playing
 
 1. Download the package for your operating system from [Releases](https://github.com/nvd123-YT/MK7Recomp/releases).
