@@ -2319,12 +2319,20 @@ impl App {
                 }
             }
             Action::StopReplay => {
-                match self.game.as_mut() {
-                    Some(game) if game.replay.take().is_some() => {
+                let stopped = if let Some(game) = self.game.as_mut() {
+                    if game.replay.take().is_some() {
                         game.replay_path = None;
-                        self.menus.toast = Some(("Replay stopped; live input resumed".to_owned(), Instant::now()));
+                        true
+                    } else {
+                        false
                     }
-                    _ => self.menus.message = Some("There is no replay playing.".to_owned()),
+                } else {
+                    false
+                };
+                if stopped {
+                    self.menus.toast = Some(("Replay stopped; live input resumed".to_owned(), Instant::now()));
+                } else {
+                    self.menus.message = Some("There is no replay playing.".to_owned());
                 }
             }
             Action::StartClipCapture => {
