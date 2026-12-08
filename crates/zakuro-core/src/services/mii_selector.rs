@@ -154,39 +154,39 @@ impl Mii {
             (self.favorite_color.min(11) as u32, 4),
             (u32::from(self.favorite), 1),
         ]) as u16;
-        mii[0x18..0x1A].copy_from_slice(&details.to_be_bytes());
+        mii[0x18..0x1A].copy_from_slice(&details.to_le_bytes());
         put_name(&mut mii[0x1A..0x2E], &self.name);
         mii[0x2E] = self.height.min(127);
         mii[0x2F] = self.width.min(127);
         mii[0x30] = pack(&[(0, 1), (self.face_shape.min(11) as u32, 4), (self.skin_color.min(5) as u32, 3)]) as u8;
-        mii[0x31] = pack(&[(self.wrinkles.min(15) as u32, 4), (self.makeup.min(15) as u32, 4)]) as u8;
-        mii[0x32] = self.hair_style.min(131);
+        mii[0x31] = pack(&[(self.wrinkles.min(11) as u32, 4), (self.makeup.min(11) as u32, 4)]) as u8;
+        mii[0x32] = self.hair_style.min(132);
         mii[0x33] = pack(&[(self.hair_color.min(7) as u32, 3), (u32::from(self.hair_flip), 1)]) as u8;
 
         let eyes = pack(&[
-            (self.eye_style.min(63) as u32, 6), (self.eye_color.min(7) as u32, 3),
-            (self.eye_scale.min(15) as u32, 4), (self.eye_aspect.min(7) as u32, 3),
-            (self.eye_rotation.min(31) as u32, 5), (self.eye_spacing.min(15) as u32, 4),
-            (self.eye_height.min(31) as u32, 5),
+            (self.eye_style.min(60) as u32, 6), (self.eye_color.min(5) as u32, 3),
+            (self.eye_scale.min(7) as u32, 4), (self.eye_aspect.min(6) as u32, 3),
+            (self.eye_rotation.min(7) as u32, 5), (self.eye_spacing.min(12) as u32, 4),
+            (self.eye_height.min(18) as u32, 5),
         ]);
-        mii[0x34..0x38].copy_from_slice(&eyes.to_be_bytes());
+        mii[0x34..0x38].copy_from_slice(&eyes.to_le_bytes());
         let eyebrows = pack(&[
-            (self.eyebrow_style.min(31) as u32, 5), (self.eyebrow_color.min(7) as u32, 3),
-            (self.eyebrow_scale.min(15) as u32, 4), (self.eyebrow_aspect.min(7) as u32, 3),
-            (0, 1), (self.eyebrow_rotation.min(31) as u32, 5),
-            (self.eyebrow_spacing.min(15) as u32, 4), (self.eyebrow_height.min(31) as u32, 5),
+            (self.eyebrow_style.min(24) as u32, 5), (self.eyebrow_color.min(7) as u32, 3),
+            (self.eyebrow_scale.min(8) as u32, 4), (self.eyebrow_aspect.min(6) as u32, 3),
+            (0, 1), (self.eyebrow_rotation.min(11) as u32, 5),
+            (self.eyebrow_spacing.min(12) as u32, 4), (self.eyebrow_height.clamp(3, 18) as u32, 5),
         ]);
-        mii[0x38..0x3C].copy_from_slice(&eyebrows.to_be_bytes());
+        mii[0x38..0x3C].copy_from_slice(&eyebrows.to_le_bytes());
         let halfwords = [
-            pack(&[(self.nose_style.min(31) as u32, 5), (self.nose_scale.min(15) as u32, 4), (self.nose_height.min(31) as u32, 5)]),
-            pack(&[(self.mouth_style.min(63) as u32, 6), (self.mouth_color.min(7) as u32, 3), (self.mouth_scale.min(15) as u32, 4), (self.mouth_aspect.min(7) as u32, 3)]),
-            pack(&[(self.mouth_height.min(31) as u32, 5), (self.mustache_style.min(7) as u32, 3)]),
-            pack(&[(self.beard_style.min(7) as u32, 3), (self.facial_hair_color.min(7) as u32, 3), (self.facial_hair_scale.min(15) as u32, 4), (self.facial_hair_height.min(31) as u32, 5)]),
-            pack(&[(self.glasses_style.min(15) as u32, 4), (self.glasses_color.min(7) as u32, 3), (self.glasses_scale.min(15) as u32, 4), (self.glasses_height.min(31) as u32, 5)]),
-            pack(&[(u32::from(self.mole_enabled), 1), (self.mole_scale.min(15) as u32, 4), (self.mole_x.min(31) as u32, 5), (self.mole_y.min(31) as u32, 5)]),
+            pack(&[(self.nose_style.min(17) as u32, 5), (self.nose_scale.min(8) as u32, 4), (self.nose_height.min(18) as u32, 5)]),
+            pack(&[(self.mouth_style.min(35) as u32, 6), (self.mouth_color.min(4) as u32, 3), (self.mouth_scale.min(8) as u32, 4), (self.mouth_aspect.min(6) as u32, 3)]),
+            pack(&[(self.mouth_height.min(18) as u32, 5), (self.mustache_style.min(5) as u32, 3)]),
+            pack(&[(self.beard_style.min(5) as u32, 3), (self.facial_hair_color.min(7) as u32, 3), (self.facial_hair_scale.min(8) as u32, 4), (self.facial_hair_height.min(16) as u32, 5)]),
+            pack(&[(self.glasses_style.min(8) as u32, 4), (self.glasses_color.min(5) as u32, 3), (self.glasses_scale.min(7) as u32, 4), (self.glasses_height.min(20) as u32, 5)]),
+            pack(&[(u32::from(self.mole_enabled), 1), (self.mole_scale.min(8) as u32, 4), (self.mole_x.min(16) as u32, 5), (self.mole_y.min(30) as u32, 5)]),
         ];
         for (index, value) in halfwords.into_iter().enumerate() {
-            mii[0x3C + index * 2..0x3E + index * 2].copy_from_slice(&(value as u16).to_be_bytes());
+            mii[0x3C + index * 2..0x3E + index * 2].copy_from_slice(&(value as u16).to_le_bytes());
         }
         put_name(&mut mii[0x48..0x5C], &self.author);
         let checksum = crc16(&mii[..CHECKSUM]);
@@ -209,15 +209,15 @@ impl Mii {
             return Err("The Mii file's CRC-16 checksum is invalid or the file is damaged.".into());
         }
 
-        let details = u16::from_be_bytes(bytes[0x18..0x1A].try_into().unwrap());
-        let eyes = u32::from_be_bytes(bytes[0x34..0x38].try_into().unwrap());
-        let eyebrows = u32::from_be_bytes(bytes[0x38..0x3C].try_into().unwrap());
-        let nose = u16::from_be_bytes(bytes[0x3C..0x3E].try_into().unwrap()) as u32;
-        let mouth = u16::from_be_bytes(bytes[0x3E..0x40].try_into().unwrap()) as u32;
-        let mustache = u16::from_be_bytes(bytes[0x40..0x42].try_into().unwrap()) as u32;
-        let beard = u16::from_be_bytes(bytes[0x42..0x44].try_into().unwrap()) as u32;
-        let glasses = u16::from_be_bytes(bytes[0x44..0x46].try_into().unwrap()) as u32;
-        let mole = u16::from_be_bytes(bytes[0x46..0x48].try_into().unwrap()) as u32;
+        let details = u16::from_le_bytes(bytes[0x18..0x1A].try_into().unwrap());
+        let eyes = u32::from_le_bytes(bytes[0x34..0x38].try_into().unwrap());
+        let eyebrows = u32::from_le_bytes(bytes[0x38..0x3C].try_into().unwrap());
+        let nose = u16::from_le_bytes(bytes[0x3C..0x3E].try_into().unwrap()) as u32;
+        let mouth = u16::from_le_bytes(bytes[0x3E..0x40].try_into().unwrap()) as u32;
+        let mustache = u16::from_le_bytes(bytes[0x40..0x42].try_into().unwrap()) as u32;
+        let beard = u16::from_le_bytes(bytes[0x42..0x44].try_into().unwrap()) as u32;
+        let glasses = u16::from_le_bytes(bytes[0x44..0x46].try_into().unwrap()) as u32;
+        let mole = u16::from_le_bytes(bytes[0x46..0x48].try_into().unwrap()) as u32;
         let face = bytes[0x30];
         let face_details = bytes[0x31];
         let hair_details = bytes[0x33];
@@ -234,46 +234,46 @@ impl Mii {
             width: bytes[0x2F].min(127),
             face_shape: ((face >> 1) & 0x0F).min(11),
             skin_color: ((face >> 5) & 0x07).min(5),
-            wrinkles: face_details & 0x0F,
-            makeup: (face_details >> 4) & 0x0F,
-            hair_style: bytes[0x32].min(131),
+            wrinkles: (face_details & 0x0F).min(11),
+            makeup: ((face_details >> 4) & 0x0F).min(11),
+            hair_style: bytes[0x32].min(132),
             hair_color: (hair_details & 0x07).min(7),
             hair_flip: hair_details & 0x08 != 0,
-            eye_style: (eyes & 0x3F).min(63) as u8,
-            eye_color: ((eyes >> 6) & 0x07) as u8,
-            eye_scale: ((eyes >> 9) & 0x0F) as u8,
-            eye_aspect: ((eyes >> 13) & 0x07) as u8,
-            eye_rotation: ((eyes >> 16) & 0x1F) as u8,
-            eye_spacing: ((eyes >> 21) & 0x0F) as u8,
-            eye_height: ((eyes >> 25) & 0x1F) as u8,
-            eyebrow_style: (eyebrows & 0x1F).min(31) as u8,
+            eye_style: (eyes & 0x3F).min(60) as u8,
+            eye_color: ((eyes >> 6) & 0x07).min(5) as u8,
+            eye_scale: ((eyes >> 9) & 0x0F).min(7) as u8,
+            eye_aspect: ((eyes >> 13) & 0x07).min(6) as u8,
+            eye_rotation: ((eyes >> 16) & 0x1F).min(7) as u8,
+            eye_spacing: ((eyes >> 21) & 0x0F).min(12) as u8,
+            eye_height: ((eyes >> 25) & 0x1F).min(18) as u8,
+            eyebrow_style: (eyebrows & 0x1F).min(24) as u8,
             eyebrow_color: ((eyebrows >> 5) & 0x07) as u8,
-            eyebrow_scale: ((eyebrows >> 8) & 0x0F) as u8,
-            eyebrow_aspect: ((eyebrows >> 12) & 0x07) as u8,
-            eyebrow_rotation: ((eyebrows >> 16) & 0x1F) as u8,
-            eyebrow_spacing: ((eyebrows >> 21) & 0x0F) as u8,
-            eyebrow_height: ((eyebrows >> 25) & 0x1F) as u8,
-            nose_style: (nose & 0x1F).min(31) as u8,
-            nose_scale: ((nose >> 5) & 0x0F) as u8,
-            nose_height: ((nose >> 9) & 0x1F) as u8,
-            mouth_style: (mouth & 0x3F).min(63) as u8,
-            mouth_color: ((mouth >> 6) & 0x07) as u8,
-            mouth_scale: ((mouth >> 9) & 0x0F) as u8,
-            mouth_aspect: ((mouth >> 13) & 0x07) as u8,
-            mouth_height: (mustache & 0x1F) as u8,
-            mustache_style: ((mustache >> 5) & 0x07).min(7) as u8,
-            beard_style: (beard & 0x07).min(7) as u8,
+            eyebrow_scale: ((eyebrows >> 8) & 0x0F).min(8) as u8,
+            eyebrow_aspect: ((eyebrows >> 12) & 0x07).min(6) as u8,
+            eyebrow_rotation: ((eyebrows >> 16) & 0x1F).min(11) as u8,
+            eyebrow_spacing: ((eyebrows >> 21) & 0x0F).min(12) as u8,
+            eyebrow_height: (((eyebrows >> 25) & 0x1F) as u8).clamp(3, 18),
+            nose_style: (nose & 0x1F).min(17) as u8,
+            nose_scale: ((nose >> 5) & 0x0F).min(8) as u8,
+            nose_height: ((nose >> 9) & 0x1F).min(18) as u8,
+            mouth_style: (mouth & 0x3F).min(35) as u8,
+            mouth_color: ((mouth >> 6) & 0x07).min(4) as u8,
+            mouth_scale: ((mouth >> 9) & 0x0F).min(8) as u8,
+            mouth_aspect: ((mouth >> 13) & 0x07).min(6) as u8,
+            mouth_height: (mustache & 0x1F).min(18) as u8,
+            mustache_style: ((mustache >> 5) & 0x07).min(5) as u8,
+            beard_style: (beard & 0x07).min(5) as u8,
             facial_hair_color: ((beard >> 3) & 0x07) as u8,
-            facial_hair_scale: ((beard >> 6) & 0x0F) as u8,
-            facial_hair_height: ((beard >> 10) & 0x1F) as u8,
-            glasses_style: (glasses & 0x0F).min(15) as u8,
-            glasses_color: ((glasses >> 4) & 0x07) as u8,
-            glasses_scale: ((glasses >> 7) & 0x0F) as u8,
-            glasses_height: ((glasses >> 11) & 0x1F) as u8,
+            facial_hair_scale: ((beard >> 6) & 0x0F).min(8) as u8,
+            facial_hair_height: ((beard >> 10) & 0x1F).min(16) as u8,
+            glasses_style: (glasses & 0x0F).min(8) as u8,
+            glasses_color: ((glasses >> 4) & 0x07).min(5) as u8,
+            glasses_scale: ((glasses >> 7) & 0x0F).min(7) as u8,
+            glasses_height: ((glasses >> 11) & 0x1F).min(20) as u8,
             mole_enabled: mole & 1 != 0,
-            mole_scale: ((mole >> 1) & 0x0F) as u8,
-            mole_x: ((mole >> 5) & 0x1F) as u8,
-            mole_y: ((mole >> 10) & 0x1F) as u8,
+            mole_scale: ((mole >> 1) & 0x0F).min(8) as u8,
+            mole_x: ((mole >> 5) & 0x1F).min(16) as u8,
+            mole_y: ((mole >> 10) & 0x1F).min(30) as u8,
         })
     }
 }
@@ -333,9 +333,22 @@ mod tests {
             (profile.eye_height as u32, 5),
         ]).to_be_bytes();
         assert_eq!(&bytes[0x34..0x38], &expected_eyes);
-        assert_eq!(bytes[0x18..0x1A], (pack(&[(1, 1), (8, 4), (22, 5), (5, 4), (1, 1)]) as u16).to_be_bytes());
+        assert_eq!(bytes[0x18..0x1A], (pack(&[(1, 1), (8, 4), (22, 5), (5, 4), (1, 1)]) as u16).to_le_bytes());
         let name: Vec<u16> = bytes[0x1A..0x2E].as_chunks::<2>().0.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
         assert_eq!(String::from_utf16_lossy(&name).trim_end_matches('\0'), "PlayerOne");
+    }
+
+    #[test]
+    fn default_components_match_the_3ds_mii_reference_layout() {
+        let bytes = Mii::default().store_data();
+        assert_eq!(&bytes[0x34..0x38], &[0x02, 0x68, 0x44, 0x18]);
+        assert_eq!(&bytes[0x38..0x3C], &[0x26, 0x34, 0x46, 0x14]);
+        assert_eq!(&bytes[0x3C..0x3E], &[0x81, 0x12]);
+        assert_eq!(&bytes[0x3E..0x40], &[0x17, 0x68]);
+        assert_eq!(&bytes[0x40..0x42], &[0x0D, 0x00]);
+        assert_eq!(&bytes[0x42..0x44], &[0x00, 0x29]);
+        assert_eq!(&bytes[0x44..0x46], &[0x00, 0x52]);
+        assert_eq!(&bytes[0x46..0x48], &[0x48, 0x50]);
     }
 
     #[test]
@@ -343,9 +356,9 @@ mod tests {
         let original = Mii {
             name: "PlayerOne".into(), author: "Creator".into(), female: true,
             birthday_month: 8, birthday_day: 22, favorite_color: 5, favorite: true,
-            eye_style: 38, eyebrow_style: 20, nose_style: 31, mouth_style: 63,
-            mustache_style: 7, beard_style: 7, glasses_style: 15, mole_enabled: true,
-            mole_x: 9, mole_y: 18, ..Mii::default()
+            eye_style: 60, eyebrow_style: 24, nose_style: 17, mouth_style: 35,
+            mustache_style: 5, beard_style: 5, glasses_style: 8, mole_enabled: true,
+            mole_scale: 8, mole_x: 16, mole_y: 30, ..Mii::default()
         };
         let bytes = original.store_data();
         let imported = Mii::from_store_data(&bytes).unwrap();
