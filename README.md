@@ -55,7 +55,7 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 - Clips combine both emulator screens into one upright video at the emulator's exact ~59.83 FPS refresh cadence and include the game's stereo audio, captured directly from the emulated audio stream. The recording excludes the desktop, window borders and menu overlay.
 - MP4 encoding requires **FFmpeg built with the libx264 and AAC encoders**. The app checks for both before recording. Put `ffmpeg` on PATH or set `ZAKURO_FFMPEG` to its executable path. Frames are kept as temporary lossless PNGs and audio as a WAV until the clip is finalized, so allow enough disk space for longer sessions.
 - Final MP4 clips are saved under the application's `clips` data folder, accessible from the pause menu. Temporary source frames are removed after a successful encode; if encoding fails, the source files remain for recovery.
-- Press **Ctrl+F11** (or **Command+F11** on macOS) to save a combined two-screen PNG screenshot in the application's `screenshots` folder. The pause menu also has a Screenshot button.
+- Press **Ctrl+F11** (or **Command+F11** on macOS) to save a combined two-screen PNG screenshot in the application's `screenshots` folder. The pause menu has a Screenshot button and an Open screenshots folder shortcut.
 
 ## Playing
 
