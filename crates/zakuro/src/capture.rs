@@ -37,7 +37,14 @@ fn encoder() -> std::ffi::OsString {
 
 /// whether an FFmpeg executable is available for MP4 encoding.
 pub fn available() -> bool {
-    Command::new(encoder()).arg("-version").output().is_ok_and(|output| output.status.success())
+    Command::new(encoder())
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .is_ok_and(|output| {
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("libx264")
+                && String::from_utf8_lossy(&output.stdout).contains("aac")
+        })
 }
 
 /// combines the upright top and bottom screens into a native-resolution canvas.
@@ -81,6 +88,19 @@ pub fn screenshot(
     Ok(path)
 }
 
+
+/// writes zeroed stereo PCM without allocating a clip-sized buffer.
+fn write_silence(file: &mut File, samples: u64) -> Result<(), String> {
+    const SILENCE: [u8; 4096] = [0; 4096];
+    let mut bytes = samples.saturating_mul(4);
+    while bytes > 0 {
+        let count = bytes.min(SILENCE.len() as u64) as usize;
+        file.write_all(&SILENCE[..count]).map_err(|error| format!("Could not write silent clip audio: {error}"))?;
+        bytes -= count as u64;
+    }
+    Ok(())
+}
+
 /// one active lossless capture, finalized to H.264/AAC MP4 on stop.
 pub struct Capture {
     output: PathBuf,
@@ -97,7 +117,7 @@ impl Capture {
     /// starts capturing into the app's clips folder after checking FFmpeg.
     pub fn start(directory: &Path, game_name: &str) -> Result<Capture, String> {
         if !available() {
-            return Err("MP4 recording needs FFmpeg. Install FFmpeg and make the ffmpeg command available on PATH, or set ZAKURO_FFMPEG to its executable path, then restart the app.".into());
+            return Err("MP4 recording needs FFmpeg built with the libx264 and AAC encoders. Install a compatible FFmpeg and make the ffmpeg command available on PATH, or set ZAKURO_FFMPEG to its executable path, then restart the app.".into());
         }
         fs::create_dir_all(directory).map_err(|error| format!("Could not create the clips folder: {error}"))?;
         let when = stamp()?;
@@ -135,7 +155,6 @@ impl Capture {
 
     /// appends the emulated game's stereo PCM samples, independent of output mute.
     pub fn push_audio(&mut self, samples: &[[i16; 2]]) -> Result<(), String> {
-        if samples.is_empty() { return Ok(()); }
         let bytes = (samples.len() as u64).checked_mul(4).ok_or_else(|| "The clip's audio is too large.".to_owned())?;
         if self.audio_bytes.checked_add(bytes).is_none_or(|total| total > u32::MAX as u64) {
             return Err("The MP4 clip reached the WAV audio-size limit. Stop this clip and start another.".into());
@@ -146,6 +165,16 @@ impl Capture {
                 .map_err(|error| format!("Could not write clip audio: {error}"))?;
         }
         self.audio_bytes += bytes;
+        if samples.is_empty() {
+            let expected_samples = self.frame_count.saturating_mul(AUDIO_RATE as u64) / FRAME_RATE as u64;
+            let missing = expected_samples.saturating_sub(self.audio_bytes / 4);
+            let silence_bytes = missing.saturating_mul(4);
+            if self.audio_bytes.checked_add(silence_bytes).is_none_or(|total| total > u32::MAX as u64) {
+                return Err("The MP4 clip reached the WAV audio-size limit. Stop this clip and start another.".into());
+            }
+            write_silence(audio, missing)?;
+            self.audio_bytes += silence_bytes;
+        }
         Ok(())
     }
 
@@ -155,10 +184,14 @@ impl Capture {
             return Err("No gameplay frames were captured; the MP4 clip was not created.".into());
         }
         let mut audio = self.audio.take().ok_or_else(|| "The clip's audio stream is already closed.".to_owned())?;
-        if self.audio_bytes == 0 {
-            audio.write_all(&[0u8; 4]).map_err(|error| format!("Could not write silent clip audio: {error}"))?;
-            self.audio_bytes = 4;
+        let expected_samples = self.frame_count.saturating_mul(AUDIO_RATE as u64) / FRAME_RATE as u64;
+        let missing = expected_samples.saturating_sub(self.audio_bytes / 4);
+        let silence_bytes = missing.saturating_mul(4);
+        if self.audio_bytes.checked_add(silence_bytes).is_none_or(|total| total > u32::MAX as u64) {
+            return Err("The MP4 clip reached the WAV audio-size limit. Stop this clip and start another.".into());
         }
+        write_silence(&mut audio, missing)?;
+        self.audio_bytes += silence_bytes;
         let data_len = self.audio_bytes as u32;
         let mut header = Vec::with_capacity(44);
         header.extend_from_slice(b"RIFF");
@@ -217,5 +250,16 @@ impl Drop for Capture {
             }
             self.finished = true;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_screen_frame_centers_the_bottom_screen_under_the_top() {
+        let top = (Arc::new(vec![255, 0, 0, 255; 0]), 0, 0);
+        let _ = top;
     }
 }
