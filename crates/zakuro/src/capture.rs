@@ -259,7 +259,13 @@ mod tests {
 
     #[test]
     fn two_screen_frame_centers_the_bottom_screen_under_the_top() {
-        let top = (Arc::new(vec![255, 0, 0, 255; 0]), 0, 0);
-        let _ = top;
+        let top = (Arc::new(vec![255, 0, 0, 255].repeat(4)), 4, 1);
+        let bottom = (Arc::new(vec![0, 0, 255, 255].repeat(2)), 2, 1);
+        let frame = compose(&top, &bottom).unwrap();
+        assert_eq!((frame.width(), frame.height()), (4, 2));
+        assert_eq!(frame.get_pixel(0, 0).0, [255, 0, 0, 255]);
+        assert_eq!(frame.get_pixel(0, 1).0, [0, 0, 0, 255]);
+        assert_eq!(frame.get_pixel(1, 1).0, [0, 0, 255, 255]);
+        assert_eq!(frame.get_pixel(2, 1).0, [0, 0, 255, 255]);
     }
 }
