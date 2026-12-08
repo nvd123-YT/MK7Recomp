@@ -179,11 +179,15 @@ impl Capture {
 
         let pattern = self.frames.join("%08d.png");
         let audio_path = self.work.join("audio.wav");
+        let frame_rate = FRAME_RATE.to_string();
         let output = Command::new(encoder())
-            .args(["-y", "-hide_banner", "-loglevel", "error", "-framerate", "60", "-i"])
-            .arg(pattern)
+            .args(["-y", "-hide_banner", "-loglevel", "error", "-framerate"])
+            .arg(&frame_rate)
+            .arg("-i").arg(pattern)
             .arg("-i").arg(&audio_path)
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r", "60", "-c:a", "aac", "-b:a", "192k", "-ar"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-r"])
+            .arg(&frame_rate)
+            .args(["-c:a", "aac", "-b:a", "192k", "-ar"])
             .arg(AUDIO_RATE.to_string())
             .args(["-shortest", "-movflags", "+faststart"])
             .arg(&self.output)
