@@ -67,11 +67,11 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 
 The title-specific recompiled output stays on the user's computer. It is not included in this repository, CI artifacts, or GitHub Releases.
 
-3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Installing a CTGP-7 character pack explicitly opts in automatically only when `CTGP-7.3gx` is present; otherwise the Mods window reports that the plugin/resources are missing. You can also enable it manually in Settings. CTGP-7 remains experimental and has not been validated end-to-end in this runtime.
+3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Installing or updating any modpack or `.chpack` file never enables 3GX loading automatically, even when `CTGP-7.3gx` is present. The Mods window reports whether CTGP-7 resources are available; enable plugins manually under Compatibility settings only when intentionally testing CTGP-7. CTGP-7 remains experimental and has not been validated end-to-end in this runtime.
 
 **Mod installation and switching:** Open Mario Kart 7 Recompiled directly to its game library, choose **Mods** on the Mario Kart 7 row, and use **Install ZIP archive…** or **Install extracted folder…**. The manager accepts one LayeredFS package containing files under `romfs/` or `romfs_ext/`, supported code files such as `exefs/code.bin`, `exefs/code.ips`, `exefs/code.bps`, or `exefs/exheader.bin`, and a raw single `Course/` folder (automatically wrapped as `romfs/Course/`). Common uppercase `RomFS`/`ExeFS` directory names are normalized during import. Each managed package is stored separately under `mods/<title ID>/<mod folder>`; turn it on/off or remove it from that window. Changes apply on the next game start. Manual packages placed directly in the title-ID folder or in unmarked child folders remain active and are identified separately in the inventory, but are not individually switchable or removable here.
 
-The RecompLauncher profile keeps its **Open game mods folder** shortcut. Its current public manifest format does not expose a custom Nintendo 3DS LayeredFS installer or per-mod switches, so the in-app manager is the supported LayeredFS management UI. The separate CTGP-7 character-pack section browses the GameBanana character category and downloads supported ZIP/`.chpack` submissions into `user/sdmc/CTGP-7/MyStuff/Characters/`, alongside local imports. RAR and 7z archives are not supported by the launcher yet. CTGP-7 `.3gx` plugins remain a separate, experimental feature.
+The RecompLauncher profile keeps its **Open game mods folder** shortcut. Its manifest does not expose a custom Nintendo 3DS LayeredFS installer or per-mod switches, so the in-app manager is the supported LayeredFS management UI. That manager now switches all managed LayeredFS packages on or off at once without touching manual files. The GameBanana browser can hide listings explicitly marked CTGP-7/Chpack-specific; check each download's instructions because unmarked listings may still mention optional CTGP-7 use. The separate character-pack section installs supported ZIP/`.chpack` submissions into `user/sdmc/CTGP-7/MyStuff/Characters/`, alongside local imports. RAR and 7z archives are not supported by the launcher yet. CTGP-7 `.3gx` plugins remain a separate, experimental feature.
 
 
 ## RecompLauncher
@@ -114,8 +114,18 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 1.1.1 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 1.1.7 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.1.7 changes
+
+- Keeps 3GX plugin loading disabled when installing or updating any modpack or CTGP-7 character pack. 3GX remains an explicit manual opt-in under Compatibility settings.
+- Adds a GameBanana filter that hides listings explicitly marked CTGP-7/Chpack-specific, plus a visible marker for those listings.
+- Adds Enable all / Disable all controls for launcher-managed LayeredFS packages; manually installed content is untouched.
+- Adds a searchable game library, persistent Favorites and one-click favorite pins.
+- Adds quick access to MP4 clips and screenshots from the library and recordings window.
+- Updates `recomplauncher.json` to the current named `inputs` format, fixes cross-platform app launch targets, and defines the one-time recompilation step.
+- Uses RecompLauncher's supplied data directory and bumps the Rust workspace to version 1.1.7.
+
 ## Version 1.1.6 changes
 
 - Shows a desktop achievement-unlocked notification for each newly earned achievement when running without RecompLauncher. Notifications are queued so achievements unlocked together are all shown instead of replacing one another.
