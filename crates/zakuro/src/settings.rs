@@ -963,9 +963,10 @@ fn path() -> Option<PathBuf> {
     let var = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
     let default = || {
         let dir = if cfg!(windows) {
-            var("APPDATA")
+            var("MARIO_KART_7_LEGACY_APPDATA").or_else(|| var("APPDATA"))
         } else if cfg!(target_os = "macos") {
-            var("HOME").map(|home| home.join("Library/Application Support"))
+            var("MARIO_KART_7_LEGACY_HOME").or_else(|| var("HOME"))
+                .map(|home| home.join("Library/Application Support"))
         } else {
             var("XDG_CONFIG_HOME").or_else(|| var("HOME").map(|home| home.join(".config")))
         };
