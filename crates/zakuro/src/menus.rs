@@ -161,6 +161,14 @@ pub enum Action {
     PlayRecording(PathBuf),
     /// stop replay playback and resume live input.
     StopReplay,
+    /// begin capturing the current gameplay session to an MP4 clip.
+    StartClipCapture,
+    /// finish encoding the active MP4 clip.
+    StopClipCapture,
+    /// save a two-screen PNG screenshot.
+    SaveScreenshot,
+    /// open the local gameplay clips folder.
+    OpenClipsFolder,
 }
 
 #[derive(Default)]
@@ -558,6 +566,7 @@ impl Menus {
         backup_available: bool,
         recording_active: bool,
         playback_active: bool,
+        clip_capture_active: bool,
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let ctx = ui.ctx().clone();
@@ -576,13 +585,15 @@ impl Menus {
                 self.toast = None;
             }
         }
-        if recording_active || playback_active {
+        if recording_active || playback_active || clip_capture_active {
             egui::Area::new(egui::Id::new("session-capture-status"))
                 .anchor(egui::Align2::RIGHT_TOP, Vec2::new(-8.0, if fast { 38.0 } else { 8.0 }))
                 .interactable(false)
                 .show(&ctx, |ui| {
                     egui::Frame::popup(ui.style()).show(ui, |ui| {
-                        if recording_active {
+                        if clip_capture_active {
+                            ui.label(RichText::new("● RECORDING MP4 CLIP").color(Color32::LIGHT_RED).strong().monospace());
+                        } else if recording_active {
                             ui.label(RichText::new("● RECORDING INPUT").color(Color32::LIGHT_RED).strong().monospace());
                         } else {
                             ui.label(RichText::new("▶ REPLAY PLAYBACK").color(Color32::LIGHT_GREEN).strong().monospace());
@@ -641,7 +652,7 @@ impl Menus {
                     ui.add(egui::DragValue::new(&mut self.slot).range(1..=9).prefix("Slot "));
                     ui.label(RichText::new(saved.unwrap_or("empty")).weak());
                 });
-                ui.label(RichText::new("F2 mute · F3 performance HUD · F6/F7 slots · F5 save · F8 load · F12 record").weak().small());
+                ui.label(RichText::new("F2 mute · F3 performance HUD · F6/F7 slots · F5 save · F8 load · F12 input record · Ctrl/Cmd+F12 MP4 clip · Ctrl/Cmd+F11 screenshot").weak().small());
                 ui.horizontal(|ui| {
                     if recording_active {
                         if ui.add_sized([98.0, 26.0], egui::Button::new("Stop recording")).clicked() {
@@ -660,6 +671,21 @@ impl Menus {
                 });
                 if ui.add_sized([200.0, 26.0], egui::Button::new("Open recordings")).clicked() {
                     actions.push(Action::OpenRecordings);
+                }
+                ui.horizontal(|ui| {
+                    if clip_capture_active {
+                        if ui.add_sized([98.0, 26.0], egui::Button::new("Stop MP4 clip")).clicked() {
+                            actions.push(Action::StopClipCapture);
+                        }
+                    } else if ui.add_sized([98.0, 26.0], egui::Button::new("Record MP4")).on_hover_text("Capture both game screens and the game's audio to an H.264/AAC MP4 file. FFmpeg is required.").clicked() {
+                        actions.push(Action::StartClipCapture);
+                    }
+                    if ui.add_sized([98.0, 26.0], egui::Button::new("Screenshot")).clicked() {
+                        actions.push(Action::SaveScreenshot);
+                    }
+                });
+                if ui.add_sized([200.0, 26.0], egui::Button::new("Open clips folder")).clicked() {
+                    actions.push(Action::OpenClipsFolder);
                 }
                 if let Some(perf) = performance {
                     if ui.button("Copy performance report").on_hover_text("Copy frame-time percentiles, CPU/GPU-host timings and geometry workload.").clicked() {
@@ -777,6 +803,9 @@ impl Menus {
                         .desired_width(210.0));
                     if ui.button("Open folder").clicked() {
                         actions.push(Action::OpenRecordings);
+                    }
+                    if ui.button("Open MP4 clips").clicked() {
+                        actions.push(Action::OpenClipsFolder);
                     }
                     if ui.add_enabled(game_available && !recording_active, egui::Button::new("Import / play…")).clicked() {
                         actions.push(Action::PickRecording);
