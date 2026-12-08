@@ -4,7 +4,7 @@
 //! checks. This module reads the game's state and reports named events through the
 //! official RecompAchievements SDK. It has no custom achievement UI or save file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
 use std::path::Path;
@@ -61,6 +61,7 @@ pub(crate) struct RecompAchievements {
     active: bool,
     user_dir: std::path::PathBuf,
     pending_launcher_events: BTreeSet<String>,
+    standalone_notifications: VecDeque<crate::achievements::Achievement>,
     save_state_casual_pending: bool,
     version_checked: bool,
     version_supported: bool,
@@ -88,6 +89,7 @@ impl Default for RecompAchievements {
             active: false,
             user_dir: std::path::PathBuf::from("user"),
             pending_launcher_events: BTreeSet::new(),
+            standalone_notifications: VecDeque::new(),
             save_state_casual_pending: false,
             version_checked: false,
             version_supported: false,
@@ -111,6 +113,11 @@ impl Default for RecompAchievements {
 }
 
 impl RecompAchievements {
+    /// Drains locally earned achievements for presentation by the desktop UI.
+    pub(crate) fn take_notifications(&mut self) -> Vec<crate::achievements::Achievement> {
+        self.standalone_notifications.drain(..).collect()
+    }
+
     /// Called once the title is loaded. The SDK forwards to RecompLauncher when
     /// present; the same game events are also persisted locally for standalone play.
     pub(crate) fn start(&mut self, program_id: u64, user_dir: &Path) {
@@ -417,18 +424,26 @@ impl RecompAchievements {
         self.previous_state = Some(race.state);
     }
 
-    /// Sends the event to RecompLauncher when connected and always records it
-    /// in the normal launcher's per-installation achievement file.
+    /// Sends the event to RecompLauncher when connected and persists it locally.
+    /// Standalone sessions queue a desktop notification only for a new unlock.
     fn emit_event(&mut self, name: &str) {
-        if unsafe { rl_ach_connected() } != 0 {
+        let launcher_connected = unsafe { rl_ach_connected() } != 0;
+        if launcher_connected {
             if let Ok(event) = CString::new(name) {
                 unsafe { rl_ach_event(event.as_ptr()) };
             }
         } else {
             self.pending_launcher_events.insert(name.to_owned());
         }
-        if let Err(error) = crate::achievements::record_event(&self.user_dir, name) {
-            log::error!("achievements: could not persist event '{name}': {error}");
+
+        match crate::achievements::record_event(&self.user_dir, name) {
+            Ok(true) if !launcher_connected => {
+                if let Some(achievement) = crate::achievements::achievement_for_event(name) {
+                    self.standalone_notifications.push_back(achievement);
+                }
+            }
+            Ok(_) => {}
+            Err(error) => log::error!("achievements: could not persist event '{name}': {error}"),
         }
     }
 
