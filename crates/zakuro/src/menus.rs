@@ -313,6 +313,11 @@ fn mii_slider(ui: &mut egui::Ui, label: &str, value: &mut u8, maximum: u8) {
     ui.add(egui::Slider::new(value, 0..=maximum).text(label));
 }
 
+/// a Mii value whose valid range starts above zero (eyebrow height).
+fn mii_slider_range(ui: &mut egui::Ui, label: &str, value: &mut u8, minimum: u8, maximum: u8) {
+    ui.add(egui::Slider::new(value, minimum..=maximum).text(label));
+}
+
 /// the longest side a background is kept at, bigger ones are scaled down.
 const BACKGROUND_SIDE: u32 = 2560;
 
@@ -2021,63 +2026,63 @@ impl Menus {
                 egui::CollapsingHeader::new("Face").default_open(true).show(ui, |ui| {
                     mii_slider(ui, "Face shape", &mut mii.face_shape, 11);
                     mii_slider(ui, "Skin tone", &mut mii.skin_color, 5);
-                    mii_slider(ui, "Wrinkles", &mut mii.wrinkles, 15);
-                    mii_slider(ui, "Makeup", &mut mii.makeup, 15);
+                    mii_slider(ui, "Wrinkles", &mut mii.wrinkles, 11);
+                    mii_slider(ui, "Makeup", &mut mii.makeup, 11);
                 });
                 egui::CollapsingHeader::new("Hair").default_open(true).show(ui, |ui| {
-                    mii_slider(ui, "Hair style", &mut mii.hair_style, 131);
+                    mii_slider(ui, "Hair style", &mut mii.hair_style, 132);
                     mii_slider(ui, "Hair color", &mut mii.hair_color, 7);
                     ui.checkbox(&mut mii.hair_flip, "Flip hairstyle");
                 });
                 egui::CollapsingHeader::new("Eyes").show(ui, |ui| {
-                    mii_slider(ui, "Eye style", &mut mii.eye_style, 63);
-                    mii_slider(ui, "Eye color", &mut mii.eye_color, 7);
-                    mii_slider(ui, "Size", &mut mii.eye_scale, 15);
-                    mii_slider(ui, "Shape", &mut mii.eye_aspect, 7);
-                    mii_slider(ui, "Rotation", &mut mii.eye_rotation, 31);
-                    mii_slider(ui, "Spacing", &mut mii.eye_spacing, 15);
-                    mii_slider(ui, "Height", &mut mii.eye_height, 31);
+                    mii_slider(ui, "Eye style", &mut mii.eye_style, 60);
+                    mii_slider(ui, "Eye color", &mut mii.eye_color, 5);
+                    mii_slider(ui, "Size", &mut mii.eye_scale, 7);
+                    mii_slider(ui, "Shape", &mut mii.eye_aspect, 6);
+                    mii_slider(ui, "Rotation", &mut mii.eye_rotation, 7);
+                    mii_slider(ui, "Spacing", &mut mii.eye_spacing, 12);
+                    mii_slider(ui, "Height", &mut mii.eye_height, 18);
                 });
                 egui::CollapsingHeader::new("Eyebrows").show(ui, |ui| {
-                    mii_slider(ui, "Eyebrow style", &mut mii.eyebrow_style, 31);
+                    mii_slider(ui, "Eyebrow style", &mut mii.eyebrow_style, 24);
                     mii_slider(ui, "Eyebrow color", &mut mii.eyebrow_color, 7);
-                    mii_slider(ui, "Size", &mut mii.eyebrow_scale, 15);
-                    mii_slider(ui, "Shape", &mut mii.eyebrow_aspect, 7);
-                    mii_slider(ui, "Rotation", &mut mii.eyebrow_rotation, 31);
-                    mii_slider(ui, "Spacing", &mut mii.eyebrow_spacing, 15);
-                    mii_slider(ui, "Height", &mut mii.eyebrow_height, 31);
+                    mii_slider(ui, "Size", &mut mii.eyebrow_scale, 8);
+                    mii_slider(ui, "Shape", &mut mii.eyebrow_aspect, 6);
+                    mii_slider(ui, "Rotation", &mut mii.eyebrow_rotation, 11);
+                    mii_slider(ui, "Spacing", &mut mii.eyebrow_spacing, 12);
+                    mii_slider_range(ui, "Height", &mut mii.eyebrow_height, 3, 18);
                 });
                 egui::CollapsingHeader::new("Nose").show(ui, |ui| {
-                    mii_slider(ui, "Nose style", &mut mii.nose_style, 31);
-                    mii_slider(ui, "Size", &mut mii.nose_scale, 15);
-                    mii_slider(ui, "Height", &mut mii.nose_height, 31);
+                    mii_slider(ui, "Nose style", &mut mii.nose_style, 17);
+                    mii_slider(ui, "Size", &mut mii.nose_scale, 8);
+                    mii_slider(ui, "Height", &mut mii.nose_height, 18);
                 });
                 egui::CollapsingHeader::new("Mouth").show(ui, |ui| {
-                    mii_slider(ui, "Mouth style", &mut mii.mouth_style, 63);
-                    mii_slider(ui, "Mouth color", &mut mii.mouth_color, 7);
-                    mii_slider(ui, "Size", &mut mii.mouth_scale, 15);
-                    mii_slider(ui, "Shape", &mut mii.mouth_aspect, 7);
-                    mii_slider(ui, "Height", &mut mii.mouth_height, 31);
+                    mii_slider(ui, "Mouth style", &mut mii.mouth_style, 35);
+                    mii_slider(ui, "Mouth color", &mut mii.mouth_color, 4);
+                    mii_slider(ui, "Size", &mut mii.mouth_scale, 8);
+                    mii_slider(ui, "Shape", &mut mii.mouth_aspect, 6);
+                    mii_slider(ui, "Height", &mut mii.mouth_height, 18);
                 });
                 egui::CollapsingHeader::new("Facial hair").show(ui, |ui| {
-                    mii_slider(ui, "Mustache style", &mut mii.mustache_style, 7);
-                    mii_slider(ui, "Beard style", &mut mii.beard_style, 7);
+                    mii_slider(ui, "Mustache style", &mut mii.mustache_style, 5);
+                    mii_slider(ui, "Beard style", &mut mii.beard_style, 5);
                     mii_slider(ui, "Color", &mut mii.facial_hair_color, 7);
-                    mii_slider(ui, "Size", &mut mii.facial_hair_scale, 15);
-                    mii_slider(ui, "Height", &mut mii.facial_hair_height, 31);
+                    mii_slider(ui, "Size", &mut mii.facial_hair_scale, 8);
+                    mii_slider(ui, "Height", &mut mii.facial_hair_height, 16);
                 });
                 egui::CollapsingHeader::new("Glasses").show(ui, |ui| {
-                    mii_slider(ui, "Glasses style", &mut mii.glasses_style, 15);
-                    mii_slider(ui, "Glasses color", &mut mii.glasses_color, 7);
-                    mii_slider(ui, "Size", &mut mii.glasses_scale, 15);
-                    mii_slider(ui, "Height", &mut mii.glasses_height, 31);
+                    mii_slider(ui, "Glasses style", &mut mii.glasses_style, 8);
+                    mii_slider(ui, "Glasses color", &mut mii.glasses_color, 5);
+                    mii_slider(ui, "Size", &mut mii.glasses_scale, 7);
+                    mii_slider(ui, "Height", &mut mii.glasses_height, 20);
                 });
                 egui::CollapsingHeader::new("Mole").show(ui, |ui| {
                     ui.checkbox(&mut mii.mole_enabled, "Show mole");
                     ui.add_enabled_ui(mii.mole_enabled, |ui| {
-                        mii_slider(ui, "Size", &mut mii.mole_scale, 15);
-                        mii_slider(ui, "Horizontal position", &mut mii.mole_x, 31);
-                        mii_slider(ui, "Vertical position", &mut mii.mole_y, 31);
+                        mii_slider(ui, "Size", &mut mii.mole_scale, 8);
+                        mii_slider(ui, "Horizontal position", &mut mii.mole_x, 16);
+                        mii_slider(ui, "Vertical position", &mut mii.mole_y, 30);
                     });
                 });
                 ui.separator();
