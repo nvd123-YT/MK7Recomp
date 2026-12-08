@@ -118,29 +118,37 @@ impl HostArchive {
             return 0;
         }
 
-        fn walk(directory: &Path, block_size: u64, used: &mut u64) {
+        fn walk(directory: &Path, block_size: u64) -> (u64, u64) {
             let Ok(entries) = std::fs::read_dir(directory) else {
-                return;
+                return (0, 0);
             };
+            let (mut file_blocks, mut file_count) = (0u64, 0u64);
             for entry in entries.flatten() {
                 let Ok(kind) = entry.file_type() else {
                     continue;
                 };
                 if kind.is_dir() {
-                    *used = used.saturating_add(1);
-                    walk(&entry.path(), block_size, used);
+                    let (nested_blocks, nested_files) = walk(&entry.path(), block_size);
+                    file_blocks = file_blocks.saturating_add(nested_blocks);
+                    file_count = file_count.saturating_add(nested_files);
                 } else if kind.is_file() {
                     let size = entry.metadata().map_or(0, |metadata| metadata.len());
                     let blocks = size.saturating_add(block_size - 1) / block_size;
-                    *used = used.saturating_add(blocks.max(1));
+                    file_blocks = file_blocks.saturating_add(blocks.max(1));
+                    file_count = file_count.saturating_add(1);
                 }
             }
+            (file_blocks, file_count)
         }
 
-        // Quota.dat and the root filesystem metadata each consume a block.
-        let mut used = 2;
-        walk(&self.root, block_size, &mut used);
-        used
+        let (file_blocks, file_count) = walk(&self.root, block_size);
+        // Quota.dat, the icon and root EXSV metadata each consume one block.
+        // The first physical file directory also consumes a block; another is
+        // needed after every 126 files, irrespective of virtual subfolders.
+        let physical_directories = file_count.saturating_add(125) / 126;
+        3u64
+            .saturating_add(physical_directories.max(1))
+            .saturating_add(file_blocks)
     }
 
     fn format_path(&self) -> PathBuf {
@@ -395,8 +403,8 @@ mod tests {
         archive.create_directory("/replay").unwrap();
         archive.create_file("/replay/replayF00.dat", 0x289C).unwrap();
 
-        // Quota + root metadata (2), replay directory (1), ghost file (3).
-        assert_eq!(archive.used_blocks(0x1000), 6);
+        // Quota + icon + root metadata (3), physical directory (1), ghost (3).
+        assert_eq!(archive.used_blocks(0x1000), 7);
         let _ = std::fs::remove_dir_all(base);
     }
 
