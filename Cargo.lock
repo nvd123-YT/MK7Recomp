@@ -5532,6 +5532,7 @@ version = "1.1.4"
 dependencies = [
  "ab_glyph",
  "bitflags 2.13.2",
+ "cc",
  "chrono",
  "env_logger",
  "getrandom 0.3.4",
