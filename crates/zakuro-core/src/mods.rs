@@ -1486,6 +1486,30 @@ mod tests {
     }
 
     #[test]
+    fn bulk_mod_switch_only_changes_launcher_managed_packages() {
+        let data = temp("bulk-mod-switch");
+        let program_id = 0x0004_0000_0003_0800;
+        let root = dir(&data, program_id);
+        let enabled = root.join("Enabled pack");
+        let disabled = root.join("Disabled pack");
+        let manual = root.join("Manual pack");
+        for folder in [&enabled, &disabled, &manual] {
+            std::fs::create_dir_all(folder.join("romfs")).unwrap();
+            std::fs::write(folder.join("romfs/file.bin"), b"test").unwrap();
+        }
+        set_managed_mod_enabled(&data, program_id, "Enabled pack", true).unwrap();
+        set_managed_mod_enabled(&data, program_id, "Disabled pack", false).unwrap();
+
+        assert_eq!(set_all_managed_mods_enabled(&data, program_id, false).unwrap(), 1);
+        assert!(managed_mods(&data, program_id).iter().all(|package| !package.enabled));
+        assert!(!manual.join(LAUNCHER_MANAGED).exists());
+        assert_eq!(set_all_managed_mods_enabled(&data, program_id, true).unwrap(), 2);
+        assert!(managed_mods(&data, program_id).iter().all(|package| package.enabled));
+        assert!(!manual.join(LAUNCHER_ENABLED).exists());
+        let _ = std::fs::remove_dir_all(data);
+    }
+
+    #[test]
     fn gamebanana_ctgp_filter_only_marks_explicit_chpack_or_ctgp7_listings() {
         let chpack = serde_json::json!({
             "_aSubCategory": {"_sName": "Toad"},
