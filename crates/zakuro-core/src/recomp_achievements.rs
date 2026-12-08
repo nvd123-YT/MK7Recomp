@@ -4,6 +4,7 @@
 //! checks. This module reads the game's state and reports named events through the
 //! official RecompAchievements SDK. It has no custom achievement UI or save file.
 
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
 use std::path::Path;
@@ -59,6 +60,8 @@ unsafe extern "C" {
 pub(crate) struct RecompAchievements {
     active: bool,
     user_dir: std::path::PathBuf,
+    pending_launcher_events: BTreeSet<String>,
+    save_state_casual_pending: bool,
     version_checked: bool,
     version_supported: bool,
     save_loaded: bool,
@@ -84,6 +87,8 @@ impl Default for RecompAchievements {
         Self {
             active: false,
             user_dir: std::path::PathBuf::from("user"),
+            pending_launcher_events: BTreeSet::new(),
+            save_state_casual_pending: false,
             version_checked: false,
             version_supported: false,
             save_loaded: false,
@@ -140,6 +145,24 @@ impl RecompAchievements {
         unsafe { rl_ach_frame() };
         // Do not gate detection on the optional launcher connection. The SDK
         // safely ignores its own messages when this is a standalone launch.
+        // Keep events queued if the launcher pipe appears later in the session.
+        if unsafe { rl_ach_connected() } != 0 {
+            if self.save_state_casual_pending {
+                let reason = CString::new("save_state").expect("static reason");
+                unsafe {
+                    rl_ach_casual(reason.as_ptr());
+                    rl_ach_save_loaded();
+                }
+                self.save_loaded = true;
+                self.save_state_casual_pending = false;
+            }
+            let pending = std::mem::take(&mut self.pending_launcher_events);
+            for name in pending {
+                if let Ok(event) = CString::new(name) {
+                    unsafe { rl_ach_event(event.as_ptr()) };
+                }
+            }
+        }
         self.frames_since_start = self.frames_since_start.saturating_add(1);
         if !self.version_checked {
             let Some(version) = read_u32(memory, VERSION_ADDRESS) else {
@@ -179,8 +202,12 @@ impl RecompAchievements {
                 rl_ach_casual(reason.as_ptr());
                 rl_ach_save_loaded();
             }
+            self.save_loaded = true;
+            self.save_state_casual_pending = false;
+        } else {
+            self.save_loaded = false;
+            self.save_state_casual_pending = true;
         }
-        self.save_loaded = true;
         self.reset_latches();
     }
 
@@ -189,7 +216,10 @@ impl RecompAchievements {
             return;
         };
 
-        if !self.save_loaded {
+        if !self.save_loaded
+            && !self.save_state_casual_pending
+            && unsafe { rl_ach_connected() } != 0
+        {
             unsafe { rl_ach_save_loaded() };
             self.save_loaded = true;
         }
@@ -390,8 +420,12 @@ impl RecompAchievements {
     /// Sends the event to RecompLauncher when connected and always records it
     /// in the normal launcher's per-installation achievement file.
     fn emit_event(&mut self, name: &str) {
-        if let Ok(event) = CString::new(name) {
-            unsafe { rl_ach_event(event.as_ptr()) };
+        if unsafe { rl_ach_connected() } != 0 {
+            if let Ok(event) = CString::new(name) {
+                unsafe { rl_ach_event(event.as_ptr()) };
+            }
+        } else {
+            self.pending_launcher_events.insert(name.to_owned());
         }
         if let Err(error) = crate::achievements::record_event(&self.user_dir, name) {
             log::error!("achievements: could not persist event '{name}': {error}");
