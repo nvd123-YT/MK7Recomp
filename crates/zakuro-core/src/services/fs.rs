@@ -650,6 +650,7 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) -> 
                 directories: buffer.get(&mut system.memory, 2),
                 files: buffer.get(&mut system.memory, 3),
                 duplicate_data: buffer.get(&mut system.memory, 6) & 0xFF != 0,
+                icon_size: 0,
             };
             let archive = HostArchive::save_data(&system.services.fs.user_dir, system.kernel.program_id);
             let result = archive.format(info);
@@ -668,6 +669,7 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) -> 
                 directories: buffer.get(&mut system.memory, 5),
                 files: buffer.get(&mut system.memory, 6),
                 duplicate_data: buffer.get(&mut system.memory, 9) & 0xFF != 0,
+                icon_size: 0,
             };
             let path_ptr = buffer.get(&mut system.memory, 11);
             let path = path_bytes(system, path_size, path_ptr);
@@ -753,11 +755,16 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) -> 
             let path: Vec<u8> = (1..4)
                 .flat_map(|i| buffer.get(&mut system.memory, i).to_le_bytes())
                 .collect();
+            let size_limit = read_u64(system, buffer, 7);
             let info = FormatInfo {
-                total_size: 0,
+                // FormatInfo stores bytes in a u32. Saturating the unlimited
+                // u64::MAX sentinel gives this host-backed extdata a safe,
+                // effectively-unlimited quota while retaining real game limits.
+                total_size: size_limit.min(u32::MAX as u64) as u32,
                 directories: buffer.get(&mut system.memory, 5),
                 files: buffer.get(&mut system.memory, 6),
                 duplicate_data: false,
+                icon_size: buffer.get(&mut system.memory, 9),
             };
             let icon_descriptor = buffer.get(&mut system.memory, 10);
             let icon_ptr = buffer.get(&mut system.memory, 11);
@@ -785,6 +792,42 @@ fn user_command(system: &mut System, buffer: &CommandBuffer, header: Header) -> 
                 .ok_or(errors::FS_INVALID_PATH)
                 .and_then(|archive| archive.delete());
             reply_result(system, buffer, command, result);
+            true
+        }
+
+        // GetExtDataBlockSize(info) -> total blocks, free blocks, block size.
+        0x0854 => {
+            let path: Vec<u8> = (1..5)
+                .flat_map(|i| buffer.get(&mut system.memory, i).to_le_bytes())
+                .collect();
+            let result = host_archive_for(system, ARCHIVE_EXTDATA, &path)
+                .filter(|archive| archive.exists())
+                .map(|archive| {
+                    const BLOCK_SIZE: u64 = 0x1000;
+                    // Earlier builds created the extdata directory without
+                    // persisting CreateExtSaveData's size limit. Give those
+                    // existing archives a conservative 16 MiB migration quota.
+                    let stored_limit = archive.format_info().map_or(0, |info| info.total_size) as u64;
+                    let total_bytes = if stored_limit == 0 { 0x0100_0000 } else { stored_limit };
+                    let total_blocks = total_bytes / BLOCK_SIZE;
+                    let used_blocks = archive.used_blocks(BLOCK_SIZE);
+                    let free_blocks = total_blocks.saturating_sub(used_blocks);
+                    [
+                        total_blocks as u32,
+                        (total_blocks >> 32) as u32,
+                        free_blocks as u32,
+                        (free_blocks >> 32) as u32,
+                        BLOCK_SIZE as u32,
+                    ]
+                });
+            match result {
+                Some(values) => buffer.reply(&mut system.memory, command, &values),
+                None => buffer.reply_error(
+                    &mut system.memory,
+                    command,
+                    errors::FS_NOT_FOUND_INVALID_STATE.0,
+                ),
+            }
             true
         }
 

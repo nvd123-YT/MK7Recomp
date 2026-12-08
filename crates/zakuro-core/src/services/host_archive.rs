@@ -12,6 +12,8 @@ pub struct FormatInfo {
     pub directories: u32,
     pub files: u32,
     pub duplicate_data: bool,
+    /// SMDH icon size supplied by CreateExtSaveData, zero for ordinary saves.
+    pub icon_size: u32,
 }
 
 impl FormatInfo {
@@ -21,6 +23,7 @@ impl FormatInfo {
         out[4..8].copy_from_slice(&self.directories.to_le_bytes());
         out[8..12].copy_from_slice(&self.files.to_le_bytes());
         out[12] = self.duplicate_data as u8;
+        out[13..16].copy_from_slice(&self.icon_size.to_le_bytes()[..3]);
         out
     }
 
@@ -31,6 +34,10 @@ impl FormatInfo {
             directories: word(4)?,
             files: word(8)?,
             duplicate_data: *data.get(12)? != 0,
+            icon_size: {
+                let bytes = data.get(13..16)?;
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0])
+            },
         })
     }
 }
@@ -108,6 +115,51 @@ impl HostArchive {
         }
         let data = std::fs::read(self.format_path()).unwrap_or_default();
         Some(FormatInfo::decode(&data).unwrap_or_default())
+    }
+
+    /// Estimates extdata quota usage in allocation blocks. The extdata quota
+    /// reserves blocks for its quota table and filesystem root, then charges
+    /// one block per subdirectory and each file rounded up to a whole block.
+    pub fn used_blocks(&self, block_size: u64) -> u64 {
+        if block_size == 0 || !self.root.is_dir() {
+            return 0;
+        }
+
+        fn walk(directory: &Path, block_size: u64) -> (u64, u64) {
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                return (0, 0);
+            };
+            let (mut file_blocks, mut file_count) = (0u64, 0u64);
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_dir() {
+                    let (nested_blocks, nested_files) = walk(&entry.path(), block_size);
+                    file_blocks = file_blocks.saturating_add(nested_blocks);
+                    file_count = file_count.saturating_add(nested_files);
+                } else if kind.is_file() {
+                    let size = entry.metadata().map_or(0, |metadata| metadata.len());
+                    let blocks = size.saturating_add(block_size - 1) / block_size;
+                    file_blocks = file_blocks.saturating_add(blocks.max(1));
+                    file_count = file_count.saturating_add(1);
+                }
+            }
+            (file_blocks, file_count)
+        }
+
+        let (file_blocks, file_count) = walk(&self.root, block_size);
+        let icon_size = self.format_info().map_or(0, |info| info.icon_size) as u64;
+        let icon_blocks = icon_size.saturating_add(block_size - 1) / block_size;
+        // Quota.dat and the root EXSV metadata each consume one block. The
+        // SMDH icon is a physical subfile whose full size is quota-accounted.
+        // The first physical file directory also consumes a block; another is
+        // needed after every 126 files, irrespective of virtual subfolders.
+        let physical_directories = file_count.saturating_add(125) / 126;
+        2u64
+            .saturating_add(icon_blocks.max(1))
+            .saturating_add(physical_directories.max(1))
+            .saturating_add(file_blocks)
     }
 
     fn format_path(&self) -> PathBuf {
@@ -320,7 +372,7 @@ mod tests {
     fn format_records_its_parameters_and_empties_the_archive() {
         let base = scratch("format");
         let archive = HostArchive::save_data(&base, 1);
-        let info = FormatInfo { total_size: 0x10_0000, directories: 4, files: 8, duplicate_data: true };
+        let info = FormatInfo { total_size: 0x10_0000, directories: 4, files: 8, duplicate_data: true, icon_size: 0 };
         archive.format(info).unwrap();
         archive.create_file("/main", 0x100).unwrap();
         assert_eq!(archive.format_info(), Some(info));
@@ -351,6 +403,19 @@ mod tests {
         assert_eq!(listing, vec![DirectoryEntry { name: "data.bin".into(), is_directory: false, size: 6 }]);
         assert_eq!(archive.delete_directory("/dir", false), Err(errors::FS_DIRECTORY_NOT_EMPTY));
         archive.delete_directory("/dir", true).unwrap();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn extdata_quota_usage_counts_directories_and_rounded_file_blocks() {
+        let base = scratch("quota");
+        let archive = HostArchive::ext_data(&base, 0x308, false);
+        archive.format(FormatInfo { total_size: 0x10_0000, directories: 4, files: 8, duplicate_data: false, icon_size: 0x36C0 }).unwrap();
+        archive.create_directory("/replay").unwrap();
+        archive.create_file("/replay/replayF00.dat", 0x289C).unwrap();
+
+        // Quota + root metadata (2), SMDH icon (4), physical directory (1), ghost (3).
+        assert_eq!(archive.used_blocks(0x1000), 10);
         let _ = std::fs::remove_dir_all(base);
     }
 

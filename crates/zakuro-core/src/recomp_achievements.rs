@@ -4,8 +4,10 @@
 //! checks. This module reads the game's state and reports named events through the
 //! official RecompAchievements SDK. It has no custom achievement UI or save file.
 
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::os::raw::{c_char, c_void};
+use std::path::Path;
 
 use crate::memory::Memory;
 
@@ -57,6 +59,9 @@ unsafe extern "C" {
 /// Runtime-only event de-duplication. Unlocks themselves live in RecompLauncher.
 pub(crate) struct RecompAchievements {
     active: bool,
+    user_dir: std::path::PathBuf,
+    pending_launcher_events: BTreeSet<String>,
+    save_state_casual_pending: bool,
     version_checked: bool,
     version_supported: bool,
     save_loaded: bool,
@@ -81,6 +86,9 @@ impl Default for RecompAchievements {
     fn default() -> Self {
         Self {
             active: false,
+            user_dir: std::path::PathBuf::from("user"),
+            pending_launcher_events: BTreeSet::new(),
+            save_state_casual_pending: false,
             version_checked: false,
             version_supported: false,
             save_loaded: false,
@@ -103,12 +111,14 @@ impl Default for RecompAchievements {
 }
 
 impl RecompAchievements {
-    /// Called once once the title is loaded. The SDK only connects to the local
-    /// RecompLauncher session pipe; it does not make account or server requests.
-    pub(crate) fn start(&mut self, program_id: u64) {
+    /// Called once the title is loaded. The SDK forwards to RecompLauncher when
+    /// present; the same game events are also persisted locally for standalone play.
+    pub(crate) fn start(&mut self, program_id: u64, user_dir: &Path) {
         if program_id != MK7_USA || self.active {
             return;
         }
+
+        self.user_dir = user_dir.to_owned();
 
         let game_id = CString::new("mk7recomp").expect("static game id");
         let version = CString::new(env!("CARGO_PKG_VERSION")).expect("package version");
@@ -133,10 +143,26 @@ impl RecompAchievements {
         }
 
         unsafe { rl_ach_frame() };
-        if unsafe { rl_ach_connected() } == 0 {
-            return;
+        // Do not gate detection on the optional launcher connection. The SDK
+        // safely ignores its own messages when this is a standalone launch.
+        // Keep events queued if the launcher pipe appears later in the session.
+        if unsafe { rl_ach_connected() } != 0 {
+            if self.save_state_casual_pending {
+                let reason = CString::new("save_state").expect("static reason");
+                unsafe {
+                    rl_ach_casual(reason.as_ptr());
+                    rl_ach_save_loaded();
+                }
+                self.save_loaded = true;
+                self.save_state_casual_pending = false;
+            }
+            let pending = std::mem::take(&mut self.pending_launcher_events);
+            for name in pending {
+                if let Ok(event) = CString::new(name) {
+                    unsafe { rl_ach_event(event.as_ptr()) };
+                }
+            }
         }
-
         self.frames_since_start = self.frames_since_start.saturating_add(1);
         if !self.version_checked {
             let Some(version) = read_u32(memory, VERSION_ADDRESS) else {
@@ -164,18 +190,25 @@ impl RecompAchievements {
         self.poll_race(memory);
     }
 
-    /// A loaded save state cannot produce Ranked unlocks. The launcher retains
-    /// achievements but classifies subsequent events as Casual.
+    /// A loaded save state cannot produce Ranked unlocks in RecompLauncher.
+    /// Local standalone progress remains available, but the event latches reset.
     pub(crate) fn state_restored(&mut self) {
-        if self.active && unsafe { rl_ach_connected() } != 0 {
+        if !self.active {
+            return;
+        }
+        if unsafe { rl_ach_connected() } != 0 {
             let reason = CString::new("save_state").expect("static reason");
             unsafe {
                 rl_ach_casual(reason.as_ptr());
                 rl_ach_save_loaded();
             }
             self.save_loaded = true;
-            self.reset_latches();
+            self.save_state_casual_pending = false;
+        } else {
+            self.save_loaded = false;
+            self.save_state_casual_pending = true;
         }
+        self.reset_latches();
     }
 
     fn poll_save(&mut self, memory: &Memory) {
@@ -183,7 +216,10 @@ impl RecompAchievements {
             return;
         };
 
-        if !self.save_loaded {
+        if !self.save_loaded
+            && !self.save_state_casual_pending
+            && unsafe { rl_ach_connected() } != 0
+        {
             unsafe { rl_ach_save_loaded() };
             self.save_loaded = true;
         }
@@ -208,23 +244,23 @@ impl RecompAchievements {
                 all_cups_three_stars &= three_stars;
 
                 if class == 3 && gold && !self.mirror_sent {
-                    emit_event("mirror_mode_cup_won");
+                    self.emit_event("mirror_mode_cup_won");
                     self.mirror_sent = true;
                 }
             }
 
             if cup_gold && !self.cup_sent[cup] {
-                emit_event(CUP_EVENTS[cup]);
+                self.emit_event(CUP_EVENTS[cup]);
                 self.cup_sent[cup] = true;
             }
         }
 
         if all_cups_gold && !self.all_cups_sent {
-            emit_event("all_cups_won_all_cc");
+            self.emit_event("all_cups_won_all_cc");
             self.all_cups_sent = true;
         }
         if all_cups_three_stars && !self.all_stars_sent {
-            emit_event("three_stars_all_cups_all_cc");
+            self.emit_event("three_stars_all_cups_all_cc");
             self.all_stars_sent = true;
         }
 
@@ -233,7 +269,7 @@ impl RecompAchievements {
             let tires = read_u8(memory, save + TIRE_UNLOCKS_OFFSET).unwrap_or(0);
             let gliders = read_u8(memory, save + GLIDER_UNLOCKS_OFFSET).unwrap_or(0);
             if (tires | gliders) & (1 << 6) != 0 {
-                emit_event("golden_tires_or_gold_glider_unlocked");
+                self.emit_event("golden_tires_or_gold_glider_unlocked");
                 self.gold_part_sent = true;
             }
         }
@@ -269,7 +305,7 @@ impl RecompAchievements {
             (2usize, 32usize, "thirty_two_staff_ghosts_beaten"),
         ] {
             if beaten_experts >= threshold && !self.ghost_sent[index] {
-                emit_event(event);
+                self.emit_event(event);
                 self.ghost_sent[index] = true;
             }
         }
@@ -294,26 +330,26 @@ impl RecompAchievements {
         }
 
         if new_goal && race.detail == 0 && race.rule <= 3 {
-            emit_event("race_completed");
+            self.emit_event("race_completed");
 
             if race.rank == 1 && race.rule == 3 {
                 match race.race_type {
-                    1 => emit_event("balloon_battle_won"),
-                    0 => emit_event("coin_runners_battle_won"),
+                    1 => self.emit_event("balloon_battle_won"),
+                    0 => self.emit_event("coin_runners_battle_won"),
                     _ => {}
                 }
             }
 
             if race.rank == 1 && race.rule == 0 && race.detail == 0 {
                 match (race.course, race.driver) {
-                    (4, 14) => emit_event("toad_circuit_toad_gp_win"),
-                    (11 | 29, 0) => emit_event("bowsers_castle_or_gba_bowser_castle_1_bowser_gp_win"),
-                    (28, 4) => emit_event("koopa_troopa_beach_koopa_troopa_gp_win"),
-                    (23, 15) => emit_event("waluigi_pinball_wario_gp_win"),
-                    (26 | 20, 6) => emit_event("luigi_raceway_or_luigis_mansion_luigi_gp_win"),
-                    (7 | 22, 2) => emit_event("dk_jungle_or_ds_dk_pass_donkey_kong_gp_win"),
-                    (10, 12) => emit_event("rosalinas_ice_world_rosalina_gp_win"),
-                    (5, 13) => emit_event("shy_guy_bazaar_shy_guy_gp_win"),
+                    (4, 14) => self.emit_event("toad_circuit_toad_gp_win"),
+                    (11 | 29, 0) => self.emit_event("bowsers_castle_or_gba_bowser_castle_1_bowser_gp_win"),
+                    (28, 4) => self.emit_event("koopa_troopa_beach_koopa_troopa_gp_win"),
+                    (23, 15) => self.emit_event("waluigi_pinball_wario_gp_win"),
+                    (26 | 20, 6) => self.emit_event("luigi_raceway_or_luigis_mansion_luigi_gp_win"),
+                    (7 | 22, 2) => self.emit_event("dk_jungle_or_ds_dk_pass_donkey_kong_gp_win"),
+                    (10, 12) => self.emit_event("rosalinas_ice_world_rosalina_gp_win"),
+                    (5, 13) => self.emit_event("shy_guy_bazaar_shy_guy_gp_win"),
                     _ => {}
                 }
             }
@@ -324,7 +360,7 @@ impl RecompAchievements {
             if mushroom_bounce && !self.previous_mushroom_bounce {
                 self.mushroom_bounces = self.mushroom_bounces.saturating_add(1);
                 if self.mushroom_bounces >= 10 && !self.mushroom_bounces_sent {
-                    emit_event("wii_mushroom_gorge_mushroom_bounces_10");
+                    self.emit_event("wii_mushroom_gorge_mushroom_bounces_10");
                     self.mushroom_bounces_sent = true;
                 }
             }
@@ -336,7 +372,7 @@ impl RecompAchievements {
 
         let lakitu = race.status_flags & 0x20 != 0;
         if race.state == 2 && matches!(race.course, 13 | 31) && lakitu && !self.previous_lakitu {
-            emit_event("rainbow_road_or_snes_rainbow_road_fall");
+            self.emit_event("rainbow_road_or_snes_rainbow_road_fall");
         }
         self.previous_lakitu = lakitu;
 
@@ -346,7 +382,7 @@ impl RecompAchievements {
             && (race.status_flags & 0x0003_0000 != 0 || race.hit_reaction.is_some_and(|value| value != 0x12))
             && train_is_nearby(memory, race.object_director, race.vehicle)
         {
-            emit_event("kalimari_desert_train_hit");
+            self.emit_event("kalimari_desert_train_hit");
             self.train_hit_sent = true;
         }
 
@@ -370,7 +406,7 @@ impl RecompAchievements {
                 let item = read_u32(memory, vehicle.saturating_add(0x117C)).unwrap_or(u32::MAX);
                 let hit_by = read_u32(memory, vehicle.saturating_add(0x1180)).unwrap_or(u32::MAX);
                 if player_item_hit(self.item_hit_reactions[kart], reaction, item, hit_by) {
-                    emit_event("opponent_hit_with_item");
+                    self.emit_event("opponent_hit_with_item");
                 }
                 self.item_hit_reactions[kart] = reaction;
             }
@@ -379,6 +415,21 @@ impl RecompAchievements {
         }
 
         self.previous_state = Some(race.state);
+    }
+
+    /// Sends the event to RecompLauncher when connected and always records it
+    /// in the normal launcher's per-installation achievement file.
+    fn emit_event(&mut self, name: &str) {
+        if unsafe { rl_ach_connected() } != 0 {
+            if let Ok(event) = CString::new(name) {
+                unsafe { rl_ach_event(event.as_ptr()) };
+            }
+        } else {
+            self.pending_launcher_events.insert(name.to_owned());
+        }
+        if let Err(error) = crate::achievements::record_event(&self.user_dir, name) {
+            log::error!("achievements: could not persist event '{name}': {error}");
+        }
     }
 
     fn reset_latches(&mut self) {
@@ -406,11 +457,6 @@ impl Drop for RecompAchievements {
     }
 }
 
-fn emit_event(name: &str) {
-    if let Ok(name) = CString::new(name) {
-        unsafe { rl_ach_event(name.as_ptr()) };
-    }
-}
 
 fn save_data(memory: &Memory) -> Option<u32> {
     let pointer = read_u32(memory, SAVE_POINTER_ADDRESS)?;

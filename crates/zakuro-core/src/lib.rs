@@ -17,6 +17,7 @@ pub mod mods;
 pub mod plugin_3gx;
 pub mod plugin_3gx_loader;
 pub mod replay;
+pub mod achievements;
 mod recomp_achievements;
 pub mod network_identity;
 pub mod nand_import;

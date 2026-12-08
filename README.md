@@ -1,3 +1,11 @@
+## Version 1.1.5 changes
+
+- Fixes the extdata quota path used by Mario Kart 7 Time Trial ghost storage: CreateExtSaveData now retains its size limit and SMDH icon size, and GetExtDataBlockSize reports total/free 4 KiB blocks with the documented physical-directory allocation model. Existing extdata created by earlier builds receives a conservative migration quota.
+- Adds regression coverage for extdata block accounting, including a 0x36C0-byte SMDH icon, the `replay/` directory and a full-size Mario Kart 7 ghost file.
+- Persists the same 30 RecompAchievements events locally for normal standalone launches, while continuing to forward events to RecompLauncher when connected.
+- Adds an Achievements window to the desktop launcher library and in-game pause menu, using the root `recomp-achievements.json` catalog as the single source of truth.
+- Bumps the Rust workspace to version 1.1.5.
+
 ## Version 1.1.4 changes
 
 - Integrates the official RecompAchievements SDK and the 30-entry event achievement list. The game emits progress events; RecompLauncher retains unlock persistence and account syncing.
