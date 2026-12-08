@@ -138,22 +138,6 @@ packaging/macos-app.sh target/release/mario-kart-7 1.1.1 mario-kart-7-macos-arm6
 
 For a normal user, the prebuilt packages on the Releases page are the easiest option.
 
-## GitHub Actions and releases
-
-- **CI** runs on pushes and pull requests. It builds and tests the Rust workspace on Windows, macOS, and Linux. It also keeps a Windows executable as a temporary Actions artifact. Main-branch pushes run this CI without launching duplicate package builds.
-- **macOS Test Build** runs for pull requests or when started manually from Actions. The normal CI matrix already builds and tests the macOS target on main pushes.
-- **Release** is manual-only. Run **Actions → Mario Kart 7 Recompiled Release**, enter the release tag (for example `v1.1.4`), leave `build_ref` as `main`, and set `publish` to `true` to build all four desktop packages and publish the GitHub Release. Main pushes and tag creation do not start release builds automatically.
-- For a non-publishing branch test, enter the branch name (such as `main`) in `tag` and set `publish` to `false`.
-
-### Creating version 1.1.4 on GitHub
-
-1. Open the repository and select **Releases → Draft a new release**.
-2. In **Choose a tag**, type `v1.1.4`, then select **Create new tag: v1.1.4**.
-3. Set **Target** to `main` so the release tag points to the current 1.1.4 implementation.
-4. Select **Save draft** to create the tag. Creating the tag does not start the release workflow. Open **Actions → Mario Kart 7 Recompiled Release**, choose **Run workflow** on `main`, enter the release tag (`v1.1.4`), leave `build_ref` as `main`, and set `publish` to `true`. The workflow builds all four packages from `main`, moves the tag to that exact tested commit, and publishes the GitHub Release after every build succeeds.
-
-The Rust workspace version is `1.1.4`. The matching release tag is `v1.1.4`; leave all previous version tags unchanged.
-
 ## Attribution and legal notes
 
 This project is an unofficial, game-specific fork of [fearkov/zakuro](https://github.com/fearkov/zakuro) and uses [fearkov/3dsrecomp](https://github.com/fearkov/3dsrecomp). The original Zakuro project and the existing MIT-licensed portions retain their original notices in [LICENSE-MIT](LICENSE-MIT). The project is now distributed under GPL-3.0-or-later to permit integration of GPL-compatible 3DS runtime components; see [LICENSE](LICENSE).
