@@ -331,7 +331,7 @@ mod tests {
             (profile.eye_scale as u32, 4), (profile.eye_aspect as u32, 3),
             (profile.eye_rotation as u32, 5), (profile.eye_spacing as u32, 4),
             (profile.eye_height as u32, 5),
-        ]).to_be_bytes();
+        ]).to_le_bytes();
         assert_eq!(&bytes[0x34..0x38], &expected_eyes);
         assert_eq!(bytes[0x18..0x1A], (pack(&[(1, 1), (8, 4), (22, 5), (5, 4), (1, 1)]) as u16).to_le_bytes());
         let name: Vec<u16> = bytes[0x1A..0x2E].as_chunks::<2>().0.iter().map(|&unit| u16::from_le_bytes(unit)).collect();
