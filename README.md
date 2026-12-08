@@ -45,50 +45,6 @@ The desktop importer now contains a local extraction path for a single `NAND.zip
 
 Separately, the optional MK7Recomp Network service is planned to provide native account-only matchmaking without requiring Pretendo credentials. Initial per-install identity storage is implemented, but the independent account/NEX/matchmaking service and full two-client race path are not yet available. See [the network architecture and milestone tracker](docs/mk7recomp-network.md).
 
-## Version 1.0.7 changes
-
-- Adds independent audio options to mute music while keeping sound effects, or mute supported embedded BCWAV sound effects while keeping streamed BCSTM music. Both options are off by default.
-
-## Version 1.0.6 changes
-
-- Adds timestamped backups of replaced save-state slots, automatically retaining the newest ten backups per slot.
-- Adds one-click restoration of the newest backup; the current running state is backed up first, so restoration can be undone.
-- Adds F6/F7 save-slot cycling, F5/F8 quick save/load, F2 mute toggle, and F3 FPS-counter toggle.
-- Adds pause-menu shortcuts to browse save files and their recovery backups.
-
-## Version 1.0.5 changes
-
-- Fixes strided GPU texture copies used by in-game display surfaces, resolving the corrupted/misaligned in-game displays seen in affected courses.
-- Adds regression coverage for differing source/destination strides and contiguous-to-strided transfers.
-
-## Version 1.0.4 changes
-
-- Routes NCCH ExeFS requests for an installed update to that update's own `.code` content, while NCCH Code continues to expose the runtime-mapped update and modded executable image.
-
-- Returns decompressed executable bytes for NCCH Code archive requests, matching the image mapped into game memory and avoiding checksum mismatches on compressed `.code` files.
-- Disables speculative vertex-shading look-ahead by default on macOS, preventing stale prefetches when a draw reads vertex data produced by an earlier GPU draw. Set `ZAKURO_SHADE_AHEAD=1` to opt back in; the Vulkan rasterizer remains enabled.
-
-## Version 1.0.3 changes
-
-- Keeps encrypted or damaged Mario Kart 7 CIA dumps visible in the library with an explanatory warning instead of silently hiding them.
-
-## Version 1.0.2 changes
-
-- Adds RecompLauncher setup and direct game launching on Windows, Linux and macOS, with the manifest shipped in every release package.
-- Adds `--game <path>` while keeping positional game paths, plus windowless `--prepare` and borderless `--fullscreen` support.
-- Adds launcher-editable graphics, display, emulation and sound settings, with Big Picture mode starting fullscreen.
-- Declares game save archives, extra data, system saves, save states, cheats and launcher settings for RecompLauncher backups and cloud saves.
-- Uses a lower 2× default 3D rendering resolution to reduce GPU load; higher resolutions remain available.
-
-## Version 1.0.1 changes
-
-- Adds a 3GX startup loader with checked plugin parsing, title and compatibility checks, plugin executable/heap mapping, ARM bootloader handoff, and cleanup when the game exits.
-- Implements plg:ldr service commands used by normal plugin loading and discovers Luma and CTGP-7 plugin paths from the emulated SD card.
-- Adds GSP framebuffer address translation for the 3GX plugin framebuffer range.
-- Adds CSND PCM8, PCM16, and IMA-ADPCM playback, command-list handling, and service-session resource cleanup.
-- Preserves compatibility with 1.0.0 save-state data.
-- CTGP-7 support is experimental and may or may not work. PSG/noise synthesis, CSND capture DMA, and external SetLoadExeParam injection are not implemented; the loader currently requires an embedded executable-check function.
-
 ## Regional update data and CTGP-7
 
 Place an update `.cia` beside its matching base-game dump in the same library folder. The launcher recognizes update title IDs in the `0004000E` namespace by their regional suffix, attaches the update to the matching base game, and selects the highest installed update version. The CTGP-7 v1.2 update title IDs are:
