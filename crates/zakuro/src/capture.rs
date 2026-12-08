@@ -140,6 +140,9 @@ impl Capture {
         Ok(Capture { output, work, frames, audio: Some(audio), audio_bytes: 0, frame_count: 0, finished: false })
     }
 
+    /// destination path that will be written when this capture is finalized.
+    pub fn output_path(&self) -> &Path { &self.output }
+
     /// elapsed media time, rather than wall time, so pausing does not make the timer drift.
     pub fn elapsed(&self) -> Duration {
         Duration::from_secs_f64(
