@@ -48,6 +48,8 @@ pub struct GameBananaMod {
     pub name: String,
     pub author: String,
     pub category: String,
+    /// True only when the GameBanana title or category explicitly identifies CTGP-7/Chpack.
+    pub requires_ctgp7: bool,
     pub thumbnail_url: Option<String>,
     pub profile_url: String,
 }
@@ -563,6 +565,32 @@ pub fn fetch_gamebanana_thumbnail(url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Whether GameBanana explicitly marks a listing as CTGP-7/Chpack-specific.
+fn gamebanana_category_requires_ctgp7(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Array(values) => values.iter().any(gamebanana_category_requires_ctgp7),
+        serde_json::Value::Object(object) => {
+            let marked = object.get("_sName")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|name| {
+                    let name = name.trim().to_ascii_lowercase();
+                    name == "chpack" || name.contains("ctgp-7") || name.contains("ctgp7")
+                        || name.contains("character packs")
+                });
+            marked || object.values().any(gamebanana_category_requires_ctgp7)
+        }
+        _ => false,
+    }
+}
+
+fn gamebanana_mod_requires_ctgp7(name: &str, record: &serde_json::Value) -> bool {
+    let name = name.to_ascii_lowercase();
+    let title_marked = ["ctgp-7", "ctgp7", "chpack"].iter().any(|marker| name.contains(marker));
+    ["_aSubCategory", "_aCategory", "_aRootCategory"].iter().any(|key| {
+        record.get(*key).is_some_and(gamebanana_category_requires_ctgp7)
+    }) || title_marked
+}
+
 /// Browse or search every public Mod submission for Mario Kart 7.
 /// Category filtering is optional; with no category selected this is the full game hub.
 pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -> Result<GameBananaModFeed, String> {
@@ -634,6 +662,7 @@ pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -
             .filter(|url| url.starts_with("https://gamebanana.com/"))
             .map(str::to_owned)
             .unwrap_or_else(|| format!("https://gamebanana.com/mods/{id}"));
+        let requires_ctgp7 = gamebanana_mod_requires_ctgp7(&name, record);
         let thumbnail_url = record.get("_aPreviewMedia")
             .and_then(|media| media.get("_aImages"))
             .and_then(serde_json::Value::as_array)
@@ -646,7 +675,7 @@ pub fn search_gamebanana_mods(query: &str, category: Option<u64>, page: usize) -
                 let url = format!("{}/{}", base.trim_end_matches('/'), file.trim_start_matches('/'));
                 url.starts_with("https://").then_some(url)
             });
-        items.push(GameBananaMod { id, name, author, category: category_name, thumbnail_url, profile_url });
+        items.push(GameBananaMod { id, name, author, category: category_name, requires_ctgp7, thumbnail_url, profile_url });
     }
     Ok(GameBananaModFeed { items, total_count, per_page, page })
 }
@@ -933,7 +962,17 @@ pub fn set_managed_mod_enabled(data_dir: &Path, program_id: u64, folder: &str, e
     Ok(())
 }
 
-
+/// Switch every launcher-managed package for a title on or off. Manual packages are untouched.
+pub fn set_all_managed_mods_enabled(data_dir: &Path, program_id: u64, enabled: bool) -> Result<usize, String> {
+    let packages = managed_mods(data_dir, program_id);
+    let mut changed = 0;
+    for package in packages.iter().filter(|package| package.enabled != enabled) {
+        set_managed_mod_enabled(data_dir, program_id, &package.folder, enabled)
+            .map_err(|error| format!("Could not {} {}: {error}", if enabled { "enable" } else { "disable" }, package.folder))?;
+        changed += 1;
+    }
+    Ok(changed)
+}
 
 /// Install a ZIP containing exactly one LayeredFS package. Archives with several independent
 /// package roots are rejected instead of silently selecting the wrong region or variant.
@@ -1447,6 +1486,23 @@ mod tests {
     }
 
     #[test]
+    fn gamebanana_ctgp_filter_only_marks_explicit_chpack_or_ctgp7_listings() {
+        let chpack = serde_json::json!({
+            "_aSubCategory": {"_sName": "Toad"},
+            "_aCategory": {"_sName": "Chpack"},
+            "_aRootCategory": {"_sName": "Skins"}
+        });
+        let ordinary_skin = serde_json::json!({
+            "_aSubCategory": {"_sName": "Custom Characters"},
+            "_aCategory": {"_sName": "Skins"},
+            "_aRootCategory": {"_sName": "Mods"}
+        });
+        assert!(gamebanana_mod_requires_ctgp7("Toad", &chpack));
+        assert!(gamebanana_mod_requires_ctgp7("Fuwawa for CTGP-7", &ordinary_skin));
+        assert!(!gamebanana_mod_requires_ctgp7("Custom HUD", &ordinary_skin));
+    }
+
+    #[test]
     fn ctgp_character_pack_manager_installs_lists_and_removes_chpacks() {
         use std::io::Write;
         let data = temp("ctgp-chpacks");
@@ -1661,6 +1717,34 @@ mod tests {
         assert!(set_managed_mod_enabled(&data, id, "NUL.txt", true).is_err());
         std::fs::remove_dir_all(data).unwrap();
         std::fs::remove_dir_all(source).unwrap();
+    }
+
+    #[test]
+    fn bulk_mod_switch_only_changes_launcher_managed_packages() {
+        let data = temp("bulk-mod-switch");
+        let id = 0x0004_0000_0003_0800;
+        let source_a = temp("bulk-mod-source-a");
+        let source_b = temp("bulk-mod-source-b");
+        for source in [&source_a, &source_b] {
+            std::fs::create_dir_all(source.join("romfs/Data")).unwrap();
+            std::fs::write(source.join("romfs/Data/model.bin"), b"model").unwrap();
+        }
+        install_managed_mod(&data, id, &source_a).unwrap();
+        install_managed_mod(&data, id, &source_b).unwrap();
+        let manual = dir(&data, id);
+        std::fs::create_dir_all(manual.join("romfs/Data")).unwrap();
+        std::fs::write(manual.join("romfs/Data/manual.bin"), b"manual").unwrap();
+
+        assert_eq!(set_all_managed_mods_enabled(&data, id, false).unwrap(), 2);
+        assert!(managed_mods(&data, id).iter().all(|package| !package.enabled));
+        assert_eq!(set_all_managed_mods_enabled(&data, id, false).unwrap(), 0);
+        assert_eq!(set_all_managed_mods_enabled(&data, id, true).unwrap(), 2);
+        assert!(managed_mods(&data, id).iter().all(|package| package.enabled));
+        assert!(manual.join("romfs/Data/manual.bin").is_file());
+
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(source_a).unwrap();
+        std::fs::remove_dir_all(source_b).unwrap();
     }
 
     #[test]

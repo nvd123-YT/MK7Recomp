@@ -80,6 +80,10 @@ pub enum Action {
     InstallManagedModArchive(u64),
     /// switch one independent LayeredFS package.
     ToggleManagedMod(u64, String, bool),
+    /// switch all launcher-managed LayeredFS packages for one title.
+    SetAllManagedModsEnabled(u64, bool),
+    /// pin or unpin a game in the library.
+    ToggleFavorite(u64, bool),
     /// remove one package installed by the in-app mod manager.
     RemoveManagedMod(u64, String),
     /// install a .chpack file or ZIP of CTGP-7 character packs.
@@ -208,6 +212,11 @@ pub struct Menus {
     pub gamebanana_category: Option<u64>,
     /// local filter for LayeredFS packages.
     pub managed_mod_search: String,
+    /// exclude GameBanana listings explicitly tagged CTGP-7/Chpack-specific.
+    pub gamebanana_no_ctgp_only: bool,
+    /// library search and favorites filter.
+    pub library_search: String,
+    pub library_favorites_only: bool,
     /// Downloaded GameBanana thumbnail textures and in-flight image decoders.
     gamebanana_thumbnail_textures: HashMap<u64, egui::TextureHandle>,
     gamebanana_thumbnail_loading: HashMap<u64, Receiver<Result<egui::ColorImage, String>>>,
@@ -396,6 +405,12 @@ impl Menus {
                     if ui.button("Recordings").clicked() {
                         self.recordings_open = true;
                     }
+                    if ui.button("Clips").on_hover_text("Open saved MP4 gameplay clips.").clicked() {
+                        actions.push(Action::OpenClipsFolder);
+                    }
+                    if ui.button("Screenshots").on_hover_text("Open saved two-screen PNG screenshots.").clicked() {
+                        actions.push(Action::OpenScreenshotsFolder);
+                    }
                     if ui.add_enabled(settings.games.is_some(), egui::Button::new("Refresh")).clicked() {
                         actions.push(Action::Rescan);
                     }
@@ -452,8 +467,33 @@ impl Menus {
                 ui.label("No .3ds, .cci, .cxi or .cia files in that folder.");
                 return;
             }
+            ui.horizontal_wrapped(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.library_search)
+                    .hint_text("Search games by title, publisher or title ID")
+                    .desired_width(280.0));
+                ui.checkbox(&mut self.library_favorites_only, "Favorites only");
+                if ui.small_button("Clear").clicked() {
+                    self.library_search.clear();
+                    self.library_favorites_only = false;
+                }
+            });
+            let search = self.library_search.trim().to_ascii_lowercase();
+            let visible_games: Vec<&Game> = library.games.iter().filter(|game| {
+                let matches_search = search.is_empty()
+                    || game.name.to_ascii_lowercase().contains(&search)
+                    || game.publisher.to_ascii_lowercase().contains(&search)
+                    || format!("{:016x}", game.program_id).contains(&search)
+                    || game.path.to_string_lossy().to_ascii_lowercase().contains(&search);
+                let is_favorite = settings.favorite_games.contains(&game.program_id);
+                matches_search && (!self.library_favorites_only || is_favorite)
+            }).collect();
+            ui.label(RichText::new(format!("Showing {} of {} game(s)", visible_games.len(), library.games.len())).weak().small());
+            if visible_games.is_empty() {
+                ui.label(RichText::new("No games match this search or favorites filter.").weak());
+                return;
+            }
             egui::ScrollArea::vertical().show(ui, |ui| {
-                for game in &library.games {
+                for game in visible_games {
                     let job = jobs.iter().find(|job| job.program_id == game.program_id);
                     // over a picture, each game gets a backing to keep it
                     // readable
@@ -479,7 +519,16 @@ impl Menus {
                                 }
                             }
                             ui.vertical(|ui| {
-                                ui.label(RichText::new(&game.name).strong().size(16.0));
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&game.name).strong().size(16.0));
+                                    let is_favorite = settings.favorite_games.contains(&game.program_id);
+                                    if ui.small_button(if is_favorite { "★" } else { "☆" })
+                                        .on_hover_text(if is_favorite { "Remove from favorites" } else { "Add to favorites" })
+                                        .clicked()
+                                    {
+                                        actions.push(Action::ToggleFavorite(game.program_id, !is_favorite));
+                                    }
+                                });
                                 if !game.publisher.is_empty() {
                                     ui.label(&game.publisher);
                                 }
@@ -815,6 +864,9 @@ impl Menus {
                     }
                     if ui.button("Open MP4 clips").clicked() {
                         actions.push(Action::OpenClipsFolder);
+                    }
+                    if ui.button("Open screenshots").clicked() {
+                        actions.push(Action::OpenScreenshotsFolder);
                     }
                     if ui.add_enabled(game_available && !recording_active, egui::Button::new("Import / play…")).clicked() {
                         actions.push(Action::PickRecording);
@@ -1364,6 +1416,20 @@ impl Menus {
                                 self.managed_mod_search.clear();
                             }
                         });
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.add_enabled(installed.iter().any(|package| !package.enabled), egui::Button::new("Enable all"))
+                                .on_hover_text("Enable every launcher-managed package. Manual files are not changed.")
+                                .clicked()
+                            {
+                                actions.push(Action::SetAllManagedModsEnabled(program_id, true));
+                            }
+                            if ui.add_enabled(installed.iter().any(|package| package.enabled), egui::Button::new("Disable all"))
+                                .on_hover_text("Disable every launcher-managed package. Manual files are not changed.")
+                                .clicked()
+                            {
+                                actions.push(Action::SetAllManagedModsEnabled(program_id, false));
+                            }
+                        });
                         let search = self.managed_mod_search.trim().to_lowercase();
                         let mut visible_mods = 0usize;
                         for package in installed {
@@ -1453,6 +1519,11 @@ impl Menus {
                                 actions.push(Action::SearchGameBananaMods(self.gamebanana_search.trim().to_owned(), self.gamebanana_category, 1));
                             }
                         });
+                        ui.checkbox(&mut self.gamebanana_no_ctgp_only, "Only show mods not marked CTGP-7 / Chpack")
+                            .on_hover_text("Hides listings whose title or GameBanana category explicitly identifies CTGP-7 or Chpack content. Unmarked downloads can still have their own requirements; check each mod's instructions.");
+                        let visible_gamebanana: Vec<_> = gamebanana.iter()
+                            .filter(|entry| !self.gamebanana_no_ctgp_only || !entry.requires_ctgp7)
+                            .collect();
                         ui.horizontal_wrapped(|ui| {
                             let pages = gamebanana_total.div_ceil(gamebanana_per_page.max(1)).max(1);
                             ui.label(RichText::new(format!("{} submissions · page {gamebanana_page}/{pages}", gamebanana_total)).weak());
@@ -1470,11 +1541,15 @@ impl Menus {
                         if let Some(error) = gamebanana_error {
                             ui.colored_label(Color32::LIGHT_RED, error);
                         }
-                        if gamebanana.is_empty() && !gamebanana_loading && gamebanana_error.is_none() {
-                            ui.label(RichText::new("No submissions on this page. Try another category or clear the search.").weak().small());
+                        if visible_gamebanana.is_empty() && !gamebanana_loading && gamebanana_error.is_none() {
+                            ui.label(RichText::new(if self.gamebanana_no_ctgp_only {
+                                "No listings on this page match the no-CTGP-7 filter. Try another page or category."
+                            } else {
+                                "No submissions on this page. Try another category or clear the search."
+                            }).weak().small());
                         }
 
-                        for entry in gamebanana {
+                        for entry in visible_gamebanana {
                             let is_installed = installed_gamebanana_ids.contains(&entry.id);
                             egui::Frame::group(ui.style()).inner_margin(9.0).show(ui, |ui| {
                                 ui.set_width(ui.available_width());
@@ -1495,6 +1570,9 @@ impl Menus {
                                     ui.vertical(|ui| {
                                         ui.label(RichText::new(&entry.name).strong());
                                         ui.label(RichText::new(format!("{} · {}", entry.category, entry.author)).weak().small());
+                                        if entry.requires_ctgp7 {
+                                            ui.label(RichText::new("CTGP-7 / Chpack listing").color(Color32::YELLOW).small());
+                                        }
                                         if ui.small_button("Open GameBanana page ↗").clicked() {
                                             actions.push(Action::OpenGameBanana(entry.profile_url.clone()));
                                         }
@@ -1524,7 +1602,7 @@ impl Menus {
 
                         ui.separator();
                         ui.heading(format!("CTGP-7 character packs · {} installed", chpacks.len()));
-                        ui.label(RichText::new("Local .chpack files used by CTGP-7 live in user/sdmc/CTGP-7/MyStuff/Characters. CTGP-7 and its 3GX plugin must already be installed and enabled.").weak().small());
+                        ui.label(RichText::new("Local .chpack files used by CTGP-7 live in user/sdmc/CTGP-7/MyStuff/Characters. Installing packs never enables 3GX loading; enable it manually only when you want to test CTGP-7.").weak().small());
                         if !ctgp_plugin_available {
                             ui.colored_label(Color32::YELLOW, "CTGP-7.3gx was not found in the application's SD-card data folder. The .chpack files can be stored here, but CTGP-7 cannot load the custom characters until its plugin/resources are installed.");
                         } else if !plugins_enabled {
