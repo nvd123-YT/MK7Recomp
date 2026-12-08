@@ -398,6 +398,11 @@ impl System {
 
     // -- the run loop -------------------------------------------------------
 
+    /// Takes newly unlocked standalone achievements for the desktop frontend.
+    pub fn take_achievement_notifications(&mut self) -> Vec<achievements::Achievement> {
+        self.achievements.take_notifications()
+    }
+
     /// runs one frame's worth of emulation.
     pub fn run_frame(&mut self) -> FrameOutcome {
         // Complete host connectivity and NASC requests while the guest
