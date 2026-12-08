@@ -139,6 +139,8 @@ pub enum Action {
 pub struct Menus {
     /// the menu over a running game.
     pub menu_open: bool,
+    /// whether the shared 30-entry achievement catalog is being shown.
+    pub achievements_open: bool,
     /// the cheats window, and the cheat being written in it.
     pub cheats_open: bool,
     cheat_name: String,
@@ -328,6 +330,9 @@ impl Menus {
                     }
                     if ui.button("Multiplayer").clicked() {
                         self.multiplayer_open = true;
+                    }
+                    if ui.button("Achievements").clicked() {
+                        self.achievements_open = true;
                     }
                     if ui.add_enabled(settings.games.is_some(), egui::Button::new("Refresh")).clicked() {
                         actions.push(Action::Rescan);
@@ -625,6 +630,9 @@ impl Menus {
                 if let Some(program_id) = program_id.filter(|_| wide(ui, "Settings for this game")) {
                     self.game_settings = Some((program_id, name.to_owned()));
                 }
+                if wide(ui, "Achievements") {
+                    self.achievements_open = true;
+                }
                 if wide(ui, "Cheats") {
                     self.cheats_open = true;
                 }
@@ -661,6 +669,56 @@ impl Menus {
 
     /// the cheats window over a game, when open, its cheats by name, whether
     /// each is on, and their notes.
+    /// the shared RecompAchievements catalog and this installation's locally
+    /// persisted unlock progress, available in standalone and RecompLauncher runs.
+    pub fn achievements(
+        &mut self,
+        ctx: &egui::Context,
+        achievements: &[zakuro_core::achievements::Achievement],
+    ) {
+        let mut open = self.achievements_open;
+        egui::Window::new("Mario Kart 7 Achievements")
+            .open(&mut open)
+            .default_width(440.0)
+            .default_height(560.0)
+            .show(ctx, |ui| {
+                let unlocked = achievements.iter().filter(|item| item.unlocked).count();
+                let earned_points: u32 = achievements
+                    .iter()
+                    .filter(|item| item.unlocked)
+                    .map(|item| item.points)
+                    .sum();
+                let total_points: u32 = achievements.iter().map(|item| item.points).sum();
+                ui.label(RichText::new(format!(
+                    "Unlocked {unlocked}/{}  ·  {earned_points}/{total_points} points",
+                    achievements.len()
+                )).strong());
+                ui.separator();
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for item in achievements {
+                        ui.horizontal_top(|ui| {
+                            let status = if item.unlocked { "✓" } else { "○" };
+                            let color = if item.unlocked {
+                                ui.visuals().hyperlink_color
+                            } else {
+                                ui.visuals().weak_text_color()
+                            };
+                            ui.label(RichText::new(status).color(color).strong());
+                            ui.vertical(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&item.title).strong());
+                                    ui.label(RichText::new(format!("{} pts", item.points)).weak().small());
+                                });
+                                ui.label(RichText::new(&item.description).weak());
+                            });
+                        });
+                        ui.separator();
+                    }
+                });
+            });
+        self.achievements_open = open;
+    }
+
     pub fn cheats(&mut self, ctx: &egui::Context, cheats: &[(String, bool, String, bool)]) -> Vec<Action> {
         let mut actions = Vec::new();
         let mut open = self.cheats_open;
