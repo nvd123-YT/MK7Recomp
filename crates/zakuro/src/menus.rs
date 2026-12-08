@@ -778,7 +778,7 @@ impl Menus {
                     if ui.button("Open folder").clicked() {
                         actions.push(Action::OpenRecordings);
                     }
-                    if ui.button("Import / play…").add_enabled(game_available && !recording_active, egui::Sense::click()).clicked() {
+                    if ui.add_enabled(game_available && !recording_active, egui::Button::new("Import / play…")).clicked() {
                         actions.push(Action::PickRecording);
                     }
                 });
