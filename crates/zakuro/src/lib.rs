@@ -1033,6 +1033,29 @@ impl App {
         }
     }
 
+
+    /// removes only an inactive .zkr/.txt recording inside the app-owned replay folder.
+    fn delete_recording(&mut self, path: &Path) -> Result<(), String> {
+        let data_dir = self.data_dir.as_ref()
+            .ok_or_else(|| "The application data folder isn't available on this system.".to_owned())?;
+        if self.game.as_ref().is_some_and(|game| {
+            game.recording_path.as_deref() == Some(path) || game.replay_path.as_deref() == Some(path)
+        }) {
+            return Err("Stop the active input recording or replay before deleting its file.".into());
+        }
+        let folder = data_dir.join("replays").canonicalize()
+            .map_err(|error| format!("Could not locate the recordings folder: {error}"))?;
+        let selected = path.canonicalize()
+            .map_err(|error| format!("Could not locate the selected recording: {error}"))?;
+        let valid_extension = matches!(selected.extension().and_then(|ext| ext.to_str()), Some("zkr" | "txt"));
+        if selected.parent() != Some(folder.as_path()) || !selected.is_file() || !valid_extension {
+            return Err("For safety, only .zkr or .txt files directly inside the application's recordings folder can be deleted here.".into());
+        }
+        std::fs::remove_file(&selected).map_err(|error| format!("Could not delete the input recording: {error}"))?;
+        self.menus.toast = Some((format!("Deleted input recording: {}", selected.file_name().unwrap_or_default().to_string_lossy()), Instant::now()));
+        Ok(())
+    }
+
     fn recording_entries(&self) -> Vec<menus::RecordingEntry> {
         let Some(data_dir) = &self.data_dir else { return Vec::new() };
         let directory = data_dir.join("replays");
@@ -2270,6 +2293,11 @@ impl App {
                     self.menus.message = Some(error);
                 }
             }
+            Action::DeleteRecording(path) => {
+                if let Err(error) = self.delete_recording(&path) {
+                    self.menus.message = Some(error);
+                }
+            }
             Action::StopReplay => {
                 match self.game.as_mut() {
                     Some(game) if game.replay.take().is_some() => {
@@ -2836,7 +2864,7 @@ impl App {
         let program_id = self.program_id();
         let recording_active = self.game.as_ref().is_some_and(|game| game.recorder.is_some());
         let playback_active = self.game.as_ref().is_some_and(|game| game.replay.is_some());
-        let clip_capture_active = self.clip_capture.is_some();
+        let clip_capture_elapsed = self.clip_capture.as_ref().map(|capture| capture.elapsed().as_secs());
         let game_available = self.game.as_ref().is_some_and(|game| !game.path.as_os_str().is_empty());
         let recording_entries = if self.menus.recordings_open { self.recording_entries() } else { Vec::new() };
         let achievement_progress = if self.menus.achievements_open {
@@ -2894,7 +2922,7 @@ impl App {
         let overlay = gui.frame(window, |ui| {
             match &game {
                 Some((name, performance, recompiled)) => {
-                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*performance), *recompiled, fast, jobs, waiting.len(), saved.as_deref(), backup_available, recording_active, playback_active, clip_capture_active));
+                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*performance), *recompiled, fast, jobs, waiting.len(), saved.as_deref(), backup_available, recording_active, playback_active, clip_capture_elapsed));
                     if let Some(text) = &corner {
                         menus::corner(ui.ctx(), text);
                     }
