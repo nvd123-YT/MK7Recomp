@@ -48,7 +48,7 @@ dependencies = [
 
 [[package]]
 name = "aho-corasick"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c982642fa9e8606056828ee9a8505737230110bb1099153c79efe865c59d12ba"
 dependencies = [
@@ -149,7 +149,7 @@ dependencies = [
 
 [[package]]
 name = "anstyle-query"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
 dependencies = [
@@ -3766,7 +3766,7 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.5"
+version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "891efababe418670775f199f0d233d84843c227a0949a883ce15b37c78d6629d"
 dependencies = [
@@ -5490,7 +5490,7 @@ dependencies = [
 
 [[package]]
 name = "zakuro"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "ab_glyph",
  "cpal",
@@ -5519,7 +5519,7 @@ dependencies = [
 
 [[package]]
 name = "zakuro-common"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "bitflags 2.13.2",
  "log",
@@ -5528,7 +5528,7 @@ dependencies = [
 
 [[package]]
 name = "zakuro-core"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "ab_glyph",
  "bitflags 2.13.2",
@@ -5560,7 +5560,7 @@ dependencies = [
 
 [[package]]
 name = "zakuro-cpu"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "log",
  "serde",
@@ -5569,7 +5569,7 @@ dependencies = [
 
 [[package]]
 name = "zakuro-fs"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "crc32fast",
  "log",
@@ -5580,7 +5580,7 @@ dependencies = [
 
 [[package]]
 name = "zakuro-gpu"
-version = "1.1.5"
+version = "1.1.6"
 dependencies = [
  "ash",
  "ash-window",
