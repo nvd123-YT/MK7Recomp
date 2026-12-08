@@ -2131,6 +2131,53 @@ impl App {
                     None => self.menus.message = Some("The application data folder isn't available on this system.".to_owned()),
                 }
             }
+            Action::StartRecording => {
+                if let Err(error) = self.start_recording() {
+                    self.menus.message = Some(error);
+                }
+            }
+            Action::StopRecording => {
+                if let Err(error) = self.stop_recording() {
+                    self.menus.message = Some(error);
+                }
+            }
+            Action::OpenRecordings => {
+                match self.data_dir.as_deref() {
+                    Some(data_dir) => {
+                        let folder = data_dir.join("replays");
+                        match std::fs::create_dir_all(&folder) {
+                            Ok(()) => show_folder(&folder),
+                            Err(error) => self.menus.message = Some(format!("The recordings folder can't be opened: {error}")),
+                        }
+                    }
+                    None => self.menus.message = Some("The application data folder isn't available on this system.".to_owned()),
+                }
+            }
+            Action::PickRecording => {
+                if let Some(path) = rfd::FileDialog::new()
+                    .set_title("Choose a Mario Kart 7 input recording")
+                    .add_filter("Zakuro input recordings", &["zkr", "txt"])
+                    .pick_file()
+                {
+                    if let Err(error) = self.play_recording(&path) {
+                        self.menus.message = Some(error);
+                    }
+                }
+            }
+            Action::PlayRecording(path) => {
+                if let Err(error) = self.play_recording(&path) {
+                    self.menus.message = Some(error);
+                }
+            }
+            Action::StopReplay => {
+                match self.game.as_mut() {
+                    Some(game) if game.replay.take().is_some() => {
+                        game.replay_path = None;
+                        self.menus.toast = Some(("Replay stopped; live input resumed".to_owned(), Instant::now()));
+                    }
+                    _ => self.menus.message = Some("There is no replay playing.".to_owned()),
+                }
+            }
             Action::SaveState => self.save_state(),
             Action::LoadState => self.load_state(),
             Action::RestoreStateBackup => self.restore_state_backup(),
@@ -2654,6 +2701,9 @@ impl App {
         let backup_available = self.menus.menu_open
             && self.state_path(self.menus.slot).is_some_and(|path| latest_state_backup(&path, self.menus.slot).is_some());
         let program_id = self.program_id();
+        let recording_active = self.game.as_ref().is_some_and(|game| game.recorder.is_some());
+        let playback_active = self.game.as_ref().is_some_and(|game| game.replay.is_some());
+        let recording_entries = if self.menus.recordings_open { self.recording_entries() } else { Vec::new() };
         let achievement_progress = if self.menus.achievements_open {
             let user_dir = self.data_dir.as_deref()
                 .map(|directory| directory.join("user"))
@@ -2709,7 +2759,7 @@ impl App {
         let overlay = gui.frame(window, |ui| {
             match &game {
                 Some((name, performance, recompiled)) => {
-                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*performance), *recompiled, fast, jobs, waiting.len(), saved.as_deref(), backup_available));
+                    actions.extend(menus.game(ui, name, program_id, show_fps.then_some(*performance), *recompiled, fast, jobs, waiting.len(), saved.as_deref(), backup_available, recording_active, playback_active));
                     if let Some(text) = &corner {
                         menus::corner(ui.ctx(), text);
                     }
@@ -2747,6 +2797,7 @@ impl App {
                 actions.extend(menus.cheats(ui.ctx(), cheats));
             }
             menus.achievements(ui.ctx(), &achievement_progress);
+            actions.extend(menus.recordings(ui.ctx(), &recording_entries, game.is_some(), recording_active, playback_active));
             menus.achievement_notifications(ui.ctx());
             if let Some(request) = &keyboard {
                 actions.extend(menus.keyboard(ui.ctx(), request));
