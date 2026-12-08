@@ -9,7 +9,7 @@ use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use image::{ImageBuffer, Rgba, RgbaImage};
 
@@ -108,7 +108,6 @@ pub struct Capture {
     audio: Option<File>,
     audio_bytes: u64,
     frame_count: u64,
-    started: Instant,
     finished: bool,
 }
 
@@ -134,10 +133,11 @@ impl Capture {
         let audio_path = work.join("audio.wav");
         let mut audio = File::create(&audio_path).map_err(|error| format!("Could not create the clip's audio file: {error}"))?;
         audio.write_all(&[0u8; 44]).map_err(|error| format!("Could not initialize the clip's audio file: {error}"))?;
-        Ok(Capture { output, work, frames, audio: Some(audio), audio_bytes: 0, frame_count: 0, started: Instant::now(), finished: false })
+        Ok(Capture { output, work, frames, audio: Some(audio), audio_bytes: 0, frame_count: 0, finished: false })
     }
 
-    pub fn elapsed(&self) -> std::time::Duration { self.started.elapsed() }
+    /// elapsed media time, rather than wall time, so pausing does not make the timer drift.
+    pub fn elapsed(&self) -> Duration { Duration::from_secs_f64(self.frame_count as f64 / FRAME_RATE as f64) }
 
     /// stores one game frame, with no desktop UI or window borders.
     pub fn push_frame(
