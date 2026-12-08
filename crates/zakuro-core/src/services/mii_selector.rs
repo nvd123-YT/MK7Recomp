@@ -194,6 +194,66 @@ impl Mii {
         mii
     }
 
+    /// Builds the shared 3DS Mii Maker database with this profile as the
+    /// console's personal Mii. CFL_DB.dat stores the raw 0x5C-byte MiiData
+    /// records (not the 0x60-byte checksummed StoreData records).
+    pub fn database_data(&self) -> Vec<u8> {
+        const DATABASE_SIZE: usize = 0x4BD20;
+        const MII_RECORDS_OFFSET: usize = 0x08;
+        const MII_RECORD_SIZE: usize = 0x5C;
+        const MII_LIST_HEADER: usize = 0x23F8;
+        const MII_LIST_OFFSET: usize = 0x2400;
+        const MII_LIST_CAPACITY: usize = 3000;
+        const MII_LIST_NODE_SIZE: usize = 0x0E;
+        const MAIN_CHECKSUM_OFFSET: usize = 0xC81E;
+        const INVITATIONS_OFFSET: usize = 0xC820;
+        const INVITATIONS_CHECKSUM_OFFSET: usize = 0xE4BE;
+        const EXTRA_MII_OFFSET: usize = 0xE4C0;
+        const EXTRA_MII_SIZE: usize = 0x3D860;
+        const NO_LIST_INDEX: u16 = 0x7FFF;
+
+        let store_data = self.store_data();
+        let mut database = vec![0u8; DATABASE_SIZE];
+
+        database[0x00..0x04].copy_from_slice(b"CFOG");
+        database[0x04..0x08].copy_from_slice(&0x0000_0100u32.to_le_bytes());
+        database[MII_RECORDS_OFFSET..MII_RECORDS_OFFSET + MII_RECORD_SIZE]
+            .copy_from_slice(&store_data[..MII_RECORD_SIZE]);
+
+        // The first owned Mii is the console's personal Mii. The CFHE node
+        // at index zero links that record to its creator MAC address.
+        database[MII_LIST_HEADER..MII_LIST_HEADER + 4].copy_from_slice(b"CFHE");
+        database[MII_LIST_HEADER + 4..MII_LIST_HEADER + 6]
+            .copy_from_slice(&0u16.to_le_bytes()); // tail index
+        database[MII_LIST_HEADER + 6..MII_LIST_HEADER + 8]
+            .copy_from_slice(&0u16.to_le_bytes()); // head index
+
+        for index in 0..MII_LIST_CAPACITY {
+            let node = MII_LIST_OFFSET + index * MII_LIST_NODE_SIZE;
+            database[node + 10..node + 12].copy_from_slice(&NO_LIST_INDEX.to_le_bytes());
+            database[node + 12..node + 14].copy_from_slice(&NO_LIST_INDEX.to_le_bytes());
+        }
+        let first_node = MII_LIST_OFFSET;
+        database[first_node..first_node + 4].copy_from_slice(&store_data[0x0C..0x10]);
+        database[first_node + 4..first_node + 10].copy_from_slice(&store_data[0x10..0x16]);
+
+        database[MAIN_CHECKSUM_OFFSET..MAIN_CHECKSUM_OFFSET + 2]
+            .copy_from_slice(&crc16(&database[..MAIN_CHECKSUM_OFFSET]).to_le_bytes());
+
+        // The invitations database is empty, but still needs its section
+        // header and checksum for the complete shared-extdata file layout.
+        database[INVITATIONS_OFFSET..INVITATIONS_OFFSET + 4].copy_from_slice(b"CFRA");
+        database[0xE4AC] = 1;
+        database[0xE4AD] = 0;
+        database[INVITATIONS_CHECKSUM_OFFSET..INVITATIONS_CHECKSUM_OFFSET + 2]
+            .copy_from_slice(
+                &crc16(&database[INVITATIONS_OFFSET..INVITATIONS_CHECKSUM_OFFSET]).to_le_bytes(),
+            );
+
+        debug_assert_eq!(EXTRA_MII_OFFSET + EXTRA_MII_SIZE, DATABASE_SIZE);
+        database
+    }
+
     /// imports a native, checksummed 0x60-byte 3DS Mii store record.
     /// Console identity is deliberately regenerated for this installation.
     pub fn from_store_data(bytes: &[u8]) -> Result<Self, String> {
