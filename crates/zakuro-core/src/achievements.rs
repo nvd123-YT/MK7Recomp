@@ -167,7 +167,7 @@ mod tests {
     fn event_lookup_uses_the_shared_catalogue_metadata() {
         let item = achievement_for_event("race_completed").unwrap();
         assert_eq!(item.id, 1);
-        assert_eq!(item.title, "First race");
+        assert_eq!(item.title, "Welcome to Mario Kart!");
         assert!(item.unlocked);
         assert_eq!(item.points, 5);
         assert!(achievement_for_event("not_a_catalog_event").is_none());
