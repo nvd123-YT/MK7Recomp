@@ -1,0 +1,48 @@
+name: Force cancel all workflows
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cancel:
+    name: Cancel queued and running workflows
+    runs-on: ubuntu-latest
+    steps:
+      - name: Cancel every other queued or running workflow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -uo pipefail
+
+          cancelled=0
+          for status in queued in_progress; do
+            echo "Finding $status workflow runs..."
+            mapfile -t run_ids < <(
+              gh api --paginate --jq '.workflow_runs[].id' \
+                "/repos/$REPOSITORY/actions/runs?status=$status&per_page=100" 2>/dev/null |
+                sort -u
+            )
+
+            for run_id in "${run_ids[@]}"; do
+              [[ -z "$run_id" || "$run_id" == "$CURRENT_RUN_ID" ]] && continue
+              echo "Cancelling run $run_id ($status)"
+              if gh api --silent --method POST \
+                "/repos/$REPOSITORY/actions/runs/$run_id/cancel"; then
+                ((cancelled+=1))
+              else
+                echo "Run $run_id had already finished or could not be cancelled."
+              fi
+            done
+          done
+
+          echo "Cancellation requests sent: $cancelled"
+          echo "Cancelling this control workflow last..."
+          gh api --silent --method POST \
+            "/repos/$REPOSITORY/actions/runs/$CURRENT_RUN_ID/cancel" || true
