@@ -101,6 +101,21 @@ pub fn record_event(user_dir: &Path, event: &str) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Returns the shared catalogue entry for an event, marked as newly unlocked.
+pub fn achievement_for_event(event: &str) -> Option<Achievement> {
+    catalog()
+        .achievements
+        .into_iter()
+        .find(|item| item.event == event)
+        .map(|item| Achievement {
+            id: item.id,
+            title: item.title,
+            description: item.description,
+            points: item.points,
+            unlocked: true,
+        })
+}
+
 /// Returns the full 30-entry catalog in manifest order, including locked items.
 pub fn load(user_dir: &Path) -> Vec<Achievement> {
     let path = progress_path(user_dir);
@@ -146,6 +161,16 @@ mod tests {
         let events: BTreeSet<_> = items.iter().map(|item| item.event.as_str()).collect();
         assert_eq!(ids.len(), 30);
         assert_eq!(events.len(), 30);
+    }
+
+    #[test]
+    fn event_lookup_uses_the_shared_catalogue_metadata() {
+        let item = achievement_for_event("race_completed").unwrap();
+        assert_eq!(item.id, 1);
+        assert_eq!(item.title, "Welcome to Mario Kart!");
+        assert!(item.unlocked);
+        assert_eq!(item.points, 5);
+        assert!(achievement_for_event("not_a_catalog_event").is_none());
     }
 
     #[test]

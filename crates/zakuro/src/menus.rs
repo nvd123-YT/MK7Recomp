@@ -1,6 +1,6 @@
 //! the library, the menu over a game and the settings, drawn with egui.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 
@@ -43,6 +43,22 @@ impl Performance {
             self.gpu_host_ms, self.draws_per_frame, self.vertices_per_frame, shading
         )
     }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum AchievementFilter {
+    #[default]
+    All,
+    Unlocked,
+    Locked,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum AchievementSort {
+    #[default]
+    GameOrder,
+    Name,
+    Points,
 }
 
 /// what the user asked for.
@@ -141,6 +157,9 @@ pub struct Menus {
     pub menu_open: bool,
     /// whether the shared 30-entry achievement catalog is being shown.
     pub achievements_open: bool,
+    achievement_search: String,
+    achievement_filter: AchievementFilter,
+    achievement_sort: AchievementSort,
     /// the cheats window, and the cheat being written in it.
     pub cheats_open: bool,
     cheat_name: String,
@@ -181,6 +200,9 @@ pub struct Menus {
     /// something to tell the user for a moment, over the game, and since
     /// when.
     pub toast: Option<(String, std::time::Instant)>,
+    /// Newly earned standalone achievements waiting for their own notification.
+    pending_achievement_notifications: VecDeque<(String, u32)>,
+    active_achievement_notification: Option<(String, u32, std::time::Instant)>,
     /// the slot states are saved to and loaded from, 1 to 9.
     pub slot: u8,
     /// the multiplayer window, and the password typed in it.
@@ -677,8 +699,8 @@ impl Menus {
         let mut open = self.achievements_open;
         egui::Window::new("Mario Kart 7 Achievements")
             .open(&mut open)
-            .default_width(440.0)
-            .default_height(560.0)
+            .default_width(560.0)
+            .default_height(620.0)
             .show(ctx, |ui| {
                 let unlocked = achievements.iter().filter(|item| item.unlocked).count();
                 let earned_points: u32 = achievements
@@ -687,34 +709,148 @@ impl Menus {
                     .map(|item| item.points)
                     .sum();
                 let total_points: u32 = achievements.iter().map(|item| item.points).sum();
+                let completion = unlocked as f32 / achievements.len().max(1) as f32;
                 ui.label(RichText::new(format!(
                     "Unlocked {unlocked}/{}  ·  {earned_points}/{total_points} points",
                     achievements.len()
                 )).strong());
-                ui.separator();
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    for item in achievements {
-                        ui.horizontal(|ui| {
-                            let status = if item.unlocked { "✓" } else { "○" };
-                            let color = if item.unlocked {
-                                ui.visuals().hyperlink_color
-                            } else {
-                                ui.visuals().weak_text_color()
-                            };
-                            ui.label(RichText::new(status).color(color).strong());
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&item.title).strong());
-                                    ui.label(RichText::new(format!("{} pts", item.points)).weak().small());
-                                });
-                                ui.label(RichText::new(&item.description).weak());
-                            });
+                ui.add(egui::ProgressBar::new(completion).text(format!("{:.0}% complete", completion * 100.0)));
+
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.achievement_search)
+                            .hint_text("Search achievements")
+                            .desired_width(190.0),
+                    );
+                    egui::ComboBox::from_label("Show")
+                        .selected_text(match self.achievement_filter {
+                            AchievementFilter::All => "All",
+                            AchievementFilter::Unlocked => "Unlocked",
+                            AchievementFilter::Locked => "Locked",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.achievement_filter, AchievementFilter::All, "All");
+                            ui.selectable_value(&mut self.achievement_filter, AchievementFilter::Unlocked, "Unlocked");
+                            ui.selectable_value(&mut self.achievement_filter, AchievementFilter::Locked, "Locked");
                         });
-                        ui.separator();
+                    egui::ComboBox::from_label("Sort")
+                        .selected_text(match self.achievement_sort {
+                            AchievementSort::GameOrder => "Game order",
+                            AchievementSort::Name => "Name",
+                            AchievementSort::Points => "Points",
+                        })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut self.achievement_sort, AchievementSort::GameOrder, "Game order");
+                            ui.selectable_value(&mut self.achievement_sort, AchievementSort::Name, "Name");
+                            ui.selectable_value(&mut self.achievement_sort, AchievementSort::Points, "Points");
+                        });
+                    if ui.button("Copy progress").on_hover_text("Copy your unlock count, points and unlocked achievement names.").clicked() {
+                        let mut report = format!(
+                            "Mario Kart 7 Recompiled achievements\nUnlocked: {unlocked}/{}\nPoints: {earned_points}/{total_points}\n\n",
+                            achievements.len()
+                        );
+                        for item in achievements.iter().filter(|item| item.unlocked) {
+                            report.push_str(&format!("- {} ({} points)\n", item.title, item.points));
+                        }
+                        ui.ctx().copy_text(report);
+                        self.toast = Some(("Achievement progress copied".to_owned(), std::time::Instant::now()));
                     }
                 });
+                ui.separator();
+
+                let search = self.achievement_search.trim().to_lowercase();
+                let mut visible: Vec<_> = achievements
+                    .iter()
+                    .filter(|item| match self.achievement_filter {
+                        AchievementFilter::All => true,
+                        AchievementFilter::Unlocked => item.unlocked,
+                        AchievementFilter::Locked => !item.unlocked,
+                    })
+                    .filter(|item| {
+                        search.is_empty()
+                            || item.title.to_lowercase().contains(&search)
+                            || item.description.to_lowercase().contains(&search)
+                    })
+                    .collect();
+                match self.achievement_sort {
+                    AchievementSort::GameOrder => visible.sort_by_key(|item| item.id),
+                    AchievementSort::Name => visible.sort_by(|a, b| a.title.cmp(&b.title)),
+                    AchievementSort::Points => visible.sort_by(|a, b| b.points.cmp(&a.points).then_with(|| a.title.cmp(&b.title))),
+                }
+
+                if visible.is_empty() {
+                    ui.label(RichText::new("No achievements match these filters.").weak());
+                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for item in visible {
+                            egui::Frame::group(ui.style()).show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    let (status, color) = if item.unlocked {
+                                        ("✓", ui.visuals().hyperlink_color)
+                                    } else {
+                                        ("○", ui.visuals().weak_text_color())
+                                    };
+                                    ui.label(RichText::new(status).color(color).strong().size(18.0));
+                                    ui.vertical(|ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(RichText::new(&item.title).strong());
+                                            ui.label(RichText::new(format!("{} pts", item.points)).weak().small());
+                                        });
+                                        ui.label(RichText::new(&item.description).weak());
+                                        if item.unlocked {
+                                            ui.label(RichText::new("Unlocked").color(color).small());
+                                        } else {
+                                            ui.label(RichText::new("Not unlocked yet").weak().small());
+                                        }
+                                    });
+                                });
+                            });
+                            ui.add_space(4.0);
+                        }
+                    });
             });
         self.achievements_open = open;
+    }
+
+    /// queues one notification for a newly earned standalone achievement.
+    pub fn achievement_unlocked(&mut self, title: String, points: u32) {
+        self.pending_achievement_notifications.push_back((title, points));
+    }
+
+    /// displays standalone achievement notifications one at a time.
+    pub fn achievement_notifications(&mut self, ctx: &egui::Context) {
+        let duration = std::time::Duration::from_millis(3800);
+        if self.active_achievement_notification.as_ref()
+            .is_some_and(|(_, _, since)| since.elapsed() >= duration)
+        {
+            self.active_achievement_notification = None;
+        }
+        if self.active_achievement_notification.is_none() {
+            self.active_achievement_notification = self.pending_achievement_notifications
+                .pop_front()
+                .map(|(title, points)| (title, points, std::time::Instant::now()));
+        }
+        if let Some((title, points, _)) = &self.active_achievement_notification {
+            egui::Area::new(egui::Id::new("achievement-unlock-notification"))
+                .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 42.0))
+                .order(egui::Order::Foreground)
+                .interactable(false)
+                .show(ctx, |ui| {
+                    egui::Frame::popup(ui.style()).show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("🏆").size(25.0));
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("ACHIEVEMENT UNLOCKED").strong().small());
+                                ui.label(RichText::new(title).strong());
+                                ui.label(RichText::new(format!("+{points} points")).weak().small());
+                            });
+                        });
+                    });
+                });
+            ctx.request_repaint();
+        }
     }
 
     /// the cheats window over a game, when open, its cheats by name, whether

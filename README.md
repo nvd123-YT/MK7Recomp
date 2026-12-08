@@ -1,3 +1,10 @@
+## Version 1.1.6 changes
+
+- Shows a desktop achievement-unlocked notification for each newly earned achievement when running without RecompLauncher. Notifications are queued so achievements unlocked together are all shown instead of replacing one another.
+- Expands the standalone Achievements window with a completion bar, title/description search, All/Unlocked/Locked filters, Game order/Name/Points sorting, and a copyable progress report.
+- Continues to use the shared `recomp-achievements.json` manifest; there is still one 30-achievement catalogue for both launch modes.
+- Bumps the Rust workspace to version 1.1.6.
+
 ## Version 1.1.5 changes
 
 - Fixes the extdata quota path used by Mario Kart 7 Time Trial ghost storage: CreateExtSaveData now retains its size limit and SMDH icon size, and GetExtDataBlockSize reports total/free 4 KiB blocks with the documented physical-directory allocation model. Existing extdata created by earlier builds receives a conservative migration quota.
