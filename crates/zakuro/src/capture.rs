@@ -41,9 +41,8 @@ pub fn available() -> bool {
         .args(["-hide_banner", "-encoders"])
         .output()
         .is_ok_and(|output| {
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout).contains("libx264")
-                && String::from_utf8_lossy(&output.stdout).contains("aac")
+            let listing = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+            output.status.success() && listing.contains("libx264") && listing.contains("aac")
         })
 }
 
