@@ -166,16 +166,9 @@ impl Capture {
                 .map_err(|error| format!("Could not write clip audio: {error}"))?;
         }
         self.audio_bytes += bytes;
-        if samples.is_empty() {
-            let expected_samples = self.frame_count.saturating_mul(AUDIO_RATE as u64) / FRAME_RATE as u64;
-            let missing = expected_samples.saturating_sub(self.audio_bytes / 4);
-            let silence_bytes = missing.saturating_mul(4);
-            if self.audio_bytes.checked_add(silence_bytes).is_none_or(|total| total > u32::MAX as u64) {
-                return Err("The MP4 clip reached the WAV audio-size limit. Stop this clip and start another.".into());
-            }
-            write_silence(audio, missing)?;
-            self.audio_bytes += silence_bytes;
-        }
+        // Do not insert silence mid-stream: DSP output can be bursty between
+        // frames. Any shortfall is padded once at finalization, preserving
+        // the order of every real audio sample.
         Ok(())
     }
 
