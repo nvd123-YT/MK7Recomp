@@ -169,6 +169,8 @@ pub enum Action {
     SaveScreenshot,
     /// open the local gameplay clips folder.
     OpenClipsFolder,
+    /// open the local screenshots folder.
+    OpenScreenshotsFolder,
     /// delete an input recording after the user confirms.
     DeleteRecording(PathBuf),
 }
@@ -690,6 +692,9 @@ impl Menus {
                 });
                 if ui.add_sized([200.0, 26.0], egui::Button::new("Open clips folder")).clicked() {
                     actions.push(Action::OpenClipsFolder);
+                }
+                if ui.add_sized([200.0, 26.0], egui::Button::new("Open screenshots folder")).clicked() {
+                    actions.push(Action::OpenScreenshotsFolder);
                 }
                 if let Some(perf) = performance {
                     if ui.button("Copy performance report").on_hover_text("Copy frame-time percentiles, CPU/GPU-host timings and geometry workload.").clicked() {
