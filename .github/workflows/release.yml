@@ -107,8 +107,13 @@ jobs:
           name: resolved-cargo-lock
           path: .
 
-      - name: Validate RecompLauncher manifest
+      - name: Validate RecompLauncher manifest (Windows)
+        if: runner.os == 'Windows'
         run: python packaging/validate-recomplauncher.py recomplauncher.json --repo nvd123-YT/MK7Recomp
+
+      - name: Validate RecompLauncher manifest (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: python3 packaging/validate-recomplauncher.py recomplauncher.json --repo nvd123-YT/MK7Recomp
 
       - name: Build desktop runtime
         run: cargo build --release --locked -p zakuro
