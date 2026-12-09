@@ -1035,7 +1035,9 @@ pub fn install_managed_mod_archive(data_dir: &Path, program_id: u64, archive_pat
     layeredfs_roots(&unpacked, 0, &mut roots);
     let result = if roots.len() == 1 {
         install_managed_mod(data_dir, program_id, &roots[0])
-    } else if roots.is_empty() {
+    } else if roots.len() > 1 {
+        Err("This ZIP contains several mod folders. Extract it and install the specific mod folder you want.".into())
+    } else {
         // Some custom-track uploads contain only a Course/ folder and expect
         // the user to place it under LayeredFS romfs/Course manually. Normalize
         // that common track-only layout into a complete, managed LayeredFS mod.
@@ -1061,10 +1063,25 @@ pub fn install_managed_mod_archive(data_dir: &Path, program_id: u64, archive_pat
         } else if courses.len() > 1 {
             Err("This ZIP contains several separate Course/ folders but no LayeredFS romfs/ root. Package them together under one romfs/Course/ folder, or install one track at a time.".into())
         } else {
-            Err("This ZIP contains no supported LayeredFS package. It needs files under romfs/ or romfs_ext/, exefs/code.bin/code.ips/code.bps/exheader.bin, or a raw Course/ folder (which is wrapped as romfs/Course/). CTGP .chpack files and .3gx plugins use separate loaders.".into())
+            // Other custom-track uploads ship the actual .szs file directly,
+            // sometimes wrapped in a download-name folder. Put loose .szs
+            // assets in romfs/Course/; duplicate renamed copies are ignored.
+            let mut szs_files = Vec::new();
+            szs_course_files(&unpacked, 0, &mut szs_files);
+            if !szs_files.is_empty() {
+                match prepare_szs_course_package(&unpacked, &szs_files) {
+                    Ok(normalized) => {
+                        let name = archive_path.file_stem().and_then(|value| value.to_str())
+                            .filter(|value| !value.trim().is_empty())
+                            .unwrap_or("Custom Track");
+                        install_managed_mod_named(data_dir, program_id, &normalized, Some(name))
+                    }
+                    Err(error) => Err(error),
+                }
+            } else {
+                Err("This ZIP contains no supported LayeredFS package. It needs files under romfs/ or romfs_ext/, exefs/code.bin/code.ips/code.bps/exheader.bin, a raw Course/ folder, or loose .szs course files. CTGP .chpack files and .3gx plugins use separate loaders.".into())
+            }
         }
-    } else {
-        Err("This ZIP contains several mod folders. Extract it and install the specific mod folder you want.".into())
     };
     let _ = std::fs::remove_dir_all(&unpacked);
     result
@@ -1130,6 +1147,107 @@ fn course_roots(folder: &Path, depth: usize, roots: &mut Vec<PathBuf>) {
             return;
         }
     }
+}
+
+/// Find loose SZS course files in a ZIP whose author omitted the Course/ folder.
+fn szs_course_files(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) {
+    if depth > 12 || files.len() > 512 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() {
+            szs_course_files(&entry.path(), depth + 1, files);
+        } else if kind.is_file()
+            && entry.path().extension().and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("szs"))
+        {
+            files.push(entry.path());
+            if files.len() > 512 {
+                return;
+            }
+        }
+    }
+}
+
+/// Give loose SZS files the LayeredFS layout the game expects: romfs/Course/.
+/// Some mod archives include the same file twice (for example, a renamed copy in
+/// a CTGP-7 Cup subfolder), so identical contents are installed only once.
+fn prepare_szs_course_package(unpacked: &Path, files: &[PathBuf]) -> Result<PathBuf, String> {
+    if files.len() > 512 {
+        return Err("This ZIP contains more than 512 loose SZS course files; package them under one romfs/Course/ folder.".into());
+    }
+
+    let mut ordered = files.to_vec();
+    ordered.sort_by(|left, right| {
+        let left_name = left.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let right_name = right.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        (left_name.len(), left.components().count(), left.to_string_lossy())
+            .cmp(&(right_name.len(), right.components().count(), right.to_string_lossy()))
+    });
+
+    let normalized = unpacked.join(".mk7-szs-normalized");
+    let target = normalized.join("romfs").join("Course");
+    std::fs::create_dir_all(&target)
+        .map_err(|error| format!("Could not create the normalized Course folder: {error}"))?;
+
+    let mut unique_contents: Vec<(u64, u64, PathBuf)> = Vec::new();
+    let mut installed_names = std::collections::HashMap::<String, PathBuf>::new();
+
+    for source in ordered {
+        let filename = source.file_name().and_then(|name| name.to_str())
+            .ok_or_else(|| "A loose SZS course file has an invalid filename.".to_owned())?;
+        if safe_folder_name(filename).is_none()
+            || !source.extension().and_then(|extension| extension.to_str())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("szs"))
+        {
+            return Err(format!("The loose course filename {filename:?} is not safe to install."));
+        }
+
+        let bytes = std::fs::read(&source)
+            .map_err(|error| format!("Could not read SZS course file {}: {error}", source.display()))?;
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        use std::hash::{Hash, Hasher};
+        bytes.hash(&mut hasher);
+        let signature = (bytes.len() as u64, hasher.finish());
+
+        let mut identical = false;
+        for (size, hash, previous) in &unique_contents {
+            if *size == signature.0 && *hash == signature.1
+                && std::fs::read(previous).is_ok_and(|previous_bytes| previous_bytes == bytes)
+            {
+                identical = true;
+                break;
+            }
+        }
+        if identical {
+            continue;
+        }
+
+        let key = filename.to_lowercase();
+        let destination = target.join(filename);
+        if let Some(previous) = installed_names.get(&key) {
+            if std::fs::read(previous).is_ok_and(|previous_bytes| previous_bytes == bytes) {
+                continue;
+            }
+            return Err(format!(
+                "The ZIP contains different SZS files with the same course filename {filename:?}; install one variant at a time."
+            ));
+        }
+
+        std::fs::write(&destination, &bytes)
+            .map_err(|error| format!("Could not stage course file {filename:?}: {error}"))?;
+        installed_names.insert(key, destination);
+        unique_contents.push((signature.0, signature.1, source));
+    }
+
+    if installed_names.is_empty() {
+        return Err("The ZIP did not contain any usable SZS course files.".into());
+    }
+    Ok(normalized)
 }
 
 /// Remove one managed mod folder. The caller supplies its folder name, never an arbitrary path.
@@ -1686,6 +1804,56 @@ mod tests {
         assert_eq!(managed_mods(&data, id), vec![ManagedMod { folder: name, enabled: true }]);
 
         std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn zip_mod_import_wraps_loose_szs_files_as_course_and_deduplicates_copies() {
+        use std::io::Write;
+        let data = temp("zip-loose-szs-course");
+        let archive_path = temp("zip-loose-szs-course-source").join("moonview_highway_7.zip");
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        let course = [b'Y', b'a', b'z', b'0', 0, 0, 0, 8, 0x11, 0x22, 0x33, 0x44];
+        archive.start_file("Moonview_Highway_7/CTGP-7 Cup/Gctr_RallyCourse.Wii Moonview Highway.szs", options).unwrap();
+        archive.write_all(&course).unwrap();
+        archive.start_file("Moonview_Highway_7/Gctr_RallyCourse.szs", options).unwrap();
+        archive.write_all(&course).unwrap();
+        archive.finish().unwrap();
+
+        let id = 0x0004_0000_0003_0800;
+        let name = install_managed_mod_archive(&data, id, &archive_path).unwrap();
+        let installed = dir(&data, id).join(&name);
+        let course_dir = installed.join("romfs/Course");
+        assert_eq!(std::fs::read(course_dir.join("Gctr_RallyCourse.szs")).unwrap(), course);
+        assert_eq!(std::fs::read_dir(&course_dir).unwrap().count(), 1);
+        assert_eq!(managed_mods(&data, id), vec![ManagedMod { folder: name, enabled: true }]);
+
+        std::fs::remove_dir_all(data).unwrap();
+        std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn zip_mod_import_rejects_different_loose_szs_files_with_the_same_target_name() {
+        use std::io::Write;
+        let data = temp("zip-loose-szs-collision");
+        let archive_path = temp("zip-loose-szs-collision-source").join("collision.zip");
+        let file = std::fs::File::create(&archive_path).unwrap();
+        let mut archive = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default();
+        archive.start_file("One/Course/track.szs", options).unwrap();
+        archive.write_all(b"first course").unwrap();
+        archive.start_file("Two/Course/TRACK.SZS", options).unwrap();
+        archive.write_all(b"different course").unwrap();
+        archive.finish().unwrap();
+
+        let id = 0x0004_0000_0003_0800;
+        let error = install_managed_mod_archive(&data, id, &archive_path).unwrap_err();
+        assert!(error.contains("same course filename"));
+        assert!(managed_mods(&data, id).is_empty());
+
+        let _ = std::fs::remove_dir_all(data);
         std::fs::remove_dir_all(archive_path.parent().unwrap()).unwrap();
     }
 
