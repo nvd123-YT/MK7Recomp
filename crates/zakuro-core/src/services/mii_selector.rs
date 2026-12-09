@@ -135,6 +135,75 @@ pub fn result(mii: &Mii) -> Vec<u8> {
 }
 
 impl Mii {
+    /// Gives the profile a new randomized appearance while preserving its identity.
+    pub fn randomize_appearance(&mut self) {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos() as u64)
+            ^ (u64::from(std::process::id()) << 32);
+        self.randomize_appearance_with_seed(seed);
+    }
+
+    /// Uses a small local PRNG so the editor needs no extra runtime dependency.
+    fn randomize_appearance_with_seed(&mut self, mut state: u64) {
+        if state == 0 {
+            state = 0x9E37_79B9_7F4A_7C15;
+        }
+        let mut pick = |maximum: u8| -> u8 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % (u64::from(maximum) + 1)) as u8
+        };
+
+        self.female = pick(1) != 0;
+        self.favorite_color = pick(11);
+        self.height = pick(127);
+        self.width = pick(127);
+        self.face_shape = pick(11);
+        self.skin_color = pick(5);
+        self.wrinkles = pick(11);
+        self.makeup = pick(11);
+        self.hair_style = pick(132);
+        self.hair_color = pick(7);
+        self.hair_flip = pick(1) != 0;
+        self.eye_style = pick(60);
+        self.eye_color = pick(5);
+        self.eye_scale = pick(7);
+        self.eye_aspect = pick(6);
+        self.eye_rotation = pick(7);
+        self.eye_spacing = pick(12);
+        self.eye_height = pick(18);
+        self.eyebrow_style = pick(24);
+        self.eyebrow_color = pick(7);
+        self.eyebrow_scale = pick(8);
+        self.eyebrow_aspect = pick(6);
+        self.eyebrow_rotation = pick(11);
+        self.eyebrow_spacing = pick(12);
+        self.eyebrow_height = 3 + pick(15);
+        self.nose_style = pick(17);
+        self.nose_scale = pick(8);
+        self.nose_height = pick(18);
+        self.mouth_style = pick(35);
+        self.mouth_color = pick(4);
+        self.mouth_scale = pick(8);
+        self.mouth_aspect = pick(6);
+        self.mouth_height = pick(18);
+        self.mustache_style = pick(5);
+        self.beard_style = pick(5);
+        self.facial_hair_color = pick(7);
+        self.facial_hair_scale = pick(8);
+        self.facial_hair_height = pick(16);
+        self.glasses_style = pick(8);
+        self.glasses_color = pick(5);
+        self.glasses_scale = pick(7);
+        self.glasses_height = pick(20);
+        self.mole_enabled = pick(1) != 0;
+        self.mole_scale = pick(8);
+        self.mole_x = pick(16);
+        self.mole_y = pick(30);
+    }
+
     /// creates a native 3DS Mii record with this virtual console's identity.
     pub fn store_data(&self) -> [u8; STORE_DATA_SIZE] {
         let mut mii = [0u8; STORE_DATA_SIZE];
@@ -420,6 +489,50 @@ mod tests {
         assert_eq!(&bytes[0x42..0x44], &[0x00, 0x29]);
         assert_eq!(&bytes[0x44..0x46], &[0x00, 0x52]);
         assert_eq!(&bytes[0x46..0x48], &[0x48, 0x50]);
+    }
+
+    #[test]
+    fn random_appearance_stays_in_range_and_preserves_profile_identity() {
+        let mut profile = Mii {
+            name: "KartRacer".into(),
+            author: "Creator".into(),
+            birthday_month: 8,
+            birthday_day: 22,
+            favorite: true,
+            ..Mii::default()
+        };
+        profile.randomize_appearance_with_seed(0x1234_5678_9ABC_DEF0);
+
+        assert_eq!(profile.name, "KartRacer");
+        assert_eq!(profile.author, "Creator");
+        assert_eq!((profile.birthday_month, profile.birthday_day), (8, 22));
+        assert!(profile.favorite);
+        assert!(profile.favorite_color <= 11);
+        assert!(profile.height <= 127 && profile.width <= 127);
+        assert!(profile.face_shape <= 11 && profile.skin_color <= 5);
+        assert!(profile.wrinkles <= 11 && profile.makeup <= 11);
+        assert!(profile.hair_style <= 132 && profile.hair_color <= 7);
+        assert!(profile.eye_style <= 60 && profile.eye_color <= 5);
+        assert!(profile.eye_scale <= 7 && profile.eye_aspect <= 6);
+        assert!(profile.eye_rotation <= 7 && profile.eye_spacing <= 12 && profile.eye_height <= 18);
+        assert!(profile.eyebrow_style <= 24 && profile.eyebrow_color <= 7);
+        assert!(profile.eyebrow_scale <= 8 && profile.eyebrow_aspect <= 6);
+        assert!(profile.eyebrow_rotation <= 11 && profile.eyebrow_spacing <= 12);
+        assert!((3..=18).contains(&profile.eyebrow_height));
+        assert!(profile.nose_style <= 17 && profile.nose_scale <= 8 && profile.nose_height <= 18);
+        assert!(profile.mouth_style <= 35 && profile.mouth_color <= 4);
+        assert!(profile.mouth_scale <= 8 && profile.mouth_aspect <= 6 && profile.mouth_height <= 18);
+        assert!(profile.mustache_style <= 5 && profile.beard_style <= 5);
+        assert!(profile.facial_hair_color <= 7 && profile.facial_hair_scale <= 8 && profile.facial_hair_height <= 16);
+        assert!(profile.glasses_style <= 8 && profile.glasses_color <= 5);
+        assert!(profile.glasses_scale <= 7 && profile.glasses_height <= 20);
+        assert!(profile.mole_scale <= 8 && profile.mole_x <= 16 && profile.mole_y <= 30);
+
+        let bytes = profile.store_data();
+        assert_eq!(
+            u16::from_be_bytes([bytes[CHECKSUM], bytes[CHECKSUM + 1]]),
+            crc16(&bytes[..CHECKSUM])
+        );
     }
 
     #[test]
