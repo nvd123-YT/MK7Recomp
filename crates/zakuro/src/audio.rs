@@ -343,6 +343,7 @@ mod tests {
         Queue {
             samples: (0..samples).map(|i| [i as f32, -(i as f32)]).collect(),
             fraction: 0.0,
+            base_step: step,
             step,
             starved: false,
             last: [0.0; 2],
