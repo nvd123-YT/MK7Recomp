@@ -16,7 +16,7 @@ use crate::settings::{
 };
 
 /// Sampled runtime metrics shown by the F3 performance HUD.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Performance {
     pub fps: f32,
     pub frame_ms: f32,
@@ -31,6 +31,24 @@ pub struct Performance {
     /// Most recent 120 measured frame intervals, in milliseconds, oldest first.
     pub frame_times_ms: [f32; 120],
     pub frame_times_len: usize,
+}
+
+impl Default for Performance {
+    fn default() -> Self {
+        Self {
+            fps: 0.0,
+            frame_ms: 0.0,
+            p95_ms: 0.0,
+            worst_ms: 0.0,
+            emulation_ms: 0.0,
+            gpu_host_ms: 0.0,
+            draws_per_frame: 0.0,
+            vertices_per_frame: 0.0,
+            gpu_vertex_shaders: None,
+            frame_times_ms: [0.0; 120],
+            frame_times_len: 0,
+        }
+    }
 }
 
 impl Performance {

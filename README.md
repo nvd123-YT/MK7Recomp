@@ -123,6 +123,7 @@ packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1
 - Makes FS:Flush and file close sync host-backed save files, and propagates write failures instead of acknowledging failed writes. This improves the durability path used by time-trial ghost data.
 - Bundles a checksum-verified FFmpeg 9.1 executable with Windows, Linux, and macOS packages; MP4 recording no longer requires a separate FFmpeg installation.
 - Adds a rolling 120-frame frame-time graph to the F3 performance HUD, with a 16.7 ms target line for diagnosing stutter.
+- Reduces per-draw GPU texture bookkeeping overhead by removing heap allocation from texture-range lookup and skipping repeated texture-cache write-range scans when no intervening writes have occurred.
 - Bumps the Rust workspace to version 1.1.9.
 
 ## Version 1.1.8 changes
