@@ -210,6 +210,7 @@ impl Mii {
         const INVITATIONS_CHECKSUM_OFFSET: usize = 0xE4BE;
         const EXTRA_MII_OFFSET: usize = 0xE4C0;
         const EXTRA_MII_SIZE: usize = 0x3D860;
+        const EXTRA_MII_RECORD_SIZE: usize = 0x54;
         const NO_LIST_INDEX: u16 = 0x7FFF;
 
         let store_data = self.store_data();
@@ -236,6 +237,15 @@ impl Mii {
         let first_node = MII_LIST_OFFSET;
         database[first_node..first_node + 4].copy_from_slice(&store_data[0x0C..0x10]);
         database[first_node + 4..first_node + 10].copy_from_slice(&store_data[0x10..0x16]);
+
+        // CFL_DB.dat keeps a compact copy of each CFHE-linked Mii without
+        // the author-name field, followed by its creation timestamp.
+        let extra_mii = &mut database[EXTRA_MII_OFFSET..EXTRA_MII_OFFSET + EXTRA_MII_RECORD_SIZE];
+        extra_mii[..0x48].copy_from_slice(&store_data[..0x48]);
+        let mii_id = u32::from_be_bytes(store_data[0x0C..0x10].try_into().unwrap());
+        let timestamp_since_2000 = 315_532_800u32
+            .saturating_add((mii_id & 0x0FFF_FFFF).saturating_mul(2));
+        extra_mii[0x48..0x4C].copy_from_slice(&timestamp_since_2000.to_le_bytes());
 
         let main_checksum = crc16(&database[..MAIN_CHECKSUM_OFFSET]);
         database[MAIN_CHECKSUM_OFFSET..MAIN_CHECKSUM_OFFSET + 2]
@@ -460,6 +470,15 @@ mod tests {
         assert_eq!(u16::from_le_bytes(database[0x23FE..0x2400].try_into().unwrap()), 0);
         assert_eq!(&database[LIST_OFFSET..LIST_OFFSET + 4], &store_data[0x0C..0x10]);
         assert_eq!(&database[LIST_OFFSET + 4..LIST_OFFSET + 10], &store_data[0x10..0x16]);
+        assert_eq!(&database[0xE4C0..0xE4C0 + 0x48], &store_data[..0x48]);
+        let mii_id = u32::from_be_bytes(store_data[0x0C..0x10].try_into().unwrap());
+        let timestamp_since_2000 = 315_532_800u32
+            .saturating_add((mii_id & 0x0FFF_FFFF).saturating_mul(2));
+        assert_eq!(
+            u32::from_le_bytes(database[0xE4C0 + 0x48..0xE4C0 + 0x4C].try_into().unwrap()),
+            timestamp_since_2000
+        );
+        assert!(database[0xE4C0 + 0x4C..0xE4C0 + 0x54].iter().all(|byte| *byte == 0));
         assert_eq!(
             u16::from_le_bytes(database[LIST_OFFSET + 10..LIST_OFFSET + 12].try_into().unwrap()),
             0x7FFF
