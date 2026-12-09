@@ -402,9 +402,22 @@ fn open_host_archive(system: &System, archive_id: u32, path: &[u8]) -> Result<Ho
 /// and titles open without ever creating it.
 const PLAY_COINS: u32 = 0xF000_000B;
 
-/// Creates the first personal Mii database only when the shared extdata
-/// has no database yet. A pre-existing CFL_DB.dat is user data and is never
-/// replaced by the editor's local profile.
+/// Mii Maker walks 100 fixed-size records in CFL_DB.dat, beginning at
+/// offset 0x8; each 0x5C-byte record stores its big-endian Mii ID at +0x0C.
+fn mii_database_has_saved_profile(data: &[u8]) -> bool {
+    const FIRST_RECORD: usize = 0x08;
+    const RECORD_SIZE: usize = 0x5C;
+    const ID_OFFSET: usize = 0x0C;
+    (0..100).any(|index| {
+        let offset = FIRST_RECORD + index * RECORD_SIZE + ID_OFFSET;
+        data.get(offset..offset + 4)
+            .is_some_and(|bytes| u32::from_be_bytes(bytes.try_into().unwrap()) != 0)
+    })
+}
+
+/// Seeds a personal Mii only when shared extdata has no valid Mii records.
+/// Older builds could leave a non-empty, all-zero CFL_DB.dat behind; migrate
+/// that blank database while preserving any populated user database.
 fn seed_mii_database(
     archive: &HostArchive,
     mii: &crate::services::mii_selector::Mii,
@@ -418,12 +431,22 @@ fn seed_mii_database(
     };
 
     match std::fs::symlink_metadata(&path) {
-        Ok(metadata) if metadata.file_type().is_file() && metadata.len() > 0 => return,
+        Ok(metadata) if metadata.file_type().is_file() => {
+            match std::fs::read(&path) {
+                Ok(existing) if mii_database_has_saved_profile(&existing) => return,
+                Ok(_) => log::info!(
+                    "fs: existing CFL_DB.dat has no valid Mii records; restoring the Mii Editor profile"
+                ),
+                Err(error) => {
+                    log::warn!("fs: could not read Mii database {}: {error}", path.display());
+                    return;
+                }
+            }
+        }
         Ok(metadata) if !metadata.file_type().is_file() => {
             log::warn!("fs: refusing to replace a non-file Mii database path {}", path.display());
             return;
         }
-        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             log::warn!("fs: could not inspect Mii database {}: {error}", path.display());
@@ -994,20 +1017,20 @@ fn file_command(
             let size = buffer.get(&mut system.memory, 3);
             let source = buffer.get(&mut system.memory, 6);
 
-            let written = match backing {
+            let result = match backing {
                 Some(FileBacking::Host(path)) => {
                     let mut data = vec![0u8; size as usize];
                     system.memory.read_bytes(source, &mut data);
-                    host_archive::write_at(&path, offset, &data) as u32
+                    host_archive::write_at(&path, offset, &data)
                 }
                 // anything else is read-only, the ROM image and the
                 // generated system archives have nowhere to put writes.
-                _ => 0,
+                _ => Err(errors::FS_NOT_IMPLEMENTED),
             };
 
             buffer.set(&mut system.memory, 0, Header::new(command, 2, 2).0);
-            buffer.set(&mut system.memory, 1, 0);
-            buffer.set(&mut system.memory, 2, written);
+            buffer.set(&mut system.memory, 1, result.as_ref().map_or_else(|error| error.0, |_| 0));
+            buffer.set(&mut system.memory, 2, result.unwrap_or(0) as u32);
             buffer.set(&mut system.memory, 3, (size << 4) | 0xA);
             buffer.set(&mut system.memory, 4, source);
             true
@@ -1037,15 +1060,27 @@ fn file_command(
             buffer.reply(&mut system.memory, command, &[0]);
             true
         }
-        // close
+        // close: commit host-backed files before discarding their handles.
         0x0808 => {
-            system.services.fs.files.remove(&file_id);
+            let result = match system.services.fs.files.remove(&file_id).map(|file| file.backing) {
+                Some(FileBacking::Host(path)) => host_archive::flush(&path),
+                _ => Ok(()),
+            };
+            reply_result(system, buffer, command, result);
+            true
+        }
+        // SetAttributes / SetPriority.
+        0x0807 | 0x080A => {
             buffer.reply(&mut system.memory, command, &[]);
             true
         }
-        // SetAttributes / Flush / SetPriority, host writes are already durable.
-        0x0807 | 0x0809 | 0x080A => {
-            buffer.reply(&mut system.memory, command, &[]);
+        // Flush: the game uses this for persistent data such as time-trial ghosts.
+        0x0809 => {
+            let result = match backing {
+                Some(FileBacking::Host(path)) => host_archive::flush(&path),
+                _ => Ok(()),
+            };
+            reply_result(system, buffer, command, result);
             true
         }
         // GetPriority
@@ -1608,8 +1643,16 @@ mod mii_database_seed_tests {
         seed_mii_database(&archive, &profile);
         assert_eq!(std::fs::read(&database_path).unwrap(), profile.database_data());
 
-        let existing = b"preserve an existing Mii database";
-        std::fs::write(&database_path, existing).unwrap();
+        // Older builds could leave a non-empty but entirely blank database.
+        let blank = vec![0u8; 0x4BD20];
+        std::fs::write(&database_path, &blank).unwrap();
+        seed_mii_database(&archive, &profile);
+        assert_eq!(std::fs::read(&database_path).unwrap(), profile.database_data());
+
+        // A database containing any real Mii is user-owned and remains unchanged.
+        let mut existing = vec![0u8; 0x08 + 0x5C];
+        existing[0x08 + 0x0C..0x08 + 0x10].copy_from_slice(&0x1234_5678u32.to_be_bytes());
+        std::fs::write(&database_path, &existing).unwrap();
         seed_mii_database(&archive, &crate::services::mii_selector::Mii::default());
         assert_eq!(std::fs::read(&database_path).unwrap(), existing);
 

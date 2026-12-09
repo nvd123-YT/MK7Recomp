@@ -315,22 +315,29 @@ pub fn read_at(path: &Path, offset: u64, buffer: &mut [u8]) -> usize {
     total
 }
 
-/// writes data at offset, growing the file if needed.
-pub fn write_at(path: &Path, offset: u64, data: &[u8]) -> usize {
-    let result = std::fs::OpenOptions::new()
+/// writes data at offset, growing the file if needed. The caller receives
+/// host I/O failures instead of a successful zero-byte write.
+pub fn write_at(path: &Path, offset: u64, data: &[u8]) -> Result<usize, ResultCode> {
+    std::fs::OpenOptions::new()
         .write(true)
         .open(path)
         .and_then(|mut file| {
             file.seek(SeekFrom::Start(offset))?;
             file.write_all(data)
-        });
-    match result {
-        Ok(()) => data.len(),
-        Err(error) => {
-            log::error!("fs: writing {path:?} failed: {error}");
-            0
-        }
-    }
+        })
+        .map(|()| data.len())
+        .map_err(io_error)
+}
+
+/// commits a host-backed guest file to stable storage. FS:Flush and close use
+/// this rather than assuming that dropping a File has synced the write.
+pub fn flush(path: &Path) -> Result<(), ResultCode> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(io_error)
 }
 
 pub fn size_of(path: &Path) -> u64 {
@@ -393,7 +400,8 @@ mod tests {
         assert_eq!(archive.create_file("/missing/x", 4), Err(errors::FS_PATH_NOT_FOUND));
 
         let host = archive.open_file("/dir/data.bin", false).unwrap();
-        assert_eq!(write_at(&host, 2, b"abcd"), 4);
+        assert_eq!(write_at(&host, 2, b"abcd").unwrap(), 4);
+        flush(&host).unwrap();
         assert_eq!(size_of(&host), 6);
         let mut buffer = [0u8; 8];
         assert_eq!(read_at(&host, 0, &mut buffer), 6);
@@ -403,6 +411,24 @@ mod tests {
         assert_eq!(listing, vec![DirectoryEntry { name: "data.bin".into(), is_directory: false, size: 6 }]);
         assert_eq!(archive.delete_directory("/dir", false), Err(errors::FS_DIRECTORY_NOT_EMPTY));
         archive.delete_directory("/dir", true).unwrap();
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn flush_syncs_written_data_and_reports_missing_files() {
+        let base = scratch("flush");
+        let archive = HostArchive::save_data(&base, 1);
+        archive.format(FormatInfo::default()).unwrap();
+        archive.create_file("/ghost.dat", 0).unwrap();
+        let path = archive.open_file("/ghost.dat", false).unwrap();
+
+        assert_eq!(write_at(&path, 0, b"ghost data").unwrap(), 10);
+        flush(&path).unwrap();
+        let mut bytes = [0u8; 10];
+        assert_eq!(read_at(&path, 0, &mut bytes), 10);
+        assert_eq!(&bytes, b"ghost data");
+        assert_eq!(flush(&base.join("missing.dat")), Err(errors::FS_NOT_IMPLEMENTED));
+
         let _ = std::fs::remove_dir_all(base);
     }
 

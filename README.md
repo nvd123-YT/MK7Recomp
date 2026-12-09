@@ -53,7 +53,7 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 
 - Press **Ctrl+F12** (or **Command+F12** on macOS) to start an MP4 gameplay clip; press it again to stop and encode the clip. The pause menu has matching Record MP4 / Stop MP4 clip controls.
 - Clips combine both emulator screens into one upright video at the emulator's exact ~59.83 FPS refresh cadence and include the game's stereo audio, captured directly from the emulated audio stream. The recording excludes the desktop, window borders and menu overlay.
-- MP4 encoding requires **FFmpeg built with the libx264 and AAC encoders**. The app checks for both before recording. Put `ffmpeg` on PATH or set `ZAKURO_FFMPEG` to its executable path. Frames are kept as temporary lossless PNGs and audio as a WAV until the clip is finalized, so allow enough disk space for longer sessions.
+- The Windows, Linux and macOS release packages include **FFmpeg 9.1** with the required `libx264` and AAC encoders, so no separate FFmpeg installation is needed. The bundled copy is used automatically; set `ZAKURO_FFMPEG` to override it with another compatible executable. Frames are kept as temporary lossless PNGs and audio as a WAV until the clip is finalized, so allow enough disk space for longer sessions.
 - Final MP4 clips are saved under the application's `clips` data folder, accessible from the pause menu. Temporary source frames are removed after a successful encode; if encoding fails, the source files remain for recovery.
 - Press **Ctrl+F11** (or **Command+F11** on macOS) to save a combined two-screen PNG screenshot in the application's `screenshots` folder. The pause menu's **Browse media gallery** and the library's **Media** button open one searchable in-app Media Gallery for both screenshots and MP4 clips. Select a PNG for an in-app preview, or choose **Play** on an MP4 to open it in the computer's default video player. Deletion requires confirmation and is restricted to files in the application's own screenshots and clips folders.
 
@@ -116,6 +116,15 @@ The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows
 ~~~
 packaging/macos-app.sh target/release/mario-kart-7 1.1.8 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.1.9 changes
+
+- Reduces Kalimari Desert's course-specific train-object search from every frame to a six-frame cadence, avoiding repeated 256-object pointer walks during collision reactions.
+- Repairs legacy blank Mii databases by seeding the Settings Mii profile only when no valid Mii record exists; populated Mii databases remain untouched. Incomplete dumped `CFL_Res.dat` files no longer mask the bundled open-source replacement.
+- Makes FS:Flush and file close sync host-backed save files, and propagates write failures instead of acknowledging failed writes. This improves the durability path used by time-trial ghost data.
+- Bundles a checksum-verified FFmpeg 9.1 executable with Windows, Linux, and macOS packages; MP4 recording no longer requires a separate FFmpeg installation.
+- Adds a rolling 120-frame frame-time graph to the F3 performance HUD, with a 16.7 ms target line for diagnosing stutter.
+- Bumps the Rust workspace to version 1.1.9.
+
 ## Version 1.1.8 changes
 
 - Adds the open-source 3DS Mii component archive fallback and initializes the shared Mii Maker database from the Settings Mii Editor profile when no saved Mii database exists. Existing user databases are preserved.

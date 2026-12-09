@@ -638,6 +638,11 @@ impl Running {
             let p95_ms = times.get(percentile_index).copied().unwrap_or(0.0);
             let worst_ms = times.last().copied().unwrap_or(0.0);
             let frames = self.frames.max(1) as f32;
+            let mut frame_times_ms = [0.0; 120];
+            for (slot, sample) in frame_times_ms.iter_mut().zip(self.frame_times_ms.iter()) {
+                *slot = *sample;
+            }
+            let frame_times_len = self.frame_times_ms.len();
             self.performance = menus::Performance {
                 fps: self.frames as f32 / elapsed.as_secs_f32(),
                 frame_ms: average_frame_ms,
@@ -648,6 +653,8 @@ impl Running {
                 draws_per_frame: self.sampled_draw_calls as f32 / frames,
                 vertices_per_frame: self.sampled_vertices as f32 / frames,
                 gpu_vertex_shaders: self.system.gpu.vertex_shading_on_gpu(),
+                frame_times_ms,
+                frame_times_len,
             };
             self.frames = 0;
             self.counting_since = now;

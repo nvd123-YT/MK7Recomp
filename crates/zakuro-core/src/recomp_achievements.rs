@@ -24,6 +24,9 @@ const GP_DATA_OFFSET: u32 = 0x70C;
 const RANKING_OFFSET: u32 = 0x10C;
 const TIRE_UNLOCKS_OFFSET: u32 = 0x4E4C;
 const GLIDER_UNLOCKS_OFFSET: u32 = 0x4E50;
+/// The Kalimari train achievement only needs a short-lived proximity check;
+/// avoid walking the full object list on every emulated frame during a hit.
+const TRAIN_SCAN_INTERVAL: u32 = 6;
 
 const CUP_EVENTS: [&str; 8] = [
     "mushroom_cup_won",
@@ -387,6 +390,7 @@ impl RecompAchievements {
             && race.course == 27
             && !self.train_hit_sent
             && (race.status_flags & 0x0003_0000 != 0 || race.hit_reaction.is_some_and(|value| value != 0x12))
+            && train_scan_due(self.frames_since_start)
             && train_is_nearby(memory, race.object_director, race.vehicle)
         {
             self.emit_event("kalimari_desert_train_hit");
@@ -549,6 +553,10 @@ fn race_context(memory: &Memory) -> Option<RaceContext> {
     })
 }
 
+fn train_scan_due(frame: u32) -> bool {
+    frame % TRAIN_SCAN_INTERVAL == 0
+}
+
 /// Pair the kart's collision/respawn indication with a nearby Kalimari Desert
 /// N64Train object. Passing beside the train without a hit does not count.
 fn train_is_nearby(memory: &Memory, object_director: u32, vehicle: u32) -> bool {
@@ -665,6 +673,15 @@ mod tests {
     #[test]
     fn usa_title_id_matches_the_mk7_media_id() {
         assert_eq!(MK7_USA, 0x0004_0000_0003_0800);
+    }
+
+    #[test]
+    fn kalimari_train_object_scan_is_rate_limited_to_every_sixth_frame() {
+        assert!(train_scan_due(0));
+        assert!(!train_scan_due(1));
+        assert!(!train_scan_due(5));
+        assert!(train_scan_due(TRAIN_SCAN_INTERVAL));
+        assert!(!train_scan_due(TRAIN_SCAN_INTERVAL + 1));
     }
 
     #[test]
