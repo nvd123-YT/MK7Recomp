@@ -177,6 +177,8 @@ pub enum Action {
     OpenClipsFolder,
     /// open the local screenshots folder.
     OpenScreenshotsFolder,
+    /// delete one app-owned PNG screenshot after confirmation.
+    DeleteScreenshot(PathBuf),
     /// delete an input recording after the user confirms.
     DeleteRecording(PathBuf),
 }
@@ -191,6 +193,14 @@ pub struct Menus {
     pub recordings_open: bool,
     recording_search: String,
     removing_recording: Option<PathBuf>,
+    /// whether the local two-screen screenshot gallery is being shown.
+    pub screenshots_open: bool,
+    screenshot_search: String,
+    screenshot_preview_path: Option<PathBuf>,
+    screenshot_preview_texture: Option<(PathBuf, egui::TextureHandle)>,
+    screenshot_preview_loading: Option<(PathBuf, Receiver<Result<egui::ColorImage, String>>)>,
+    screenshot_preview_error: Option<(PathBuf, String)>,
+    removing_screenshot: Option<PathBuf>,
     achievement_search: String,
     achievement_filter: AchievementFilter,
     achievement_sort: AchievementSort,
@@ -263,6 +273,15 @@ pub struct Menus {
 /// one local input recording, shown in the recordings library.
 #[derive(Debug, Clone)]
 pub struct RecordingEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: String,
+    pub modified: String,
+}
+
+/// one locally saved two-screen PNG screenshot.
+#[derive(Debug, Clone)]
+pub struct ScreenshotEntry {
     pub path: PathBuf,
     pub name: String,
     pub size: String,
@@ -419,8 +438,8 @@ impl Menus {
                     if ui.button("Clips").on_hover_text("Open saved MP4 gameplay clips.").clicked() {
                         actions.push(Action::OpenClipsFolder);
                     }
-                    if ui.button("Screenshots").on_hover_text("Open saved two-screen PNG screenshots.").clicked() {
-                        actions.push(Action::OpenScreenshotsFolder);
+                    if ui.button("Screenshots").on_hover_text("Browse and preview saved two-screen PNG screenshots.").clicked() {
+                        self.screenshots_open = true;
                     }
                     if ui.add_enabled(settings.games.is_some(), egui::Button::new("Refresh")).clicked() {
                         actions.push(Action::Rescan);
@@ -720,6 +739,9 @@ impl Menus {
                 if ui.add_sized([200.0, 26.0], egui::Button::new("Open clips folder")).clicked() {
                     actions.push(Action::OpenClipsFolder);
                 }
+                if ui.add_sized([200.0, 26.0], egui::Button::new("Browse screenshots")).clicked() {
+                    self.screenshots_open = true;
+                }
                 if ui.add_sized([200.0, 26.0], egui::Button::new("Open screenshots folder")).clicked() {
                     actions.push(Action::OpenScreenshotsFolder);
                 }
@@ -843,8 +865,8 @@ impl Menus {
                     if ui.button("Open MP4 clips").clicked() {
                         actions.push(Action::OpenClipsFolder);
                     }
-                    if ui.button("Open screenshots").clicked() {
-                        actions.push(Action::OpenScreenshotsFolder);
+                    if ui.button("Browse screenshots").clicked() {
+                        self.screenshots_open = true;
                     }
                     if ui.add_enabled(game_available && !recording_active, egui::Button::new("Import / play…")).clicked() {
                         actions.push(Action::PickRecording);
@@ -914,6 +936,179 @@ impl Menus {
                 });
         }
         self.recordings_open = open;
+        actions
+    }
+
+    /// browse, preview and remove locally saved two-screen screenshots.
+    pub fn screenshots(&mut self, ctx: &egui::Context, entries: &[ScreenshotEntry]) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let mut open = self.screenshots_open;
+
+        if let Some(path) = self.screenshot_preview_path.clone() {
+            let has_texture = self.screenshot_preview_texture.as_ref()
+                .is_some_and(|(loaded, _)| loaded == &path);
+            let is_loading = self.screenshot_preview_loading.as_ref()
+                .is_some_and(|(loading, _)| loading == &path);
+            let has_error = self.screenshot_preview_error.as_ref()
+                .is_some_and(|(failed, _)| failed == &path);
+            if !has_texture && !is_loading && !has_error {
+                let (send, receive) = channel();
+                let decode_path = path.clone();
+                std::thread::spawn(move || {
+                    let _ = send.send(decode(&decode_path));
+                });
+                self.screenshot_preview_texture = None;
+                self.screenshot_preview_error = None;
+                self.screenshot_preview_loading = Some((path, receive));
+            }
+        }
+
+        let completed = self.screenshot_preview_loading.as_ref().and_then(|(path, receive)| {
+            match receive.try_recv() {
+                Ok(result) => Some((path.clone(), result)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some((path.clone(), Err("The screenshot preview worker stopped unexpectedly.".to_owned())))
+                }
+            }
+        });
+        if let Some((path, result)) = completed {
+            self.screenshot_preview_loading = None;
+            match result {
+                Ok(image) => {
+                    let texture = ctx.load_texture(
+                        format!("screenshot preview {}", path.display()),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.screenshot_preview_texture = Some((path, texture));
+                    self.screenshot_preview_error = None;
+                }
+                Err(error) => {
+                    self.screenshot_preview_texture = None;
+                    self.screenshot_preview_error = Some((path, error));
+                }
+            }
+        }
+        if self.screenshot_preview_loading.is_some() {
+            ctx.request_repaint();
+        }
+
+        egui::Window::new("Screenshot Gallery")
+            .id(egui::Id::new("screenshot-gallery"))
+            .open(&mut open)
+            .default_size([900.0, 590.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Browse your saved top-and-bottom-screen PNG captures. Select a screenshot to preview it; deleting a file requires confirmation.").weak());
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.screenshot_search)
+                        .hint_text("Filter screenshots")
+                        .desired_width(240.0));
+                    if ui.button("Open screenshots folder").clicked() {
+                        actions.push(Action::OpenScreenshotsFolder);
+                    }
+                });
+                ui.separator();
+
+                let search = self.screenshot_search.trim().to_lowercase();
+                let visible: Vec<_> = entries.iter()
+                    .filter(|entry| search.is_empty() || entry.name.to_lowercase().contains(&search))
+                    .collect();
+
+                ui.columns(2, |columns| {
+                    columns[0].set_min_width(310.0);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(&mut columns[0], |ui| {
+                            if visible.is_empty() {
+                                ui.label(RichText::new(if entries.is_empty() {
+                                    "No screenshots yet. Press Ctrl/Cmd+F11 or use Screenshot in the pause menu while a race is running."
+                                } else {
+                                    "No screenshots match this search."
+                                }).weak());
+                            }
+                            for entry in &visible {
+                                let selected = self.screenshot_preview_path.as_ref() == Some(&entry.path);
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(RichText::new(&entry.name).strong());
+                                            ui.label(RichText::new(format!("{} · {}", entry.size, entry.modified)).weak().small());
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui.button("Delete").on_hover_text("Remove this local PNG after confirmation.").clicked() {
+                                                self.removing_screenshot = Some(entry.path.clone());
+                                            }
+                                            if ui.selectable_label(selected, "Preview").clicked() {
+                                                self.screenshot_preview_path = Some(entry.path.clone());
+                                                self.screenshot_preview_error = None;
+                                                self.screenshot_preview_texture = None;
+                                                self.screenshot_preview_loading = None;
+                                            }
+                                        });
+                                    });
+                                });
+                                ui.add_space(4.0);
+                            }
+                        });
+
+                    columns[1].vertical(|ui| {
+                        ui.heading("Preview");
+                        match self.screenshot_preview_path.as_ref() {
+                            Some(path) => {
+                                ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).weak().small());
+                                if let Some((loaded, texture)) = &self.screenshot_preview_texture {
+                                    if loaded == path {
+                                        let source = texture.size_vec2();
+                                        let available = ui.available_size();
+                                        let scale = (available.x / source.x.max(1.0))
+                                            .min((available.y / source.y.max(1.0)).max(0.05))
+                                            .min(1.0);
+                                        ui.add(egui::Image::new(texture).fit_to_exact_size(source * scale));
+                                    } else {
+                                        ui.spinner();
+                                    }
+                                } else if let Some((failed, error)) = &self.screenshot_preview_error {
+                                    if failed == path {
+                                        ui.colored_label(Color32::LIGHT_RED, format!("Could not preview this screenshot: {error}"));
+                                    } else {
+                                        ui.spinner();
+                                    }
+                                } else {
+                                    ui.spinner();
+                                    ui.label("Loading screenshot preview…");
+                                }
+                            }
+                            None => {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(80.0);
+                                    ui.label(RichText::new("Select a screenshot on the left to preview it here.").weak());
+                                });
+                            }
+                        }
+                    });
+                });
+            });
+
+        self.screenshots_open = open;
+        if let Some(path) = self.removing_screenshot.clone() {
+            egui::Window::new("Delete screenshot?")
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(path.file_name().unwrap_or_default().to_string_lossy().as_ref());
+                    ui.label("This permanently removes the local PNG file.");
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.removing_screenshot = None;
+                        }
+                        if ui.button(RichText::new("Delete screenshot").color(Color32::LIGHT_RED)).clicked() {
+                            actions.push(Action::DeleteScreenshot(path.clone()));
+                            self.removing_screenshot = None;
+                        }
+                    });
+                });
+        }
         actions
     }
 
