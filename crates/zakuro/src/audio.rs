@@ -18,12 +18,19 @@ const STRETCH_BELOW: usize = TARGET / 2;
 /// the queue near its target, too little to hear.
 const DRIFT: f64 = 0.005;
 
+/// scales audio consumption to the measured game-time rate.
+fn playback_step(base_step: f64, speed: f64) -> f64 {
+    base_step * speed.clamp(0.25, 8.0)
+}
+
 /// the console's samples waiting to be played.
 struct Queue {
     samples: VecDeque<[f32; 2]>,
     /// how far the output is between the first two samples.
     fraction: f64,
-    /// console samples per output sample.
+    /// console samples per output sample at normal 3DS speed.
+    base_step: f64,
+    /// console samples per output sample at the current emulation speed.
     step: f64,
     /// ran dry, and waits to fill up before it plays again.
     starved: bool,
@@ -37,6 +44,10 @@ struct Queue {
 }
 
 impl Queue {
+    fn set_playback_speed(&mut self, speed: f64) {
+        self.step = playback_step(self.base_step, speed);
+    }
+
     /// the next output sample, between two of the console's.
     fn next(&mut self) -> [f32; 2] {
         if !self.starved && self.samples.len() < 2 {
@@ -209,6 +220,7 @@ impl Audio {
         let queue = Arc::new(Mutex::new(Queue {
             samples: VecDeque::new(),
             fraction: 0.0,
+            base_step: rate / config.sample_rate.0 as f64,
             step: rate / config.sample_rate.0 as f64,
             starved: true,
             last: [0.0; 2],
@@ -224,6 +236,15 @@ impl Audio {
         }?;
         stream.play().map_err(|e| e.to_string())?;
         Ok(Audio { queue, volume: std::cell::Cell::new(1.0), stretch: std::cell::RefCell::new(Stretch::new()), _stream: stream })
+    }
+
+    /// follows the emulator's game-time rate. The audio device still runs
+    /// at its fixed host rate, so samples are consumed faster when the game
+    /// is being emulated faster.
+    pub fn set_playback_speed(&self, speed: f64) {
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.set_playback_speed(speed);
+        }
     }
 
     /// how many times the sound ran dry since the last call.
@@ -308,6 +329,14 @@ fn stream<T: SizedSample + FromSample<f32>>(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn playback_speed_scales_audio_without_unbounded_values() {
+        assert_eq!(super::playback_step(0.5, 2.0), 1.0);
+        assert_eq!(super::playback_step(0.5, 0.1), 0.125);
+        assert_eq!(super::playback_step(0.5, 20.0), 4.0);
+    }
+
+
     use super::*;
 
     fn queue(samples: usize, step: f64) -> Queue {

@@ -747,6 +747,9 @@ pub struct Settings {
     pub texture_packs: bool,
     /// draw a picture in between each two of a game at 30 frames a second.
     pub frame_interpolation: bool,
+    /// remove the 3DS frame deadline and vertical-blank cap; game time and audio speed up together.
+    #[serde(default)]
+    pub unlocked_fps: bool,
     /// run a game's recompiled code when it has some, rather than
     /// interpreting everything.
     pub recompiled: bool,
@@ -826,6 +829,7 @@ impl Default for Settings {
             plugins_3gx_enabled: false,
             texture_packs: true,
             frame_interpolation: false,
+            unlocked_fps: false,
             recompiled: true,
             scale: 2,
             layout: Screens::Stacked,
@@ -1017,6 +1021,17 @@ mod tests {
     }
 
     #[test]
+    fn unlocked_fps_defaults_off_and_round_trips() {
+        let old_settings: Settings = toml::from_str("show_fps = true\n").unwrap();
+        assert!(!old_settings.unlocked_fps, "existing settings files retain the safe frame cap");
+
+        let settings = Settings { unlocked_fps: true, ..Settings::default() };
+        let encoded = toml::to_string_pretty(&settings).unwrap();
+        let decoded: Settings = toml::from_str(&encoded).unwrap();
+        assert!(decoded.unlocked_fps);
+    }
+
+    #[test]
     fn three_gx_plugins_are_disabled_by_default() {
         assert!(!Settings::default().plugins_3gx_enabled);
 
@@ -1053,6 +1068,7 @@ mod tests {
         assert_eq!(settings.scale, 2);
         assert_eq!(settings.layout, Screens::Stacked);
         assert!(!settings.plugins_3gx_enabled);
+        assert!(!settings.unlocked_fps);
     }
 
     /// a game plays with what it has of its own, and with the general

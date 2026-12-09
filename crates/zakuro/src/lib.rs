@@ -202,6 +202,8 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         fast_forward_toggle: false,
         fast_forwarding: false,
         next_shown: Instant::now(),
+        last_emulated_frame: None,
+        emulation_speed: 1.0,
         stop: false,
         camera: None,
         microphone: None,
@@ -749,6 +751,10 @@ struct App {
     /// when fast forward shows its next frame, on a grid at the console's
     /// frame rate.
     next_shown: Instant,
+    /// last emulated frame's start, used to follow unlocked game speed in audio.
+    last_emulated_frame: Option<Instant>,
+    /// measured emulation speed relative to the 3DS's normal frame rate.
+    emulation_speed: f64,
     stop: bool,
     /// what the running game's cameras were given to see, to give them
     /// another only when the settings change it.
@@ -821,6 +827,11 @@ fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool
     playing && behind && waits && skipped < MAX_SKIPPED
 }
 
+/// an unlocked game has no guest-frame deadline and presents every emulated frame.
+fn unlocked_gameplay(playing: bool, unlocked_fps: bool) -> bool {
+    playing && unlocked_fps
+}
+
 /// what the player is told when the 3D can't be drawn on the GPU.
 const GPU_FALLBACK: &str = "The 3D can't be drawn on the GPU, as Vulkan isn't working on this computer, so it's drawn in software. \
 Games run much slower that way, and texture packs are left out. Updating the graphics driver usually fixes it; the log says \
@@ -839,13 +850,13 @@ impl ApplicationHandler for App {
             Renderer::OpenGl => RendererKind::OpenGl,
         });
 
-        let backend = Backend::create(event_loop, attributes.clone(), renderer).or_else(|error| {
+        let backend = Backend::create(event_loop, attributes.clone(), renderer, self.settings.unlocked_fps).or_else(|error| {
             if renderer != RendererKind::Vulkan {
                 return Err(error);
             }
             // a machine without a working Vulkan driver still gets a window
             log::warn!("could not start the Vulkan backend, {error}, presenting with OpenGL instead");
-            Backend::create(event_loop, attributes, RendererKind::OpenGl)
+            Backend::create(event_loop, attributes, RendererKind::OpenGl, self.settings.unlocked_fps)
         });
         match backend {
             Ok((window, mut backend)) => {
@@ -1953,6 +1964,17 @@ impl App {
     fn apply_settings(&mut self) {
         self.settings.save();
         self.active = self.settings.for_game(self.program_id());
+        self.last_emulated_frame = None;
+        self.emulation_speed = 1.0;
+        if let Some(audio) = &self.audio {
+            audio.set_playback_speed(1.0);
+        }
+        if let Some(backend) = &mut self.backend {
+            if let Err(error) = backend.set_unlocked_fps(self.settings.unlocked_fps) {
+                log::warn!("could not apply unlocked frame pacing: {error}");
+                self.menus.message = Some(format!("The display could not change its frame-pacing mode: {error}"));
+            }
+        }
         if let Some(game) = &mut self.game {
             game.system.config.mii = self.settings.mii.clone();
             if game.system.gpu.interpolates() != self.active.frame_interpolation {
@@ -2725,13 +2747,24 @@ impl App {
         if fast != self.fast_forwarding {
             self.fast_forwarding = fast;
             if !fast {
-                // back at the console's pace, with no sound piled up
+                // back at the normal audio rate, with no sound piled up
                 if let Some(audio) = &self.audio {
                     audio.clear();
+                    audio.set_playback_speed(1.0);
                 }
+                self.emulation_speed = 1.0;
+                self.last_emulated_frame = None;
                 self.next_frame = Instant::now();
             }
         }
+        if !playing {
+            self.emulation_speed = 1.0;
+            self.last_emulated_frame = None;
+            if let Some(audio) = &self.audio {
+                audio.set_playback_speed(1.0);
+            }
+        }
+        let unlocked_fps = unlocked_gameplay(playing, self.settings.unlocked_fps);
         if playing {
             let start = Instant::now();
             self.emulate();
@@ -2742,8 +2775,8 @@ impl App {
         }
 
         self.next_frame += FRAME_TIME;
-        if fast {
-            // nothing to wait for
+        if fast || unlocked_fps {
+            // no guest-frame deadline while fast-forwarding or unlocked.
             self.next_frame = Instant::now();
         }
         // behind the schedule, showing the frame would wait on the display,
@@ -2753,7 +2786,13 @@ impl App {
         // console's frame rate, waiting on the display for no more
         let behind = Instant::now() > self.next_frame;
         let waits = self.backend.as_ref().is_some_and(Backend::waits_for_display);
-        let unshown = if fast { Instant::now() < self.next_shown } else { skips_showing(playing, behind, waits, self.skipped) };
+        let unshown = if unlocked_fps {
+            false
+        } else if fast {
+            Instant::now() < self.next_shown
+        } else {
+            skips_showing(playing, behind, waits, self.skipped)
+        };
         if unshown {
             self.skipped += 1;
         } else {
@@ -2762,7 +2801,11 @@ impl App {
             self.present(event_loop);
             // the next one a frame later, or right away after falling
             // behind, at the console's rate on average
-            self.next_shown = (self.next_shown + FRAME_TIME).max(Instant::now() - FRAME_TIME);
+            self.next_shown = if unlocked_fps {
+                Instant::now()
+            } else {
+                (self.next_shown + FRAME_TIME).max(Instant::now() - FRAME_TIME)
+            };
             self.spent.showing.add(start.elapsed());
             self.shown += 1;
         }
@@ -2800,6 +2843,32 @@ impl App {
 
     /// runs one frame of the game.
     fn emulate(&mut self) {
+        if self.settings.unlocked_fps && !self.fast_forwarding {
+            let now = Instant::now();
+            if let Some(previous) = self.last_emulated_frame {
+                let elapsed = now.saturating_duration_since(previous);
+                let measured = if (Duration::from_micros(500)..=Duration::from_secs(1)).contains(&elapsed) {
+                    (FRAME_TIME.as_secs_f64() / elapsed.as_secs_f64()).clamp(0.25, 8.0)
+                } else {
+                    1.0
+                };
+                self.emulation_speed = self.emulation_speed * 0.8 + measured * 0.2;
+            } else {
+                self.emulation_speed = 1.0;
+            }
+            self.last_emulated_frame = Some(now);
+            if let Some(audio) = &self.audio {
+                audio.set_playback_speed(self.emulation_speed);
+            }
+        } else {
+            self.last_emulated_frame = None;
+            if self.emulation_speed != 1.0 {
+                self.emulation_speed = 1.0;
+                if let Some(audio) = &self.audio {
+                    audio.set_playback_speed(1.0);
+                }
+            }
+        }
         let Some(game) = &mut self.game else { return };
         let input = match &mut game.replay {
             Some(replay) => replay.input(game.frame),
@@ -3409,5 +3478,18 @@ mod tests {
         assert!(!skips_showing(true, true, false, 0), "mailbox shows every frame");
         assert!(!skips_showing(true, false, true, 0), "on time");
         assert!(!skips_showing(false, true, true, 0), "paused");
+    }
+}
+
+
+#[cfg(test)]
+mod unlocked_fps_tests {
+    use super::*;
+
+    #[test]
+    fn unlocked_gameplay_is_limited_to_active_gameplay() {
+        assert!(unlocked_gameplay(true, true));
+        assert!(!unlocked_gameplay(false, true), "menus and paused states remain paced");
+        assert!(!unlocked_gameplay(true, false), "the default frame cap remains enabled");
     }
 }

@@ -2061,6 +2061,8 @@ impl Menus {
                 ui.separator();
                 ui.heading("Emulation");
                 language(ui, &mut settings.language);
+                ui.checkbox(&mut settings.unlocked_fps, "Unlock frame rate")
+                    .on_hover_text("Removes the 59.83 FPS emulation deadline and disables vertical-blank pacing where the display supports it. The game and its sound run faster together at the speed your computer can sustain. This changes game timing and may make online play or timing-sensitive features unreliable.");
                 ui.separator();
                 ui.heading("Mii Profile");
                 ui.horizontal(|ui| {
