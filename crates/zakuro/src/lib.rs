@@ -840,8 +840,14 @@ fn should_emulate(playing: bool, fast_forwarding: bool, accelerated: bool, frame
 
 /// use every synchronized display refresh when high-refresh interpolation is
 /// requested and the presenter really waits for VSync.
-fn high_refresh_presentation(unlocked_fps: bool, vsync: bool, waits_for_display: bool) -> bool {
-    unlocked_fps && vsync && waits_for_display
+fn high_refresh_presentation(
+    unlocked_fps: bool,
+    vsync: bool,
+    waits_for_display: bool,
+    high_refresh_display: bool,
+    interpolation_available: bool,
+) -> bool {
+    unlocked_fps && vsync && waits_for_display && high_refresh_display && interpolation_available
 }
 
 /// what the player is told when the 3D can't be drawn on the GPU.
@@ -1975,6 +1981,15 @@ impl App {
         }
     }
 
+    /// the current monitor can present 60Hz guest frames with one
+    /// interpolated image between them only at roughly 120Hz or faster.
+    fn high_refresh_display(&self) -> bool {
+        self.window.as_ref()
+            .and_then(|window| window.current_monitor())
+            .and_then(|monitor| monitor.refresh_rate_millihertz())
+            .is_some_and(|refresh| refresh >= 115_000)
+    }
+
     /// saves the settings and puts to use what can change right away.
     fn apply_settings(&mut self) {
         self.settings.save();
@@ -2752,6 +2767,11 @@ impl App {
         // a game waiting on its keyboard waits for the user, not running
         let typing = self.game.as_ref().is_some_and(|game| game.system.keyboard_request().is_some());
         let playing = self.game.is_some() && !self.paused && !self.menus.over_game() && !typing;
+        let high_refresh_display = self.high_refresh_display();
+        let interpolate_full_rate = self.settings.unlocked_fps && self.settings.vsync && high_refresh_display;
+        if let Some(game) = &mut self.game {
+            game.system.set_high_refresh_interpolation(interpolate_full_rate);
+        }
         self.playtime.tick(playing);
         // Tab or a controller's right trigger, or the right stick's click
         // while ZR has the trigger, whichever no button of the console's is on
@@ -2862,10 +2882,13 @@ impl App {
         }
 
         let now = Instant::now();
+        let interpolation_available = self.game.as_ref().is_some_and(|game| game.system.gpu.interpolates());
         let display_paced = high_refresh_presentation(
             self.settings.unlocked_fps,
             self.settings.vsync,
             waits,
+            high_refresh_display,
+            interpolation_available,
         );
         if !display_paced && now < self.next_frame {
             std::thread::sleep(self.next_frame - now);
@@ -3541,9 +3564,11 @@ mod unlocked_fps_tests {
 
     #[test]
     fn high_refresh_output_uses_vsync_without_speeding_up_guest_time() {
-        assert!(high_refresh_presentation(true, true, true));
-        assert!(!high_refresh_presentation(false, true, true), "ordinary VSync stays on the standard path");
-        assert!(!high_refresh_presentation(true, false, false), "uncapped mode is not display paced");
-        assert!(!high_refresh_presentation(true, true, false), "a presenter without working VSync must not busy-loop");
+        assert!(high_refresh_presentation(true, true, true, true, true));
+        assert!(!high_refresh_presentation(false, true, true, true, true), "ordinary VSync stays on the standard path");
+        assert!(!high_refresh_presentation(true, false, false, true, true), "uncapped mode is not display paced");
+        assert!(!high_refresh_presentation(true, true, false, true, true), "a presenter without working VSync must not busy-loop");
+        assert!(!high_refresh_presentation(true, true, true, false, true), "60Hz screens cannot show 120 unique frames");
+        assert!(!high_refresh_presentation(true, true, true, true, false), "unsupported interpolation must retain ordinary pacing");
     }
 }

@@ -190,6 +190,9 @@ pub type Screen = (std::sync::Arc<Vec<u8>>, u32, u32);
 #[derive(Default)]
 struct Pacing {
     refreshes: u64,
+    /// the host display is roughly twice the guest frame rate, so a 60Hz
+    /// title can have an interpolated image between every guest frame.
+    interpolate_every_frame: bool,
     /// the refresh the top screen got its last new picture at, and that
     /// picture.
     new_at: u64,
@@ -1129,7 +1132,7 @@ impl System {
         let matches = self.gpu.frame_done();
         let pacing = &mut self.pacing;
         pacing.matches = matches;
-        let half_refresh_rate = matches!(gap, 1 | 2);
+        let half_refresh_rate = gap == 2 || (gap == 1 && pacing.interpolate_every_frame);
         pacing.between = half_refresh_rate && matches.is_some_and(|matches| matches.smooth());
         pacing.shown += pacing.between as u64;
         // Keep paired GPU buffers for both 30->60 and 60->120 output.
@@ -1140,8 +1143,15 @@ impl System {
     /// when it draws one every other refresh, see pace, or stops. it says
     /// whether it does, it takes the host's GPU showing the screens.
     pub fn set_interpolation(&mut self, on: bool) -> bool {
-        self.pacing = Pacing::default();
+        let interpolate_every_frame = self.pacing.interpolate_every_frame;
+        self.pacing = Pacing { interpolate_every_frame, ..Pacing::default() };
         self.gpu.set_interpolation(on)
+    }
+
+    /// whether consecutive 60Hz guest frames should also be interpolated,
+    /// for a host display running at roughly 120Hz or faster.
+    pub fn set_high_refresh_interpolation(&mut self, on: bool) {
+        self.pacing.interpolate_every_frame = on;
     }
 
     /// how the draws of the last frame matched the frame before's, for frame
