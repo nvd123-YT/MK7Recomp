@@ -2011,6 +2011,9 @@ impl Menus {
                     if ui.button("Export .mii…").on_hover_text("Save this profile as a standard 0x60-byte 3DS Mii record.").clicked() {
                         action = Some(Action::ExportMii);
                     }
+                    if ui.button("Randomize appearance").on_hover_text("Generate a new random Mii look while keeping the name, creator, birthday and favorite status.").clicked() {
+                        mii.randomize_appearance();
+                    }
                 });
                 ui.separator();
                 ui.heading("Identity");
