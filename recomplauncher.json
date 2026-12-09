@@ -38,7 +38,7 @@
     ],
     "label": "Recompiling Mario Kart 7's code on your PC",
     "done": [
-      "{data}/prepared-1.2.0"
+      "{data}/prepared-1.2.1"
     ]
   },
   "config": [
@@ -76,6 +76,7 @@
         "show_fps": "false",
         "network_provider": "\"off\"",
         "auto_repair_uidhmac": "false",
+        "vsync": "true",
         "unlocked_fps": "false"
       }
     }
@@ -501,27 +502,32 @@
       }
     },
     {
+      "id": "vsync",
+      "label": "VSync",
+      "group": "Performance",
+      "help": "Synchronize presentation to the display's vertical blank. When enabled, gameplay retains normal 59.83 FPS timing even on high-refresh monitors.",
+      "choices": [
+        {"label": "On", "set": {"vsync": "true"}},
+        {"label": "Off", "set": {"vsync": "false"}}
+      ],
+      "defaults": {"vsync": "true"}
+    },
+    {
       "id": "unlocked_fps",
       "label": "Unlocked frame rate",
       "group": "Performance",
-      "help": "Removes the 59.83 FPS game-time cap and disables vertical-blank pacing where supported. The game and sound speed up together to match the computer's actual emulation rate; online and timing-sensitive gameplay may be unreliable.",
+      "help": "Removes the 59.83 FPS game-time cap only when VSync is off. Turning this on also enables VSync automatically to protect normal game speed; turn VSync off separately to run accelerated emulation.",
       "choices": [
         {
           "label": "On",
-          "set": {
-            "unlocked_fps": "true"
-          }
+          "set": {"unlocked_fps": "true", "vsync": "true"}
         },
         {
           "label": "Off",
-          "set": {
-            "unlocked_fps": "false"
-          }
+          "set": {"unlocked_fps": "false"}
         }
       ],
-      "defaults": {
-        "unlocked_fps": "false"
-      }
+      "defaults": {"unlocked_fps": "false"}
     },
     {
       "id": "scale",

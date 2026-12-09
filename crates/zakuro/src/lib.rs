@@ -828,8 +828,8 @@ fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool
 }
 
 /// an unlocked game has no guest-frame deadline and presents every emulated frame.
-fn unlocked_gameplay(playing: bool, fast_forwarding: bool, unlocked_fps: bool) -> bool {
-    playing && !fast_forwarding && unlocked_fps
+fn unlocked_gameplay(playing: bool, fast_forwarding: bool, unlocked_fps: bool, vsync: bool) -> bool {
+    playing && !fast_forwarding && unlocked_fps && !vsync
 }
 
 /// what the player is told when the 3D can't be drawn on the GPU.
@@ -850,13 +850,13 @@ impl ApplicationHandler for App {
             Renderer::OpenGl => RendererKind::OpenGl,
         });
 
-        let backend = Backend::create(event_loop, attributes.clone(), renderer, self.settings.unlocked_fps).or_else(|error| {
+        let backend = Backend::create(event_loop, attributes.clone(), renderer, self.settings.vsync).or_else(|error| {
             if renderer != RendererKind::Vulkan {
                 return Err(error);
             }
             // a machine without a working Vulkan driver still gets a window
             log::warn!("could not start the Vulkan backend, {error}, presenting with OpenGL instead");
-            Backend::create(event_loop, attributes, RendererKind::OpenGl, self.settings.unlocked_fps)
+            Backend::create(event_loop, attributes, RendererKind::OpenGl, self.settings.vsync)
         });
         match backend {
             Ok((window, mut backend)) => {
@@ -1970,7 +1970,7 @@ impl App {
             audio.set_playback_speed(1.0);
         }
         if let Some(backend) = &mut self.backend {
-            if let Err(error) = backend.set_unlocked_fps(self.settings.unlocked_fps) {
+            if let Err(error) = backend.set_vsync(self.settings.vsync) {
                 log::warn!("could not apply unlocked frame pacing: {error}");
                 self.menus.message = Some(format!("The display could not change its frame-pacing mode: {error}"));
             }
@@ -2764,10 +2764,10 @@ impl App {
                 audio.set_playback_speed(1.0);
             }
         }
-        let unlocked_fps = unlocked_gameplay(playing, fast, self.settings.unlocked_fps);
+        let unlocked_fps = unlocked_gameplay(playing, fast, self.settings.unlocked_fps, self.settings.vsync);
         if playing {
             let start = Instant::now();
-            self.emulate();
+            self.emulate(unlocked_fps);
             self.spent.emulating.add(start.elapsed());
         } else if let Some(audio) = &self.audio {
             // the sound stops with the game, which is not falling behind
@@ -2842,8 +2842,8 @@ impl App {
     }
 
     /// runs one frame of the game.
-    fn emulate(&mut self) {
-        if self.settings.unlocked_fps && !self.fast_forwarding {
+    fn emulate(&mut self, unlocked_fps: bool) {
+        if unlocked_fps {
             let now = Instant::now();
             if let Some(previous) = self.last_emulated_frame {
                 let elapsed = now.saturating_duration_since(previous);
@@ -3488,9 +3488,10 @@ mod unlocked_fps_tests {
 
     #[test]
     fn unlocked_gameplay_is_limited_to_active_gameplay() {
-        assert!(unlocked_gameplay(true, false, true));
-        assert!(!unlocked_gameplay(false, false, true), "menus and paused states remain paced");
-        assert!(!unlocked_gameplay(true, true, true), "fast forward keeps its existing presentation cadence");
-        assert!(!unlocked_gameplay(true, false, false), "the default frame cap remains enabled");
+        assert!(unlocked_gameplay(true, false, true, false), "unlocked mode is active only with VSync off");
+        assert!(!unlocked_gameplay(true, false, true, true), "VSync keeps game time at the normal 3DS cadence");
+        assert!(!unlocked_gameplay(false, false, true, false), "menus and paused states remain paced");
+        assert!(!unlocked_gameplay(true, true, true, false), "fast forward keeps its existing presentation cadence");
+        assert!(!unlocked_gameplay(true, false, false, false), "the default frame cap remains enabled");
     }
 }

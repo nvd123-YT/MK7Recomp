@@ -747,7 +747,9 @@ pub struct Settings {
     pub texture_packs: bool,
     /// draw a picture in between each two of a game at 30 frames a second.
     pub frame_interpolation: bool,
-    /// remove the 3DS frame deadline and vertical-blank cap; game time and audio speed up together.
+    /// synchronize presentation to the display's vertical blank.
+    pub vsync: bool,
+    /// remove the 3DS frame deadline when VSync is off; game time and audio speed up together.
     #[serde(default)]
     pub unlocked_fps: bool,
     /// run a game's recompiled code when it has some, rather than
@@ -829,6 +831,7 @@ impl Default for Settings {
             plugins_3gx_enabled: false,
             texture_packs: true,
             frame_interpolation: false,
+            vsync: true,
             unlocked_fps: false,
             recompiled: true,
             scale: 2,
@@ -1138,5 +1141,18 @@ mod tests {
             layout = layout.next();
         }
         assert_eq!(layout, Screens::Stacked);
+    }
+}
+
+
+#[cfg(test)]
+mod vsync_compatibility_tests {
+    use super::Settings;
+
+    #[test]
+    fn existing_settings_default_to_vsync_enabled() {
+        let settings: Settings = toml::from_str("unlocked_fps = true").unwrap();
+        assert!(settings.vsync);
+        assert!(settings.unlocked_fps);
     }
 }

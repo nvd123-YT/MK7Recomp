@@ -2061,8 +2061,14 @@ impl Menus {
                 ui.separator();
                 ui.heading("Emulation");
                 language(ui, &mut settings.language);
-                ui.checkbox(&mut settings.unlocked_fps, "Unlock frame rate")
-                    .on_hover_text("Removes the 59.83 FPS emulation deadline and disables vertical-blank pacing where the display supports it. The game and its sound run faster together at the speed your computer can sustain. This changes game timing and may make online play or timing-sensitive features unreliable.");
+                let unlocked_changed = ui.checkbox(&mut settings.unlocked_fps, "Unlock frame rate")
+                    .on_hover_text("Removes the normal 59.83 FPS game-time cap. Turning it on automatically enables VSync to prevent tearing and keep game timing normal; turn VSync off separately if you deliberately want accelerated emulation.")
+                    .changed();
+                if unlocked_changed && settings.unlocked_fps {
+                    settings.vsync = true;
+                }
+                ui.checkbox(&mut settings.vsync, "VSync")
+                    .on_hover_text("Synchronize presentation to your display. When enabled, gameplay keeps the normal 59.83 FPS 3DS timing even on high-refresh monitors. This is separate from Unlock frame rate; turning VSync off allows unlocked emulation to run faster than normal.");
                 ui.separator();
                 ui.heading("Mii Profile");
                 ui.horizontal(|ui| {

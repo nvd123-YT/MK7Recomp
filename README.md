@@ -67,7 +67,7 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 
 The title-specific recompiled output stays on the user's computer. It is not included in this repository, CI artifacts, or GitHub Releases.
 
-To run faster than the normal 59.83 FPS 3DS cadence, enable **Settings → Emulation → Unlock frame rate**. The game and audio then run at the fastest rate the computer and display backend can sustain. It is disabled by default; accelerated timing can affect online and timing-sensitive gameplay. RecompLauncher also exposes the option in its Performance settings group.
+**Frame pacing:** VSync is enabled by default and is also exposed in RecompLauncher. Enabling **Unlock frame rate** automatically turns VSync on; with VSync enabled, the game remains at the normal 59.83 FPS 3DS timing, including on high-refresh monitors. VSync remains a separate setting and can be turned off afterward to allow accelerated, uncapped emulation; game time and audio then run faster together, which may affect online and timing-sensitive gameplay.
 
 3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Installing or updating any modpack or `.chpack` file never enables 3GX loading automatically, even when `CTGP-7.3gx` is present. The Mods window reports whether CTGP-7 resources are available; enable plugins manually under Compatibility settings only when intentionally testing CTGP-7. CTGP-7 remains experimental and has not been validated end-to-end in this runtime.
 
@@ -116,14 +116,18 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.0 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.1 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.1 changes
+
+- Adds a separate VSync setting for OpenGL and Vulkan presentation, enabled by default and exposed in RecompLauncher.
+- Enabling **Unlock frame rate** automatically enables VSync. While VSync is on, gameplay keeps its normal 59.83 FPS timing even on high-refresh monitors, preventing the 2×–4× game-speed issue caused by uncapped emulation.
+- VSync can still be switched off separately to allow intentionally accelerated, uncapped emulation; audio follows the faster game clock.
+- Bumps the Rust workspace to version 1.2.1.
+
 ## Version 1.2.0 changes
 
-- Adds an **Unlock frame rate** setting that removes the 59.83 FPS emulation deadline and vertical-blank limit where the display backend supports immediate presentation.
-- Keeps game-time audio synchronized with measured emulation speed rather than allowing the host audio queue to accumulate. The game and sound speed up together; this is accelerated emulation, not frame interpolation, and online or timing-sensitive gameplay may be unreliable.
-- Keeps the normal 59.83 FPS frame cap as the default for compatibility.
-- Bumps the Rust workspace to version 1.2.0.
+- Introduced the optional uncapped emulation path and audio-rate following. Version 1.2.1 makes VSync independent and ensures normal game timing while it is enabled.
 
 ## Version 1.1.9 changes
 

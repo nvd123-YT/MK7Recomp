@@ -110,8 +110,8 @@ pub struct VulkanPresenter {
     /// the device and instance, when the renderer draws on them too, which
     /// go with the last of the two rather than with this.
     shared: Option<Arc<SharedDevice>>,
-    /// choose an immediate present mode when unlocked FPS is enabled.
-    unlocked_fps: bool,
+    /// use FIFO presentation when VSync is enabled.
+    vsync: bool,
     /// whether a present waits for the display, as FIFO does.
     waits: bool,
 
@@ -142,7 +142,7 @@ impl VulkanPresenter {
     pub fn new(
         window: &(impl HasDisplayHandle + HasWindowHandle),
         size: (u32, u32),
-        unlocked_fps: bool,
+        vsync: bool,
     ) -> Result<VulkanPresenter, PresentError> {
         let entry = crate::instance::entry()
             .map_err(|e| fail(format!("no Vulkan loader: {e}")))?;
@@ -402,7 +402,7 @@ impl VulkanPresenter {
             sampler,
             gpu_sets,
             shared: ManuallyDrop::into_inner(shared),
-            unlocked_fps,
+            vsync,
             waits: true,
             command_pool,
             command_buffers,
@@ -471,16 +471,19 @@ impl VulkanPresenter {
         // as FIFO does on Mesa under Wayland, holds the next frame back with
         // it. FIFO is always there otherwise. ZAKURO_PRESENT_MODE=fifo,
         // mailbox or immediate picks one
-        let wanted = match std::env::var("ZAKURO_PRESENT_MODE").as_deref() {
-            Ok("fifo") => vec![vk::PresentModeKHR::FIFO],
-            Ok("immediate") => vec![vk::PresentModeKHR::IMMEDIATE],
-            Ok("mailbox") => vec![vk::PresentModeKHR::MAILBOX],
-            _ if self.unlocked_fps => vec![
-                vk::PresentModeKHR::IMMEDIATE,
-                vk::PresentModeKHR::MAILBOX,
-                vk::PresentModeKHR::FIFO,
-            ],
-            _ => vec![vk::PresentModeKHR::MAILBOX, vk::PresentModeKHR::FIFO],
+        let wanted = if self.vsync {
+            vec![vk::PresentModeKHR::FIFO]
+        } else {
+            match std::env::var("ZAKURO_PRESENT_MODE").as_deref() {
+                Ok("fifo") => vec![vk::PresentModeKHR::FIFO],
+                Ok("immediate") => vec![vk::PresentModeKHR::IMMEDIATE],
+                Ok("mailbox") => vec![vk::PresentModeKHR::MAILBOX],
+                _ => vec![
+                    vk::PresentModeKHR::IMMEDIATE,
+                    vk::PresentModeKHR::MAILBOX,
+                    vk::PresentModeKHR::FIFO,
+                ],
+            }
         };
         let present_mode = wanted.into_iter().find(|mode| present_modes.contains(mode)).unwrap_or(vk::PresentModeKHR::FIFO);
         self.waits = present_mode == vk::PresentModeKHR::FIFO;
@@ -623,19 +626,19 @@ impl VulkanPresenter {
         self.waits
     }
 
-    /// changes the swapchain's present mode between vertical-blank pacing
-    /// and the fastest mode the device supports.
-    pub fn set_unlocked_fps(&mut self, unlocked_fps: bool) -> Result<(), PresentError> {
-        if self.unlocked_fps == unlocked_fps {
+    /// changes the swapchain's present mode between FIFO VSync and the
+    /// fastest supported mode without vertical-blank synchronization.
+    pub fn set_vsync(&mut self, vsync: bool) -> Result<(), PresentError> {
+        if self.vsync == vsync {
             return Ok(());
         }
         unsafe { self.device.device_wait_idle() }
-            .map_err(vk_fail("waiting for the device before changing present mode"))?;
-        let previous = self.unlocked_fps;
+            .map_err(vk_fail("waiting for the device before changing VSync"))?;
+        let previous = self.vsync;
         let previous_waits = self.waits;
-        self.unlocked_fps = unlocked_fps;
+        self.vsync = vsync;
         if let Err(error) = self.build_swapchain() {
-            self.unlocked_fps = previous;
+            self.vsync = previous;
             self.waits = previous_waits;
             return Err(error);
         }
