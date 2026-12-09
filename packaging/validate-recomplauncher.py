@@ -10,7 +10,6 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import stat
 import sys
 from pathlib import Path
 from typing import Any
@@ -28,7 +27,7 @@ REQUIRED_PROGRAMS = {
 }
 
 PLATFORM_ASSETS = {
-    "windows": ("mario-kart-7.exe",),
+    "windows": ("mario-kart-7.exe", "ffmpeg/ffmpeg.exe"),
     "macos": (
         "Mario Kart 7 Recompiled.app",
         "Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7",
