@@ -8,6 +8,14 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/release.yml"
+      - "recomplauncher.json"
+      - "packaging/validate-recomplauncher.py"
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - ".github/workflows/ci.yml"
+      - "recomplauncher.json"
+      - "packaging/validate-recomplauncher.py"
   workflow_dispatch:
     inputs:
       tag:
