@@ -99,6 +99,9 @@ jobs:
           name: resolved-cargo-lock
           path: .
 
+      - name: Validate RecompLauncher manifest
+        run: python packaging/validate-recomplauncher.py recomplauncher.json --repo nvd123-YT/MK7Recomp
+
       - name: Build desktop runtime
         run: cargo build --release --locked -p zakuro
 
@@ -175,6 +178,7 @@ jobs:
           Expand-Archive -Path ${{ matrix.archive }} -DestinationPath package-check -Force
           if (!(Test-Path package-check/recomplauncher.json)) { throw "recomplauncher.json is missing from the Windows package" }
           if (!(Test-Path package-check/ffmpeg/ffmpeg.exe)) { throw "Bundled FFmpeg is missing from the Windows package" }
+          python packaging/validate-recomplauncher.py package-check/recomplauncher.json --repo nvd123-YT/MK7Recomp --platform windows
 
       - name: Package for Linux
         if: runner.os == 'Linux'
@@ -186,10 +190,10 @@ jobs:
           cp README.md LICENSE THIRD_PARTY_NOTICES.md recomplauncher.json package/
           tar czf ${{ matrix.archive }} -C package .
           tar -tzf ${{ matrix.archive }} | grep -F recomplauncher.json
+          python3 packaging/validate-recomplauncher.py package/recomplauncher.json --repo nvd123-YT/MK7Recomp --platform linux-tarball
           sh packaging/appimage.sh target/release/mario-kart-7 "$FFMPEG_BIN" mario-kart-7-linux-x86_64.AppImage
           APPIMAGE_EXTRACT_AND_RUN=1 ./mario-kart-7-linux-x86_64.AppImage --appimage-extract >/dev/null
-          test -f squashfs-root/recomplauncher.json
-          test -x squashfs-root/usr/bin/ffmpeg/ffmpeg
+          python3 packaging/validate-recomplauncher.py squashfs-root/recomplauncher.json --repo nvd123-YT/MK7Recomp --platform linux-appimage
           rm -rf squashfs-root
           APPIMAGE_EXTRACT_AND_RUN=1 RUST_LOG=info ./mario-kart-7-linux-x86_64.AppImage --test-pattern --headless 1 --mute
 
@@ -208,6 +212,7 @@ jobs:
           test -x "unpacked/Mario Kart 7 Recompiled.app/Contents/Resources/ffmpeg/ffmpeg"
           test -f "unpacked/Mario Kart 7 Recompiled.app/Contents/Resources/THIRD_PARTY_NOTICES.md"
           test -f "unpacked/Mario Kart 7 Recompiled.app/Contents/Resources/recomplauncher.json"
+          python3 packaging/validate-recomplauncher.py unpacked/recomplauncher.json --repo nvd123-YT/MK7Recomp --platform macos
           RUST_LOG=info "unpacked/Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7" --test-pattern --headless 1 --mute ${{ matrix.try }}
 
       - uses: actions/upload-artifact@v7
