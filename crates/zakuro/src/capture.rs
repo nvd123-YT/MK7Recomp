@@ -36,7 +36,30 @@ fn stamp() -> Result<u128, String> {
 }
 
 fn encoder() -> std::ffi::OsString {
-    std::env::var_os("ZAKURO_FFMPEG").unwrap_or_else(|| "ffmpeg".into())
+    if let Some(path) = std::env::var_os("ZAKURO_FFMPEG") {
+        return path;
+    }
+    if let Ok(executable) = std::env::current_exe() {
+        if let Some(path) = bundled_encoder_for(&executable, cfg!(windows)) {
+            return path.into_os_string();
+        }
+    }
+    "ffmpeg".into()
+}
+
+/// Finds the app-local FFmpeg executable used by release packages. Keeping this
+/// separate makes the Windows, AppImage/tarball and macOS bundle layouts testable.
+fn bundled_encoder_for(executable: &std::path::Path, windows: bool) -> Option<std::path::PathBuf> {
+    let name = if windows { "ffmpeg.exe" } else { "ffmpeg" };
+    let directory = executable.parent()?;
+    [
+        directory.join("ffmpeg").join(name),
+        directory.join("../Resources/ffmpeg").join(name),
+        directory.join("../share/mario-kart-7/ffmpeg").join(name),
+    ]
+    .into_iter()
+    .find(|candidate| candidate.is_file())
+    .and_then(|candidate| candidate.canonicalize().ok())
 }
 
 /// whether an FFmpeg executable is available for MP4 encoding.
@@ -273,5 +296,53 @@ mod tests {
         assert_eq!(frame.get_pixel(0, 1).0, [0, 0, 0, 255]);
         assert_eq!(frame.get_pixel(1, 1).0, [0, 0, 255, 255]);
         assert_eq!(frame.get_pixel(2, 1).0, [0, 0, 255, 255]);
+    }
+}
+
+#[cfg(test)]
+mod bundled_encoder_tests {
+    use super::*;
+
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("zakuro-ffmpeg-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    #[test]
+    fn finds_ffmpeg_beside_the_desktop_executable() {
+        let root = scratch("adjacent");
+        let executable = root.join("mario-kart-7");
+        let bundled = root.join("ffmpeg/ffmpeg");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"test executable").unwrap();
+        assert_eq!(bundled_encoder_for(&executable, false), Some(bundled.canonicalize().unwrap()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn finds_ffmpeg_inside_a_macos_app_bundle() {
+        let root = scratch("macos");
+        let executable = root.join("Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7");
+        let bundled = root.join("Mario Kart 7 Recompiled.app/Contents/Resources/ffmpeg/ffmpeg");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"test executable").unwrap();
+        assert_eq!(bundled_encoder_for(&executable, false), Some(bundled.canonicalize().unwrap()));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn uses_the_windows_executable_name_for_a_bundled_build() {
+        let root = scratch("windows");
+        let executable = root.join("mario-kart-7.exe");
+        let bundled = root.join("ffmpeg/ffmpeg.exe");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
+        std::fs::write(&bundled, b"test executable").unwrap();
+        assert_eq!(bundled_encoder_for(&executable, true), Some(bundled.canonicalize().unwrap()));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

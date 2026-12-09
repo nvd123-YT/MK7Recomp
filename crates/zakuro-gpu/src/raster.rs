@@ -1825,15 +1825,36 @@ impl TextureCache {
 
     /// the texture, when it was checked during this list and nothing drew
     /// over it since.
-    fn checked(&self, key: TextureKey, size: u32) -> Option<Found> {
-        let decoded = self.entries.get(&key)?;
-        let (list, writes) = decoded.checked;
+    fn checked(&mut self, key: TextureKey, size: u32) -> Option<Found> {
+        let list = self.list;
+        let writes = self.writes;
+        let decoded = self.entries.get_mut(&key)?;
+        let (checked_list, checked_writes) = decoded.checked;
+        if checked_list != list {
+            return None;
+        }
+
+        // No GPU memory writes have happened since this texture was last
+        // checked, so its cached texels are still valid without walking the
+        // command list's written ranges again.
+        if checked_writes == writes {
+            return Some((decoded.texels.clone(), decoded.replacement.clone()));
+        }
+
         let addr = key.0;
         let overwritten = self
             .written
             .iter()
-            .any(|&(start, length, at)| at > writes && start < addr.saturating_add(size) && addr < start.saturating_add(length));
-        (list == self.list && !overwritten).then(|| (decoded.texels.clone(), decoded.replacement.clone()))
+            .any(|&(start, length, at)| at > checked_writes && start < addr.saturating_add(size) && addr < start.saturating_add(length));
+        if overwritten {
+            return None;
+        }
+
+        // Advance the per-texture write checkpoint after proving that any
+        // intervening writes were disjoint. Repeated lookups can now take the
+        // constant-time path above until another write occurs.
+        decoded.checked = (list, writes);
+        Some((decoded.texels.clone(), decoded.replacement.clone()))
     }
 
     /// the texture, when memory has had nothing written over it since its
@@ -2327,32 +2348,38 @@ fn drawn_texture<M: GpuMemory>(registers: &[u32], memory: &M, unit: usize) -> Op
 
 /// the guest memory a texture unit reads, when it is on.
 #[cfg(feature = "vulkan")]
-fn texture_ranges<M: GpuMemory>(registers: &[u32], memory: &M, unit: usize) -> Vec<(u32, u32)> {
-    if registers[REG_TEXTURE_CONFIG] & (1 << unit) == 0 {
-        return Vec::new();
-    }
-    let base = TEXTURE_UNIT_BASES[unit];
-    let dimensions = registers[base + 1];
-    let (height, width) = (dimensions & 0x7FF, (dimensions >> 16) & 0x7FF);
-    let format = texture_format(registers, unit);
-    if unit == 0 && matches!((registers[base + 2] >> 28) & 7, 1 | 4) {
-        if width == 0 {
-            return Vec::new();
+fn texture_ranges<M: GpuMemory>(
+    registers: &[u32],
+    memory: &M,
+    unit: usize,
+) -> impl Iterator<Item = (u32, u32)> {
+    // A texture unit reads at most six cube faces. Keep these ranges inline:
+    // this function is called for each active texture unit on every draw.
+    let mut ranges = [None; 6];
+    if registers[REG_TEXTURE_CONFIG] & (1 << unit) != 0 {
+        let base = TEXTURE_UNIT_BASES[unit];
+        let dimensions = registers[base + 1];
+        let (height, width) = (dimensions & 0x7FF, (dimensions >> 16) & 0x7FF);
+        let format = texture_format(registers, unit);
+        if unit == 0 && matches!((registers[base + 2] >> 28) & 7, 1 | 4) {
+            if width != 0 {
+                let size = texture_bytes(format, width, width, level_count(registers, base, width, width)) as u32;
+                for (face, slot) in ranges.iter_mut().enumerate() {
+                    let address = cube_face_address(registers, base, face);
+                    if address != 0 {
+                        *slot = Some((memory.translate(address), size));
+                    }
+                }
+            }
+        } else {
+            let address = loc_register(registers, base + 4);
+            if width != 0 && height != 0 && address != 0 {
+                let size = texture_bytes(format, width, height, level_count(registers, base, width, height));
+                ranges[0] = Some((memory.translate(address), size as u32));
+            }
         }
-        let size = texture_bytes(format, width, width, level_count(registers, base, width, width)) as u32;
-        return (0..6)
-            .filter_map(|face| {
-                let address = cube_face_address(registers, base, face);
-                (address != 0).then(|| (memory.translate(address), size))
-            })
-            .collect();
     }
-    let address = loc_register(registers, base + 4);
-    if width == 0 || height == 0 || address == 0 {
-        return Vec::new();
-    }
-    let size = texture_bytes(format, width, height, level_count(registers, base, width, height));
-    vec![(memory.translate(address), size as u32)]
+    ranges.into_iter().flatten()
 }
 
 /// where and how depth testing reads/writes, or None when disabled.
@@ -4403,12 +4430,19 @@ mod tests {
         assert!(cache.checked(key, 256).is_none(), "never seen");
         cache.decoded(key, &[0x11; 256]);
         assert!(cache.checked(key, 256).is_some());
+        let initial_checkpoint = cache.entries.get(&key).unwrap().checked;
+
         cache.wrote(0x5000, 0x100);
         assert!(cache.checked(key, 256).is_some(), "a draw somewhere else");
+        let advanced_checkpoint = cache.entries.get(&key).unwrap().checked;
+        assert!(advanced_checkpoint.1 > initial_checkpoint.1);
+        assert!(cache.checked(key, 256).is_some(), "same write checkpoint takes the fast path");
+
         cache.wrote(0x1080, 0x10);
         assert!(cache.checked(key, 256).is_none(), "a draw over it");
         cache.decoded(key, &[0x11; 256]);
         assert!(cache.checked(key, 256).is_some(), "checked again after the draw");
+
         // buffers drawn into in turn, the one over it again after
         cache.wrote(0x5000, 0x100);
         assert!(cache.checked(key, 256).is_some(), "drawn over before it was checked");
@@ -4416,6 +4450,23 @@ mod tests {
         assert!(cache.checked(key, 256).is_none(), "drawn over again");
         cache.begin_list();
         assert!(cache.checked(key, 256).is_none(), "a new list");
+    }
+
+    #[cfg(feature = "vulkan")]
+    #[test]
+    fn texture_memory_ranges_are_stack_backed_for_a_single_texture() {
+        let mut registers = target_registers();
+        let memory = ConsoleMemory::default();
+        let base = TEXTURE_UNIT_BASES[0];
+        registers[REG_TEXTURE_CONFIG] = 1;
+        registers[base + 1] = (8 << 16) | 8;
+        registers[base + 4] = 0x400; // physical address 0x2000 after loc_register.
+        registers[base + 13] = 0; // RGBA8.
+        let ranges: Vec<_> = texture_ranges(&registers, &memory, 0).collect();
+        assert_eq!(ranges, vec![(0x2000, texture_bytes(TextureFormat::Rgba8, 8, 8, 1) as u32)]);
+
+        registers[REG_TEXTURE_CONFIG] = 0;
+        assert!(texture_ranges(&registers, &memory, 0).next().is_none());
     }
 
     /// a few tiles of a texture rewritten, as a title animating sprites in

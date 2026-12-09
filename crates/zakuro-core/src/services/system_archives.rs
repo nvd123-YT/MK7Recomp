@@ -78,6 +78,7 @@ const MII_RESOURCE_PATHS: &[&str] = &[
     "CFL_Res.dat",
     "CFL_Res.data",
 ];
+const MIN_CFL_RES_SIZE: usize = 0x1000;
 
 /// Open-source replacement RomFS used by Azahar/Citra when the console's
 /// Mii component archive is unavailable. It contains a real CFL_Res.dat
@@ -93,7 +94,18 @@ pub fn mii_data(data_dir: Option<&std::path::Path>) -> Vec<u8> {
         .iter()
         .map(std::path::PathBuf::from)
         .chain(MII_RESOURCE_PATHS.iter().filter_map(|path| Some(data_dir?.join(path))))
-        .find_map(|path| std::fs::read(path).ok().filter(|data| !data.is_empty()));
+        .find_map(|path| match std::fs::read(&path) {
+            Ok(data) if data.len() >= MIN_CFL_RES_SIZE => Some(data),
+            Ok(data) if !data.is_empty() => {
+                log::warn!(
+                    "ignoring incomplete Mii resource dump at {} ({} bytes); trying the next source",
+                    path.display(),
+                    data.len()
+                );
+                None
+            }
+            _ => None,
+        });
 
     match dumped {
         Some(data) => {
@@ -290,8 +302,23 @@ mod tests {
             include_bytes!("../../../../assets/mii/mii.app.romfs")
         );
         let fallback_resource = resource(fallback_image);
-        assert!(fallback_resource.len() > 0x1000);
+        assert!(fallback_resource.len() > MIN_CFL_RES_SIZE);
         assert!(fallback_resource.iter().any(|byte| *byte != 0));
+    }
+
+    #[test]
+    fn a_truncated_mii_resource_dump_does_not_mask_the_bundled_fallback() {
+        let dir = std::env::temp_dir().join(format!("zakuro-mii-truncated-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sysdata")).unwrap();
+        std::fs::write(dir.join("sysdata/CFL_Res.dat"), [0x11u8; 128]).unwrap();
+
+        let image = mii_data(Some(&dir));
+        let romfs = RomFs::parse_level3(&image, 0).expect("the fallback archive should parse");
+        let entry = romfs.lookup("CFL_Res.dat").expect("the fallback resource should exist");
+        assert!(entry.data_size as usize > MIN_CFL_RES_SIZE);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// the TLS trust store is loaded from the user's own decrypted NAND

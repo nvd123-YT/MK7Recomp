@@ -2,15 +2,20 @@
 # packs the macOS binary as Mario Kart 7 Recompiled.app, with MoltenVK inside so that the 3D
 # draws on the GPU with nothing else installed, and zips it.
 #
-#   macos-app.sh <binary> <version> <output.zip>
+#   macos-app.sh <binary> <ffmpeg> <version> <output.zip>
 set -eu
 
 moltenvk_url=https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
 moltenvk_sha256=f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
 
 binary=$1
-version=$2
-output=$(pwd)/$3
+ffmpeg=$2
+version=$3
+output=$(pwd)/$4
+if [ ! -x "$ffmpeg" ]; then
+    echo "FFmpeg executable is missing or not executable: $ffmpeg" >&2
+    exit 1
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -24,11 +29,14 @@ echo "$moltenvk_sha256  $work/moltenvk.tar" | shasum -a 256 -c -
 tar xf "$work/moltenvk.tar" -C "$work" MoltenVK/LICENSE MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib
 
 contents="$work/Mario Kart 7 Recompiled.app/Contents"
-mkdir -p "$contents/MacOS" "$contents/Resources" "$contents/Frameworks"
+mkdir -p "$contents/MacOS" "$contents/Resources/ffmpeg" "$contents/Frameworks"
 cp "$binary" "$contents/MacOS/mario-kart-7"
+cp "$ffmpeg" "$contents/Resources/ffmpeg/ffmpeg"
+chmod 755 "$contents/Resources/ffmpeg/ffmpeg"
 cp "$work/MoltenVK/MoltenVK/dynamic/dylib/macOS/libMoltenVK.dylib" "$contents/Frameworks/"
 cp "$work/MoltenVK/LICENSE" "$contents/Resources/MoltenVK-LICENSE"
 cp "$here/../recomplauncher.json" "$contents/Resources/recomplauncher.json"
+cp "$here/../THIRD_PARTY_NOTICES.md" "$contents/Resources/THIRD_PARTY_NOTICES.md"
 cp "$here/Info.plist" "$contents/Info.plist"
 /usr/libexec/PlistBuddy \
     -c "Set :CFBundleShortVersionString $version" \
@@ -54,6 +62,9 @@ package="$work/package"
 mkdir "$package"
 cp -R "$work/Mario Kart 7 Recompiled.app" "$package/"
 cp "$here/../recomplauncher.json" "$package/recomplauncher.json"
+cp "$here/../THIRD_PARTY_NOTICES.md" "$package/THIRD_PARTY_NOTICES.md"
 test -f "$package/recomplauncher.json"
+test -x "$package/Mario Kart 7 Recompiled.app/Contents/Resources/ffmpeg/ffmpeg"
+test -f "$package/Mario Kart 7 Recompiled.app/Contents/Resources/THIRD_PARTY_NOTICES.md"
 test -f "$package/Mario Kart 7 Recompiled.app/Contents/Resources/recomplauncher.json"
 (cd "$package" && /usr/bin/zip -qry "$output" .)

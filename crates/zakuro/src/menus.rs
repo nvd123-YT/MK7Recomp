@@ -16,7 +16,7 @@ use crate::settings::{
 };
 
 /// Sampled runtime metrics shown by the F3 performance HUD.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Performance {
     pub fps: f32,
     pub frame_ms: f32,
@@ -28,6 +28,27 @@ pub struct Performance {
     pub draws_per_frame: f32,
     pub vertices_per_frame: f32,
     pub gpu_vertex_shaders: Option<bool>,
+    /// Most recent 120 measured frame intervals, in milliseconds, oldest first.
+    pub frame_times_ms: [f32; 120],
+    pub frame_times_len: usize,
+}
+
+impl Default for Performance {
+    fn default() -> Self {
+        Self {
+            fps: 0.0,
+            frame_ms: 0.0,
+            p95_ms: 0.0,
+            worst_ms: 0.0,
+            emulation_ms: 0.0,
+            gpu_host_ms: 0.0,
+            draws_per_frame: 0.0,
+            vertices_per_frame: 0.0,
+            gpu_vertex_shaders: None,
+            frame_times_ms: [0.0; 120],
+            frame_times_len: 0,
+        }
+    }
 }
 
 impl Performance {
@@ -682,6 +703,40 @@ impl Menus {
                         Some(false) => "Vertex shaders: CPU",
                         None => "Vertex shaders: hardware rasterizer unavailable",
                     });
+
+                    // 120 samples are approximately the last two seconds at
+                    // MK7's refresh cadence. Spikes are capped at 50 ms so
+                    // short hitches remain visible beside the 16.7 ms target.
+                    let (graph, _) = ui.allocate_exact_size(
+                        Vec2::new(300.0, 58.0),
+                        egui::Sense::hover(),
+                    );
+                    let painter = ui.painter_at(graph);
+                    painter.rect_filled(graph, 2.0, Color32::from_black_alpha(24));
+                    let target_y = graph.bottom() - (16.67 / 50.0) * graph.height();
+                    painter.line_segment(
+                        [egui::pos2(graph.left(), target_y), egui::pos2(graph.right(), target_y)],
+                        egui::Stroke::new(1.0, Color32::LIGHT_GREEN),
+                    );
+                    let count = perf.frame_times_len.min(perf.frame_times_ms.len());
+                    if count > 1 {
+                        let points: Vec<egui::Pos2> = perf.frame_times_ms[..count]
+                            .iter()
+                            .enumerate()
+                            .map(|(index, frame_ms)| {
+                                let x = graph.left()
+                                    + index as f32 / (count - 1) as f32 * graph.width();
+                                let y = graph.bottom()
+                                    - frame_ms.clamp(0.0, 50.0) / 50.0 * graph.height();
+                                egui::pos2(x, y)
+                            })
+                            .collect();
+                        painter.add(egui::Shape::line(
+                            points,
+                            egui::Stroke::new(1.5, Color32::LIGHT_BLUE),
+                        ));
+                    }
+                    ui.label(RichText::new("Frame time · last 120 frames · green = 16.7 ms target").weak().small());
                 });
             });
         }

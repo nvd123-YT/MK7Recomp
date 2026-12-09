@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: release tag to publish (for example v1.1.8)
+        description: release tag to publish (for example v1.1.9)
         required: true
       build_ref:
         description: branch, tag, or commit to build; use main for the current release source
@@ -85,7 +85,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           apt-get update
-          apt-get install -y build-essential ca-certificates clang curl file git libasound2-dev libudev-dev pkg-config zsync
+          apt-get install -y build-essential ca-certificates clang curl file git libasound2-dev libudev-dev pkg-config unzip zsync
           curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -112,15 +112,84 @@ jobs:
           $env:RUST_LOG = 'info'
           target/release/mario-kart-7.exe --test-pattern --headless 1 --mute
 
+      - name: Download bundled FFmpeg for Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = "$env:RUNNER_TEMP/ffmpeg-9.1-win64.zip"
+          $checksums = "$env:RUNNER_TEMP/ffmpeg-checksums.sha256"
+          $url = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n9.1-latest-win64-gpl-9.1.zip"
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          Invoke-WebRequest -Uri "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/checksums.sha256" -OutFile $checksums
+          $line = Get-Content $checksums | Where-Object { $_ -match '\sffmpeg-n9\.1-latest-win64-gpl-9\.1\.zip$' } | Select-Object -First 1
+          if (!$line) { throw "FFmpeg 9.1 checksum was not published" }
+          $expected = ($line.Trim() -split '\s+')[0].ToLowerInvariant()
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "FFmpeg 9.1 checksum mismatch" }
+          $extract = "$env:RUNNER_TEMP/ffmpeg-extract"
+          Expand-Archive -Path $archive -DestinationPath $extract -Force
+          $ffmpeg = Get-ChildItem -Path $extract -Filter ffmpeg.exe -File -Recurse | Where-Object { $_.FullName -match '\\bin\\ffmpeg\.exe$' } | Select-Object -First 1
+          if (!$ffmpeg) { throw "The FFmpeg archive did not contain bin/ffmpeg.exe" }
+          New-Item -ItemType Directory -Force -Path target/bundle-ffmpeg | Out-Null
+          Copy-Item $ffmpeg.FullName target/bundle-ffmpeg/ffmpeg.exe
+          $encoders = & target/bundle-ffmpeg/ffmpeg.exe -hide_banner -encoders 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0 -or $encoders -notmatch 'libx264' -or $encoders -notmatch '\baac\b') { throw "Bundled FFmpeg is missing H.264/AAC encoders" }
+          "FFMPEG_BIN=$((Resolve-Path target/bundle-ffmpeg/ffmpeg.exe).Path)" >> $env:GITHUB_ENV
+
+      - name: Download bundled FFmpeg for Linux and macOS
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          case "$RUNNER_OS/$RUNNER_ARCH" in
+            Linux/X64) platform=linux; arch=amd64 ;;
+            macOS/ARM64) platform=macos; arch=arm64 ;;
+            macOS/X64) platform=macos; arch=amd64 ;;
+            *) echo "Unsupported FFmpeg package target: $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          url="https://ffmpeg.martin-riedl.de/redirect/latest/$platform/$arch/release/ffmpeg.zip"
+          mkdir -p "$RUNNER_TEMP/ffmpeg-extract" target/bundle-ffmpeg
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$url" -o "$RUNNER_TEMP/ffmpeg.zip"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$url.sha256" -o "$RUNNER_TEMP/ffmpeg.zip.sha256"
+          expected="$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/ffmpeg.zip.sha256")"
+          actual="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$RUNNER_TEMP/ffmpeg.zip")"
+          test -n "$expected" && test "$expected" = "$actual"
+          unzip -q "$RUNNER_TEMP/ffmpeg.zip" -d "$RUNNER_TEMP/ffmpeg-extract"
+          ffmpeg_path="$(find "$RUNNER_TEMP/ffmpeg-extract" -type f -name ffmpeg | head -n 1)"
+          test -n "$ffmpeg_path"
+          install -m 755 "$ffmpeg_path" target/bundle-ffmpeg/ffmpeg
+          target/bundle-ffmpeg/ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/ffmpeg-encoders.txt" 2>&1
+          grep -q libx264 "$RUNNER_TEMP/ffmpeg-encoders.txt"
+          grep -Eq '\baac\b' "$RUNNER_TEMP/ffmpeg-encoders.txt"
+          echo "FFMPEG_BIN=$PWD/target/bundle-ffmpeg/ffmpeg" >> "$GITHUB_ENV"
+
+      - name: Package for Windows
+        if: runner.os == 'Windows'
+        run: |
+          Get-Content recomplauncher.json -Raw | ConvertFrom-Json | Out-Null
+          New-Item -ItemType Directory -Force -Path package | Out-Null
+          New-Item -ItemType Directory -Force -Path package/ffmpeg | Out-Null
+          Copy-Item target/release/mario-kart-7.exe package/
+          Copy-Item $env:FFMPEG_BIN package/ffmpeg/ffmpeg.exe
+          Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md, recomplauncher.json package/
+          Compress-Archive -Path package/* -DestinationPath ${{ matrix.archive }}
+          Expand-Archive -Path ${{ matrix.archive }} -DestinationPath package-check -Force
+          if (!(Test-Path package-check/recomplauncher.json)) { throw "recomplauncher.json is missing from the Windows package" }
+          if (!(Test-Path package-check/ffmpeg/ffmpeg.exe)) { throw "Bundled FFmpeg is missing from the Windows package" }
+
       - name: Package for Linux
         if: runner.os == 'Linux'
         run: |
           python3 -m json.tool recomplauncher.json > /dev/null
-          tar czf ${{ matrix.archive }} README.md LICENSE recomplauncher.json -C target/release mario-kart-7
-          tar -tzf ${{ matrix.archive }} | grep -Fx recomplauncher.json
-          sh packaging/appimage.sh target/release/mario-kart-7 mario-kart-7-linux-x86_64.AppImage
+          mkdir -p package/ffmpeg
+          cp target/release/mario-kart-7 package/
+          cp target/bundle-ffmpeg/ffmpeg package/ffmpeg/
+          cp README.md LICENSE THIRD_PARTY_NOTICES.md recomplauncher.json package/
+          tar czf ${{ matrix.archive }} -C package .
+          tar -tzf ${{ matrix.archive }} | grep -F recomplauncher.json
+          sh packaging/appimage.sh target/release/mario-kart-7 "$FFMPEG_BIN" mario-kart-7-linux-x86_64.AppImage
           APPIMAGE_EXTRACT_AND_RUN=1 ./mario-kart-7-linux-x86_64.AppImage --appimage-extract >/dev/null
           test -f squashfs-root/recomplauncher.json
+          test -x squashfs-root/usr/bin/ffmpeg/ffmpeg
           rm -rf squashfs-root
           APPIMAGE_EXTRACT_AND_RUN=1 RUST_LOG=info ./mario-kart-7-linux-x86_64.AppImage --test-pattern --headless 1 --mute
 
@@ -133,9 +202,11 @@ jobs:
           if [ "$version" = "main" ]; then
             version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           fi
-          sh packaging/macos-app.sh target/release/mario-kart-7 "$version" ${{ matrix.archive }}
+          sh packaging/macos-app.sh target/release/mario-kart-7 "$FFMPEG_BIN" "$version" ${{ matrix.archive }}
           ditto -x -k ${{ matrix.archive }} unpacked
           test -f unpacked/recomplauncher.json
+          test -x "unpacked/Mario Kart 7 Recompiled.app/Contents/Resources/ffmpeg/ffmpeg"
+          test -f "unpacked/Mario Kart 7 Recompiled.app/Contents/Resources/THIRD_PARTY_NOTICES.md"
           test -f "unpacked/Mario Kart 7 Recompiled.app/Contents/Resources/recomplauncher.json"
           RUST_LOG=info "unpacked/Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7" --test-pattern --headless 1 --mute ${{ matrix.try }}
 

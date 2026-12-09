@@ -50,6 +50,29 @@ implementations listed above.
 
 The CSND service behavior was also cross-checked against [ScarletNX](https://github.com/scarletnx/ScarletNX), whose CSND implementation is GPL-3.0-or-later and identifies Azahar as its upstream reference.
 
+## FFmpeg 9.1 bundled recording encoder
+
+Release packages include a standalone FFmpeg 9.1 executable for MP4 recording.
+The Windows x86-64 package uses the GPL static build from
+[FFmpeg-Builds](https://github.com/FFmpeg-Builds/FFmpeg-Builds); macOS Intel,
+macOS Apple silicon and Linux x86-64 use the corresponding static release
+builds from [Martin Riedl's FFmpeg build server](https://ffmpeg.martin-riedl.de/).
+The packager verifies that the executable provides both `libx264` and AAC
+encoders before including it.
+
+FFmpeg is distributed under the applicable GNU GPL terms for these builds;
+the bundled `libx264` encoder is also GPL-licensed. Upstream source and build
+references:
+
+- [FFmpeg 9.1 source and licensing](https://ffmpeg.org/download.html)
+- [FFmpeg-Builds source and build scripts](https://github.com/FFmpeg-Builds/FFmpeg-Builds)
+- [Martin Riedl FFmpeg build scripts](https://git.martin-riedl.de/ffmpeg/build-script)
+- [x264 source](https://code.videolan.org/videolan/x264)
+
+These FFmpeg executables are separate processes invoked only when recording
+MP4 clips. `ZAKURO_FFMPEG` remains available to select another compatible
+executable.
+
 ## The Pixellizer Group bootloader notice
 
 Copyright 2022 The Pixellizer Group.
