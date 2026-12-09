@@ -327,9 +327,10 @@ mod bundled_encoder_tests {
         let root = scratch("macos");
         let executable = root.join("Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7");
         let bundled = root.join("Mario Kart 7 Recompiled.app/Contents/Resources/ffmpeg/ffmpeg");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
         std::fs::write(&bundled, b"test executable").unwrap();
-        assert_eq!(bundled_encoder_for(&executable, false), Some(bundled));
+        assert_eq!(bundled_encoder_for(&executable, false), Some(bundled.canonicalize().unwrap()));
         std::fs::remove_dir_all(root).unwrap();
     }
 
