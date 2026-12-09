@@ -2066,13 +2066,13 @@ impl Menus {
                 ui.heading("Emulation");
                 language(ui, &mut settings.language);
                 let unlocked_changed = ui.checkbox(&mut settings.unlocked_fps, "Unlock frame rate")
-                    .on_hover_text("With VSync on, the game still advances at 59.83 FPS and supported Vulkan hardware rendering creates an intermediate 3D frame for 120Hz displays, making motion smoother without speeding up the game. Unsupported renderers stay at normal game speed. Turn VSync off separately to enable accelerated, uncapped emulation.")
+                    .on_hover_text("Runs the host presentation loop as fast as the renderer can submit frames, while the 3DS game clock, physics and audio stay at 59.83 FPS. With VSync off, the FPS counter can exceed your monitor's refresh rate, but the panel still scans out at its own rate and tearing may occur. VSync controls presentation separately.")
                     .changed();
                 if unlocked_changed && settings.unlocked_fps {
                     settings.vsync = true;
                 }
                 ui.checkbox(&mut settings.vsync, "VSync")
-                    .on_hover_text("Synchronize presentation to your display. With Unlock frame rate enabled, guest simulation remains at 59.83 FPS while supported Vulkan hardware rendering interpolates between frames for smoother 120Hz output. Without VSync, Unlock frame rate instead accelerates game simulation and audio.");
+                    .on_hover_text("Synchronize presentation to your display. VSync on limits visible presentation to the monitor's refresh rate; VSync off lets the host present as fast as it can, which may cause tearing. Neither setting changes the 59.83 FPS game clock.");
                 ui.separator();
                 ui.heading("Mii Profile");
                 ui.horizontal(|ui| {

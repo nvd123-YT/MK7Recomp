@@ -202,8 +202,6 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
         fast_forward_toggle: false,
         fast_forwarding: false,
         next_shown: Instant::now(),
-        last_emulated_frame: None,
-        emulation_speed: 1.0,
         stop: false,
         camera: None,
         microphone: None,
@@ -752,10 +750,6 @@ struct App {
     /// when fast forward shows its next frame, on a grid at the console's
     /// frame rate.
     next_shown: Instant,
-    /// last emulated frame's start, used to follow unlocked game speed in audio.
-    last_emulated_frame: Option<Instant>,
-    /// measured emulation speed relative to the 3DS's normal frame rate.
-    emulation_speed: f64,
     stop: bool,
     /// what the running game's cameras were given to see, to give them
     /// another only when the settings change it.
@@ -828,27 +822,18 @@ fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool
     playing && behind && waits && skipped < MAX_SKIPPED
 }
 
-/// whether guest simulation intentionally runs without the console's frame deadline.
-fn unlocked_gameplay(playing: bool, fast_forwarding: bool, unlocked_fps: bool, vsync: bool) -> bool {
-    playing && !fast_forwarding && unlocked_fps && !vsync
+/// advance the guest at its normal 3DS frame deadline, or faster only for
+/// the explicit fast-forward control. Unlocked presentation never advances
+/// guest time by itself.
+fn should_emulate(playing: bool, fast_forwarding: bool, frame_due: bool) -> bool {
+    playing && (fast_forwarding || frame_due)
 }
 
-/// run a guest frame only when its normal deadline is due, except for explicit
-/// fast-forward or uncapped emulation.
-fn should_emulate(playing: bool, fast_forwarding: bool, accelerated: bool, frame_due: bool) -> bool {
-    playing && (fast_forwarding || accelerated || frame_due)
-}
-
-/// use every synchronized display refresh when high-refresh interpolation is
-/// requested and the presenter really waits for VSync.
-fn high_refresh_presentation(
-    unlocked_fps: bool,
-    vsync: bool,
-    waits_for_display: bool,
-    high_refresh_display: bool,
-    interpolation_available: bool,
-) -> bool {
-    unlocked_fps && vsync && waits_for_display && high_refresh_display && interpolation_available
+/// whether the frontend should wait for the next guest-frame deadline after
+/// presenting. With unlocked presentation, VSync (when enabled) is the only
+/// pacing mechanism for host presents.
+fn should_wait_for_frame(unlocked_fps: bool, frame_not_due: bool) -> bool {
+    !unlocked_fps && frame_not_due
 }
 
 /// what the player is told when the 3D can't be drawn on the GPU.
@@ -2000,11 +1985,6 @@ impl App {
             // fill the extra VSync refreshes on high-refresh displays.
             self.active.frame_interpolation = true;
         }
-        self.last_emulated_frame = None;
-        self.emulation_speed = 1.0;
-        if let Some(audio) = &self.audio {
-            audio.set_playback_speed(1.0);
-        }
         if let Some(backend) = &mut self.backend {
             if let Err(error) = backend.set_vsync(self.settings.vsync) {
                 log::warn!("could not apply unlocked frame pacing: {error}");
@@ -2791,29 +2771,19 @@ impl App {
                 // back at the normal audio rate, with no sound piled up
                 if let Some(audio) = &self.audio {
                     audio.clear();
-                    audio.set_playback_speed(1.0);
                 }
-                self.emulation_speed = 1.0;
-                self.last_emulated_frame = None;
                 self.next_frame = Instant::now();
             }
         }
-        if !playing {
-            self.emulation_speed = 1.0;
-            self.last_emulated_frame = None;
-            if let Some(audio) = &self.audio {
-                audio.set_playback_speed(1.0);
-            }
-        }
-        let unlocked_fps = unlocked_gameplay(playing, fast, self.settings.unlocked_fps, self.settings.vsync);
-        let emulated = should_emulate(playing, fast, unlocked_fps, Instant::now() >= self.next_frame);
+        let unlocked_fps = self.settings.unlocked_fps;
+        let emulated = should_emulate(playing, fast, Instant::now() >= self.next_frame);
         if emulated {
             let start = Instant::now();
-            self.emulate(unlocked_fps);
+            self.emulate();
             self.spent.emulating.add(start.elapsed());
-            if fast || unlocked_fps {
-                // Fast-forward and explicitly uncapped emulation have no
-                // guest-frame deadline.
+            if fast {
+                // Explicit fast-forward is the only mode that bypasses
+                // the normal 3DS frame deadline.
                 self.next_frame = Instant::now();
             } else {
                 self.next_frame += FRAME_TIME;
@@ -2884,47 +2854,13 @@ impl App {
         }
 
         let now = Instant::now();
-        let interpolation_available = self.game.as_ref().is_some_and(|game| game.system.gpu.interpolates());
-        let display_paced = high_refresh_presentation(
-            self.settings.unlocked_fps,
-            self.settings.vsync,
-            waits,
-            high_refresh_display,
-            interpolation_available,
-        );
-        if !display_paced && now < self.next_frame {
+        if should_wait_for_frame(self.settings.unlocked_fps, now < self.next_frame) {
             std::thread::sleep(self.next_frame - now);
         }
     }
 
     /// runs one frame of the game.
-    fn emulate(&mut self, unlocked_fps: bool) {
-        if unlocked_fps {
-            let now = Instant::now();
-            if let Some(previous) = self.last_emulated_frame {
-                let elapsed = now.saturating_duration_since(previous);
-                let measured = if (Duration::from_micros(500)..=Duration::from_secs(1)).contains(&elapsed) {
-                    (FRAME_TIME.as_secs_f64() / elapsed.as_secs_f64()).clamp(0.25, 8.0)
-                } else {
-                    1.0
-                };
-                self.emulation_speed = self.emulation_speed * 0.8 + measured * 0.2;
-            } else {
-                self.emulation_speed = 1.0;
-            }
-            self.last_emulated_frame = Some(now);
-            if let Some(audio) = &self.audio {
-                audio.set_playback_speed(self.emulation_speed);
-            }
-        } else {
-            self.last_emulated_frame = None;
-            if self.emulation_speed != 1.0 {
-                self.emulation_speed = 1.0;
-                if let Some(audio) = &self.audio {
-                    audio.set_playback_speed(1.0);
-                }
-            }
-        }
+    fn emulate(&mut self) {
         let Some(game) = &mut self.game else { return };
         let input = match &mut game.replay {
             Some(replay) => replay.input(game.frame),
@@ -3547,30 +3483,17 @@ mod unlocked_fps_tests {
     use super::*;
 
     #[test]
-    fn unlocked_gameplay_is_limited_to_active_gameplay() {
-        assert!(unlocked_gameplay(true, false, true, false), "uncapped simulation requires VSync off");
-        assert!(!unlocked_gameplay(true, false, true, true), "VSync keeps guest time at 59.83 FPS");
-        assert!(!unlocked_gameplay(false, false, true, false), "menus and paused states remain paced");
-        assert!(!unlocked_gameplay(true, true, true, false), "fast forward keeps its separate path");
-        assert!(!unlocked_gameplay(true, false, false, false), "the default frame cap remains enabled");
+    fn unlocked_presentation_never_accelerates_guest_simulation() {
+        assert!(should_emulate(true, false, true), "a guest frame runs when its deadline arrives");
+        assert!(!should_emulate(true, false, false), "an unlocked redraw before the deadline does not advance the game");
+        assert!(should_emulate(true, true, false), "explicit fast-forward still bypasses the deadline");
+        assert!(!should_emulate(false, true, true), "paused gameplay never advances");
     }
 
     #[test]
-    fn guest_simulation_runs_only_on_its_deadline_unless_accelerated() {
-        assert!(should_emulate(true, false, false, true));
-        assert!(!should_emulate(true, false, false, false), "an extra 120Hz redraw must not advance game time");
-        assert!(should_emulate(true, true, false, false), "fast-forward bypasses the deadline");
-        assert!(should_emulate(true, false, true, false), "explicit uncapped mode bypasses the deadline");
-        assert!(!should_emulate(false, true, true, true), "paused gameplay never advances");
-    }
-
-    #[test]
-    fn high_refresh_output_uses_vsync_without_speeding_up_guest_time() {
-        assert!(high_refresh_presentation(true, true, true, true, true));
-        assert!(!high_refresh_presentation(false, true, true, true, true), "ordinary VSync stays on the standard path");
-        assert!(!high_refresh_presentation(true, false, false, true, true), "uncapped mode is not display paced");
-        assert!(!high_refresh_presentation(true, true, false, true, true), "a presenter without working VSync must not busy-loop");
-        assert!(!high_refresh_presentation(true, true, true, false, true), "60Hz screens cannot show 120 unique frames");
-        assert!(!high_refresh_presentation(true, true, true, true, false), "unsupported interpolation must retain ordinary pacing");
+    fn unlocked_presentation_is_not_limited_by_the_guest_deadline() {
+        assert!(!should_wait_for_frame(true, true), "uncapped host presentation does not sleep for guest timing");
+        assert!(should_wait_for_frame(false, true), "ordinary mode retains its frame pacing");
+        assert!(!should_wait_for_frame(false, false), "a due guest frame does not sleep");
     }
 }

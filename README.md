@@ -67,7 +67,7 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 
 The title-specific recompiled output stays on the user's computer. It is not included in this repository, CI artifacts, or GitHub Releases.
 
-**Frame pacing:** VSync is enabled by default and is also exposed in RecompLauncher. Enabling **Unlock frame rate** automatically turns VSync on. The game simulation remains at its normal 59.83 FPS 3DS timing; on a 120Hz display, the Vulkan hardware renderer interpolates an intermediate 3D frame between each pair of guest frames so motion can be presented at up to 120 FPS without speeding up the game. This requires the Vulkan presenter and hardware 3D rendering; 2D elements are not interpolated. On a 60Hz display, presentation naturally remains 60Hz. VSync can be turned off separately to use the accelerated, uncapped mode, where game time and audio run faster together and online or timing-sensitive gameplay may be unreliable.
+**Frame pacing:** VSync is enabled by default and is also exposed in RecompLauncher. Enabling **Unlock frame rate** automatically turns VSync on, but you can turn VSync off separately afterward. The 3DS game simulation, physics and audio always retain their normal 59.83 FPS timing; unlocked mode only removes the host presentation-loop cap. With VSync off, the emulator can report hundreds or thousands of presented FPS when the host can submit that many, even on a 60Hz monitor. The monitor still scans out only at its physical refresh rate, so this does not create more than 60 visible full-screen updates on a 60Hz panel and tearing may occur. With VSync on, presentation is synchronized to the monitor. On supported 120Hz Vulkan setups, hardware interpolation can add one intermediate 3D image between guest frames; 2D elements are not interpolated.
 
 3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Installing or updating any modpack or `.chpack` file never enables 3GX loading automatically, even when `CTGP-7.3gx` is present. The Mods window reports whether CTGP-7 resources are available; enable plugins manually under Compatibility settings only when intentionally testing CTGP-7. CTGP-7 remains experimental and has not been validated end-to-end in this runtime.
 
@@ -120,11 +120,11 @@ packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1
 ~~~
 ## Version 1.2.2 changes
 
-- Fixes the frame scheduler so extra high-refresh redraws no longer advance guest game time. The 3DS simulation remains at 59.83 FPS while VSync presents every display refresh.
-- Extends GPU matched-draw interpolation to both 30->60Hz and 60->120Hz output. With **Unlock frame rate** and VSync enabled, supported Vulkan hardware rendering can generate an intermediate 3D frame between successive guest frames.
-- Makes each intermediate image a one-refresh presentation, followed by the actual guest frame. Unsupported renderers retain correct game timing instead of speeding up.
-- Updates the F3 HUD and copied performance report to show emulated FPS separately from presented FPS, so a 60 FPS game clock and 120 FPS interpolated output are easy to distinguish.
-- Keeps VSync off as the explicit accelerated/uncapped mode, where game time and audio run faster together.
+- Decouples host presentation from guest simulation: the 3DS game clock, physics, timers and audio remain at their normal 59.83 FPS while the host can present as quickly as the renderer allows.
+- Makes **Unlock frame rate** an uncapped host-presentation option, not an accelerated-emulation option. With VSync off, the F3 HUD can report hundreds or thousands of presents per second on a fast host, regardless of monitor refresh; the panel still scans out at its physical refresh rate.
+- Keeps VSync as a separate presentation control. It can be enabled automatically with Unlock frame rate and then switched off separately; disabling it may introduce tearing but no longer speeds up the game.
+- Retains supported Vulkan 30->60Hz and 60->120Hz 3D interpolation. 2D elements remain un-interpolated.
+- Updates the F3 HUD and copied performance report to show emulated FPS separately from presented FPS.
 - Bumps the Rust workspace to version 1.2.2.
 
 ## Version 1.2.1 changes

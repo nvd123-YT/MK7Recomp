@@ -505,7 +505,7 @@
       "id": "vsync",
       "label": "VSync",
       "group": "Performance",
-      "help": "Synchronize presentation to the display's vertical blank. With Unlock frame rate enabled, guest simulation remains at 59.83 FPS while supported Vulkan hardware rendering interpolates 3D frames for smoother 120Hz output.",
+      "help": "Synchronize presentation to the display's vertical blank. On limits presentation to the monitor refresh rate; Off allows the host presenter to run uncapped and may cause tearing. Neither setting changes the game's 59.83 FPS simulation clock.",
       "choices": [
         {"label": "On", "set": {"vsync": "true"}},
         {"label": "Off", "set": {"vsync": "false"}}
@@ -516,7 +516,7 @@
       "id": "unlocked_fps",
       "label": "Unlocked frame rate",
       "group": "Performance",
-      "help": "With VSync enabled, keeps guest simulation at 59.83 FPS and uses Vulkan hardware frame interpolation to create intermediate 3D frames for 120Hz displays. Without VSync, runs uncapped accelerated emulation; game time and audio speed up together.",
+      "help": "Uncaps the host presentation loop without speeding up the 59.83 FPS game simulation, physics or audio. With VSync off, the FPS counter can exceed the monitor refresh rate, but the display still scans out at its own refresh and tearing may occur. VSync remains a separate option.",
       "choices": [
         {
           "label": "On",
