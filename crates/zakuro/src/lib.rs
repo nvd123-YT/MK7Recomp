@@ -828,8 +828,8 @@ fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool
 }
 
 /// an unlocked game has no guest-frame deadline and presents every emulated frame.
-fn unlocked_gameplay(playing: bool, unlocked_fps: bool) -> bool {
-    playing && unlocked_fps
+fn unlocked_gameplay(playing: bool, fast_forwarding: bool, unlocked_fps: bool) -> bool {
+    playing && !fast_forwarding && unlocked_fps
 }
 
 /// what the player is told when the 3D can't be drawn on the GPU.
@@ -2764,7 +2764,7 @@ impl App {
                 audio.set_playback_speed(1.0);
             }
         }
-        let unlocked_fps = unlocked_gameplay(playing, self.settings.unlocked_fps);
+        let unlocked_fps = unlocked_gameplay(playing, fast, self.settings.unlocked_fps);
         if playing {
             let start = Instant::now();
             self.emulate();
@@ -3488,8 +3488,9 @@ mod unlocked_fps_tests {
 
     #[test]
     fn unlocked_gameplay_is_limited_to_active_gameplay() {
-        assert!(unlocked_gameplay(true, true));
-        assert!(!unlocked_gameplay(false, true), "menus and paused states remain paced");
-        assert!(!unlocked_gameplay(true, false), "the default frame cap remains enabled");
+        assert!(unlocked_gameplay(true, false, true));
+        assert!(!unlocked_gameplay(false, false, true), "menus and paused states remain paced");
+        assert!(!unlocked_gameplay(true, true, true), "fast forward keeps its existing presentation cadence");
+        assert!(!unlocked_gameplay(true, false, false), "the default frame cap remains enabled");
     }
 }
