@@ -1093,6 +1093,67 @@ impl App {
         }
     }
 
+    /// removes only a PNG directly inside the application's own screenshots folder.
+    fn delete_screenshot(&mut self, path: &Path) -> Result<(), String> {
+        let data_dir = self.data_dir.as_ref()
+            .ok_or_else(|| "The application data folder isn't available on this system.".to_owned())?;
+        let folder = data_dir.join("screenshots").canonicalize()
+            .map_err(|error| format!("Could not locate the screenshots folder: {error}"))?;
+        let selected = path.canonicalize()
+            .map_err(|error| format!("Could not locate the selected screenshot: {error}"))?;
+        let valid_extension = selected.extension().and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+        if selected.parent() != Some(folder.as_path()) || !selected.is_file() || !valid_extension {
+            return Err("For safety, only PNG files directly inside the application's screenshots folder can be deleted here.".into());
+        }
+        std::fs::remove_file(&selected)
+            .map_err(|error| format!("Could not delete the screenshot: {error}"))?;
+        if self.menus.screenshot_preview_path.as_deref() == Some(path) {
+            self.menus.screenshot_preview_path = None;
+            self.menus.screenshot_preview_texture = None;
+            self.menus.screenshot_preview_loading = None;
+            self.menus.screenshot_preview_error = None;
+        }
+        self.menus.toast = Some((
+            format!("Deleted screenshot: {}", selected.file_name().unwrap_or_default().to_string_lossy()),
+            Instant::now(),
+        ));
+        Ok(())
+    }
+
+    /// newest-first list of PNG screenshots directly inside the app-owned folder.
+    fn screenshot_entries(&self) -> Vec<menus::ScreenshotEntry> {
+        let Some(data_dir) = &self.data_dir else { return Vec::new() };
+        let directory = data_dir.join("screenshots");
+        let Ok(entries) = std::fs::read_dir(directory) else { return Vec::new() };
+        let mut found = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !entry.file_type().is_ok_and(|kind| kind.is_file())
+                || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+            {
+                continue;
+            }
+            let Ok(metadata) = entry.metadata() else { continue };
+            let modified = metadata.modified().ok();
+            let bytes = metadata.len();
+            let size = if bytes < 1024 {
+                format!("{bytes} B")
+            } else if bytes < 1024 * 1024 {
+                format!("{:.1} KiB", bytes as f64 / 1024.0)
+            } else {
+                format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+            };
+            let modified = modified.map(ago).unwrap_or_else(|| "date unavailable".to_owned());
+            let name = path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Screenshot".to_owned());
+            found.push((metadata.modified().ok(), menus::ScreenshotEntry { path, name, size, modified }));
+        }
+        found.sort_by(|left, right| right.0.cmp(&left.0));
+        found.into_iter().map(|(_, entry)| entry).collect()
+    }
+
     /// removes only an inactive .zkr/.txt recording inside the app-owned replay folder.
     fn delete_recording(&mut self, path: &Path) -> Result<(), String> {
         let data_dir = self.data_dir.as_ref()
@@ -2365,6 +2426,11 @@ impl App {
                     self.menus.message = Some(error);
                 }
             }
+            Action::DeleteScreenshot(path) => {
+                if let Err(error) = self.delete_screenshot(&path) {
+                    self.menus.message = Some(error);
+                }
+            }
             Action::StopReplay => {
                 let stopped = if let Some(game) = self.game.as_mut() {
                     if game.replay.take().is_some() {
@@ -2978,6 +3044,7 @@ impl App {
         let clip_capture_elapsed = self.clip_capture.as_ref().map(|capture| capture.elapsed().as_secs());
         let game_available = self.game.as_ref().is_some_and(|game| !game.path.as_os_str().is_empty());
         let recording_entries = if self.menus.recordings_open { self.recording_entries() } else { Vec::new() };
+        let screenshot_entries = if self.menus.screenshots_open { self.screenshot_entries() } else { Vec::new() };
         let achievement_progress = if self.menus.achievements_open {
             let user_dir = self.data_dir.as_deref()
                 .map(|directory| directory.join("user"))
@@ -3076,6 +3143,7 @@ impl App {
             }
             menus.achievements(ui.ctx(), &achievement_progress);
             actions.extend(menus.recordings(ui.ctx(), &recording_entries, game_available, recording_active, playback_active));
+            actions.extend(menus.screenshots(ui.ctx(), &screenshot_entries));
             menus.achievement_notifications(ui.ctx());
             if let Some(request) = &keyboard {
                 actions.extend(menus.keyboard(ui.ctx(), request));
