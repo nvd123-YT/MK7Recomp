@@ -88,6 +88,8 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main' || github.sha }}
+      - name: Validate RecompLauncher manifest
+        run: python packaging/validate-recomplauncher.py recomplauncher.json --repo nvd123-YT/MK7Recomp
       - name: Sound library headers
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev pkg-config
