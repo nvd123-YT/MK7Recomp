@@ -1108,7 +1108,10 @@ impl App {
         }
         std::fs::remove_file(&selected)
             .map_err(|error| format!("Could not delete the screenshot: {error}"))?;
-        if self.menus.screenshot_preview_path.as_deref() == Some(selected.as_path()) {
+        let preview_is_deleted = self.menus.screenshot_preview_path.as_ref()
+            .and_then(|preview| preview.canonicalize().ok())
+            .as_ref() == Some(&selected);
+        if preview_is_deleted {
             self.menus.screenshot_preview_path = None;
             self.menus.screenshot_preview_texture = None;
             self.menus.screenshot_preview_loading = None;
