@@ -21,6 +21,25 @@ jobs:
       - name: Build desktop runtime
         run: cargo build --release --locked -p zakuro
 
+      - name: Download bundled FFmpeg for macOS
+        shell: bash
+        run: |
+          url="https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$url" -o "$RUNNER_TEMP/ffmpeg.zip"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$url.sha256" -o "$RUNNER_TEMP/ffmpeg.zip.sha256"
+          expected="$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/ffmpeg.zip.sha256")"
+          actual="$(shasum -a 256 "$RUNNER_TEMP/ffmpeg.zip" | awk '{print $1}')"
+          test -n "$expected" && test "$expected" = "$actual"
+          mkdir -p "$RUNNER_TEMP/ffmpeg-extract"
+          ditto -x -k "$RUNNER_TEMP/ffmpeg.zip" "$RUNNER_TEMP/ffmpeg-extract"
+          ffmpeg_path="$(find "$RUNNER_TEMP/ffmpeg-extract" -type f -name ffmpeg | head -n 1)"
+          test -n "$ffmpeg_path"
+          mkdir -p target/bundle-ffmpeg
+          install -m 755 "$ffmpeg_path" target/bundle-ffmpeg/ffmpeg
+          target/bundle-ffmpeg/ffmpeg -hide_banner -encoders > "$RUNNER_TEMP/ffmpeg-encoders.txt" 2>&1
+          grep -q libx264 "$RUNNER_TEMP/ffmpeg-encoders.txt"
+          grep -Eq '\\baac\\b' "$RUNNER_TEMP/ffmpeg-encoders.txt"
+
       - name: Package and smoke-test macOS app
         env:
           VERSION: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref_name }}
@@ -29,10 +48,11 @@ jobs:
           if [ "$version" = "main" ]; then
             version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           fi
-          sh packaging/macos-app.sh target/release/mario-kart-7 "$version" mario-kart-7-macos-arm64.zip
+          sh packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg "$version" mario-kart-7-macos-arm64.zip
           ditto -x -k mario-kart-7-macos-arm64.zip unpacked
           test -f unpacked/recomplauncher.json
           test -f "unpacked/Mario Kart 7 Recompiled.app/Contents/Resources/recomplauncher.json"
+          test -x "unpacked/Mario Kart 7 Recompiled.app/Contents/Resources/ffmpeg/ffmpeg"
           RUST_LOG=info "unpacked/Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7" --test-pattern --headless 1 --mute
 
       - uses: actions/upload-artifact@v7

@@ -59,6 +59,7 @@ fn bundled_encoder_for(executable: &std::path::Path, windows: bool) -> Option<st
     ]
     .into_iter()
     .find(|candidate| candidate.is_file())
+    .and_then(|candidate| candidate.canonicalize().ok())
 }
 
 /// whether an FFmpeg executable is available for MP4 encoding.
@@ -314,9 +315,10 @@ mod bundled_encoder_tests {
         let root = scratch("adjacent");
         let executable = root.join("mario-kart-7");
         let bundled = root.join("ffmpeg/ffmpeg");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
         std::fs::write(&bundled, b"test executable").unwrap();
-        assert_eq!(bundled_encoder_for(&executable, false), Some(bundled));
+        assert_eq!(bundled_encoder_for(&executable, false), Some(bundled.canonicalize().unwrap()));
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -336,9 +338,10 @@ mod bundled_encoder_tests {
         let root = scratch("windows");
         let executable = root.join("mario-kart-7.exe");
         let bundled = root.join("ffmpeg/ffmpeg.exe");
+        std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
         std::fs::create_dir_all(bundled.parent().unwrap()).unwrap();
         std::fs::write(&bundled, b"test executable").unwrap();
-        assert_eq!(bundled_encoder_for(&executable, true), Some(bundled));
+        assert_eq!(bundled_encoder_for(&executable, true), Some(bundled.canonicalize().unwrap()));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
