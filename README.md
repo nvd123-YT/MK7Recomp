@@ -116,8 +116,14 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.2 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.3 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.3 changes
+
+- Fixes RecompLauncher launch metadata across Windows, macOS, Linux AppImage and Linux tarball packages, with the game dump input explicitly identified.
+- Adds automated validation of the manifest and extracted platform package contents to CI and release builds.
+- Bumps the Rust workspace to version 1.2.3.
+
 ## Version 1.2.2 changes
 
 - Decouples host presentation from guest simulation: the 3DS game clock, physics, timers and audio remain at their normal 59.83 FPS while the host can present as quickly as the renderer allows.
