@@ -2782,6 +2782,39 @@ mod tests {
         assert!(settings.per_game.is_empty(), "opening the window gives the game nothing");
     }
 
+    /// both PNG screenshots and MP4 clips are presented in the same gallery window.
+    #[test]
+    fn media_gallery_opens_with_mixed_media() {
+        let ctx = egui::Context::default();
+        let mut menus = Menus { media_gallery_open: true, ..Menus::default() };
+        let entries = [
+            MediaEntry {
+                path: PathBuf::from("screenshots/race-finish.png"),
+                name: "race-finish".to_owned(),
+                size: "1.2 MiB".to_owned(),
+                modified: "just now".to_owned(),
+                kind: MediaKind::Screenshot,
+            },
+            MediaEntry {
+                path: PathBuf::from("clips/race-win.mp4"),
+                name: "race-win".to_owned(),
+                size: "8.4 MiB".to_owned(),
+                modified: "just now".to_owned(),
+                kind: MediaKind::Clip,
+            },
+        ];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 900.0));
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                let _ = menus.media_gallery(ui.ctx(), &entries);
+            })
+            .drop_without_applying_deltas();
+        }
+        let window = ctx.memory(|memory| memory.area_rect(egui::Id::new("media-gallery"))).unwrap();
+        assert!(screen.contains_rect(window), "{window:?} in {screen:?}");
+    }
+
     /// however long a message gets, its OK stays on the screen.
     #[test]
     fn a_long_message_can_still_be_closed() {
