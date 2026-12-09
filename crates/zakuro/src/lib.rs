@@ -2801,9 +2801,9 @@ impl App {
             // Do not accumulate a backlog while paused, in menus, or waiting
             // for the software keyboard.
             self.next_frame = Instant::now() + FRAME_TIME;
-        } else if let Some(audio) = &self.audio {
-            // The sound stops with the game, which is not falling behind.
-            audio.hold();
+            if let Some(audio) = &self.audio {
+                audio.hold();
+            }
         }
         // behind the schedule, showing the frame would wait on the display,
         // so it goes unshown, a few at most. a presenter that does not wait,
