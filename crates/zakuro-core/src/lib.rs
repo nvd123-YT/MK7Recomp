@@ -187,6 +187,10 @@ pub enum FrameOutcome {
 pub type Screen = (std::sync::Arc<Vec<u8>>, u32, u32);
 
 /// frame interpolation's count of the refreshes, see System::pace.
+fn interpolate_half_rate(gap: u64, interpolate_every_frame: bool) -> bool {
+    gap == 2 || (gap == 1 && interpolate_every_frame)
+}
+
 #[derive(Default)]
 struct Pacing {
     refreshes: u64,
@@ -1132,7 +1136,7 @@ impl System {
         let matches = self.gpu.frame_done();
         let pacing = &mut self.pacing;
         pacing.matches = matches;
-        let half_refresh_rate = gap == 2 || (gap == 1 && pacing.interpolate_every_frame);
+        let half_refresh_rate = interpolate_half_rate(gap, pacing.interpolate_every_frame);
         pacing.between = half_refresh_rate && matches.is_some_and(|matches| matches.smooth());
         pacing.shown += pacing.between as u64;
         // Keep paired GPU buffers for both 30->60 and 60->120 output.
@@ -1709,6 +1713,16 @@ fn grow(pixels: &[u8], width: u32, scale: u32) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn interpolation_cadence_preserves_30_to_60_and_adds_60_to_120() {
+        assert!(!super::interpolate_half_rate(0, true), "no new guest picture");
+        assert!(!super::interpolate_half_rate(1, false), "60Hz guest on a 60Hz display");
+        assert!(super::interpolate_half_rate(1, true), "60Hz guest on a 120Hz display");
+        assert!(super::interpolate_half_rate(2, false), "30Hz guest on a 60Hz display");
+        assert!(super::interpolate_half_rate(2, true), "30Hz guest on a 120Hz display");
+        assert!(!super::interpolate_half_rate(3, true), "a stalled game is not interpolated");
+    }
+
     use super::*;
     use kernel::object::KObject;
     use kernel::thread::ThreadStatus;

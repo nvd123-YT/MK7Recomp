@@ -647,6 +647,7 @@ impl Running {
             let frame_times_len = self.frame_times_ms.len();
             self.performance = menus::Performance {
                 fps: self.frames as f32 / elapsed.as_secs_f32(),
+                presented_fps: self.performance.presented_fps,
                 frame_ms: average_frame_ms,
                 p95_ms,
                 worst_ms,
@@ -2860,11 +2861,12 @@ impl App {
             let shown = self.shown as f32 / self.last_title_update.elapsed().as_secs_f32();
             self.shown = 0;
             self.last_title_update = Instant::now();
-            if let Some(game) = &self.game {
+            if let Some(game) = &mut self.game {
+                game.performance.presented_fps = shown;
                 let Spent { emulating, showing } = std::mem::take(&mut self.spent);
                 log::debug!(
                     target: "zakuro::fps",
-                    "{:.1} frames emulated and {shown:.1} shown a second, emulating took {emulating}, showing {showing}",
+                    "{:.1} frames emulated and {shown:.1} presented a second, emulating took {emulating}, showing {showing}",
                     game.performance.fps
                 );
             }

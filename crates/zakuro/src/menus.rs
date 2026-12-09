@@ -18,7 +18,10 @@ use crate::settings::{
 /// Sampled runtime metrics shown by the F3 performance HUD.
 #[derive(Debug, Clone, Copy)]
 pub struct Performance {
+    /// guest simulation frames completed per second.
     pub fps: f32,
+    /// host frames presented per second, including interpolated images.
+    pub presented_fps: f32,
     pub frame_ms: f32,
     pub p95_ms: f32,
     pub worst_ms: f32,
@@ -37,6 +40,7 @@ impl Default for Performance {
     fn default() -> Self {
         Self {
             fps: 0.0,
+            presented_fps: 0.0,
             frame_ms: 0.0,
             p95_ms: 0.0,
             worst_ms: 0.0,
@@ -59,8 +63,8 @@ impl Performance {
             None => "hardware rasterizer unavailable",
         };
         format!(
-            "Mario Kart 7 Recomp performance\nFPS: {:.1}\nFrame time: {:.2} ms average, {:.2} ms p95, {:.2} ms worst\nEmulation: {:.2} ms/frame\nGPU command host time: {:.2} ms/frame\nDraw calls: {:.1}/frame\nVertices: {:.0}/frame\n{}",
-            self.fps, self.frame_ms, self.p95_ms, self.worst_ms, self.emulation_ms,
+            "Mario Kart 7 Recomp performance\nEmulated FPS: {:.1}\nPresented FPS: {:.1}\nFrame time: {:.2} ms average, {:.2} ms p95, {:.2} ms worst\nEmulation: {:.2} ms/frame\nGPU command host time: {:.2} ms/frame\nDraw calls: {:.1}/frame\nVertices: {:.0}/frame\n{}",
+            self.fps, self.presented_fps, self.frame_ms, self.p95_ms, self.worst_ms, self.emulation_ms,
             self.gpu_host_ms, self.draws_per_frame, self.vertices_per_frame, shading
         )
     }
@@ -695,7 +699,7 @@ impl Menus {
             // clicks go through to the screen under it
             egui::Area::new(egui::Id::new("performance hud")).fixed_pos(egui::pos2(8.0, 8.0)).interactable(false).show(&ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.monospace(format!("{:.0} FPS  ·  {:.2} ms/frame  ·  p95 {:.2} ms  ·  worst {:.2} ms", perf.fps, perf.frame_ms, perf.p95_ms, perf.worst_ms));
+                    ui.monospace(format!("{:.0} FPS emulated  ·  {:.0} FPS presented  ·  {:.2} ms/frame  ·  p95 {:.2} ms  ·  worst {:.2} ms", perf.fps, perf.presented_fps, perf.frame_ms, perf.p95_ms, perf.worst_ms));
                     ui.monospace(format!("Emulation {:.2} ms/frame  ·  GPU host {:.2} ms/frame", perf.emulation_ms, perf.gpu_host_ms));
                     ui.monospace(format!("{:.1} draws/frame  ·  {:.0} vertices/frame", perf.draws_per_frame, perf.vertices_per_frame));
                     ui.monospace(match perf.gpu_vertex_shaders {

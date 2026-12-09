@@ -123,6 +123,7 @@ packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1
 - Fixes the frame scheduler so extra high-refresh redraws no longer advance guest game time. The 3DS simulation remains at 59.83 FPS while VSync presents every display refresh.
 - Extends GPU matched-draw interpolation to both 30->60Hz and 60->120Hz output. With **Unlock frame rate** and VSync enabled, supported Vulkan hardware rendering can generate an intermediate 3D frame between successive guest frames.
 - Makes each intermediate image a one-refresh presentation, followed by the actual guest frame. Unsupported renderers retain correct game timing instead of speeding up.
+- Updates the F3 HUD and copied performance report to show emulated FPS separately from presented FPS, so a 60 FPS game clock and 120 FPS interpolated output are easy to distinguish.
 - Keeps VSync off as the explicit accelerated/uncapped mode, where game time and audio run faster together.
 - Bumps the Rust workspace to version 1.2.2.
 
