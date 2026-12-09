@@ -443,7 +443,7 @@ fn seed_mii_database(
                 }
             }
         }
-        Ok(metadata) if !metadata.file_type().is_file() => {
+        Ok(_) => {
             log::warn!("fs: refusing to replace a non-file Mii database path {}", path.display());
             return;
         }
