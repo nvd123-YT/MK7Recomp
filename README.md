@@ -67,7 +67,7 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 
 The title-specific recompiled output stays on the user's computer. It is not included in this repository, CI artifacts, or GitHub Releases.
 
-**Frame pacing:** VSync is enabled by default and is also exposed in RecompLauncher. Enabling **Unlock frame rate** automatically turns VSync on; with VSync enabled, the game remains at the normal 59.83 FPS 3DS timing, including on high-refresh monitors. VSync remains a separate setting and can be turned off afterward to allow accelerated, uncapped emulation; game time and audio then run faster together, which may affect online and timing-sensitive gameplay.
+**Frame pacing:** VSync is enabled by default and is also exposed in RecompLauncher. Enabling **Unlock frame rate** automatically turns VSync on. The game simulation remains at its normal 59.83 FPS 3DS timing; on a 120Hz display, the Vulkan hardware renderer interpolates an intermediate 3D frame between each pair of guest frames so motion can be presented at up to 120 FPS without speeding up the game. This requires the Vulkan presenter and hardware 3D rendering; 2D elements are not interpolated. On a 60Hz display, presentation naturally remains 60Hz. VSync can be turned off separately to use the accelerated, uncapped mode, where game time and audio run faster together and online or timing-sensitive gameplay may be unreliable.
 
 3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Installing or updating any modpack or `.chpack` file never enables 3GX loading automatically, even when `CTGP-7.3gx` is present. The Mods window reports whether CTGP-7 resources are available; enable plugins manually under Compatibility settings only when intentionally testing CTGP-7. CTGP-7 remains experimental and has not been validated end-to-end in this runtime.
 
@@ -116,12 +116,20 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.1 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.2 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.2 changes
+
+- Fixes the frame scheduler so extra high-refresh redraws no longer advance guest game time. The 3DS simulation remains at 59.83 FPS while VSync presents every display refresh.
+- Extends GPU matched-draw interpolation to both 30->60Hz and 60->120Hz output. With **Unlock frame rate** and VSync enabled, supported Vulkan hardware rendering can generate an intermediate 3D frame between successive guest frames.
+- Makes each intermediate image a one-refresh presentation, followed by the actual guest frame. Unsupported renderers retain correct game timing instead of speeding up.
+- Keeps VSync off as the explicit accelerated/uncapped mode, where game time and audio run faster together.
+- Bumps the Rust workspace to version 1.2.2.
+
 ## Version 1.2.1 changes
 
 - Adds a separate VSync setting for OpenGL and Vulkan presentation, enabled by default and exposed in RecompLauncher.
-- Enabling **Unlock frame rate** automatically enables VSync. While VSync is on, gameplay keeps its normal 59.83 FPS timing even on high-refresh monitors, preventing the 2×–4× game-speed issue caused by uncapped emulation.
+- Enabling **Unlock frame rate** automatically enables VSync. With VSync on, guest simulation remains at 59.83 FPS; version 1.2.2 adds intermediate presentation for supported high-refresh displays.
 - VSync can still be switched off separately to allow intentionally accelerated, uncapped emulation; audio follows the faster game clock.
 - Bumps the Rust workspace to version 1.2.1.
 

@@ -38,7 +38,7 @@
     ],
     "label": "Recompiling Mario Kart 7's code on your PC",
     "done": [
-      "{data}/prepared-1.2.1"
+      "{data}/prepared-1.2.2"
     ]
   },
   "config": [
@@ -478,7 +478,7 @@
       "id": "frame_interpolation",
       "label": "Frame interpolation",
       "group": "Graphics",
-      "help": "Generate an intermediate frame between rendered frames. Requires Vulkan and hardware 3D rendering.",
+      "help": "Generate intermediate 3D frames for 30->60Hz or 60->120Hz output. Requires Vulkan and hardware 3D rendering; 2D elements are not interpolated.",
       "choices": [
         {
           "label": "Off",
@@ -505,7 +505,7 @@
       "id": "vsync",
       "label": "VSync",
       "group": "Performance",
-      "help": "Synchronize presentation to the display's vertical blank. When enabled, gameplay retains normal 59.83 FPS timing even on high-refresh monitors.",
+      "help": "Synchronize presentation to the display's vertical blank. With Unlock frame rate enabled, guest simulation remains at 59.83 FPS while supported Vulkan hardware rendering interpolates 3D frames for smoother 120Hz output.",
       "choices": [
         {"label": "On", "set": {"vsync": "true"}},
         {"label": "Off", "set": {"vsync": "false"}}
@@ -516,7 +516,7 @@
       "id": "unlocked_fps",
       "label": "Unlocked frame rate",
       "group": "Performance",
-      "help": "Removes the 59.83 FPS game-time cap only when VSync is off. Turning this on also enables VSync automatically to protect normal game speed; turn VSync off separately to run accelerated emulation.",
+      "help": "With VSync enabled, keeps guest simulation at 59.83 FPS and uses Vulkan hardware frame interpolation to create intermediate 3D frames for 120Hz displays. Without VSync, runs uncapped accelerated emulation; game time and audio speed up together.",
       "choices": [
         {
           "label": "On",

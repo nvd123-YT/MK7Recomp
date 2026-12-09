@@ -1106,13 +1106,9 @@ impl System {
 
     }
 
-    /// frame interpolation at a refresh. while a title sets a new picture
-    /// every other refresh, the GPU draws the picture in between along with
-    /// each, from the frame before's draws and this one's, see zakuro_gpu's
-    /// interpolation. it goes up at the refresh the title set the picture
-    /// at, and the title's own at the next, a refresh late, so the two take
-    /// a refresh each. a title at the full rate, or slower, shows its own
-    /// at once, and draws nothing in between.
+    /// frame interpolation for titles that update at half the display rate:
+    /// 30->60Hz or 60->120Hz. The GPU draws a midpoint between consecutive
+    /// guest frames from their matched 3D draws.
     fn pace(&mut self) {
         let pacing = &mut self.pacing;
         pacing.refreshes += 1;
@@ -1133,11 +1129,11 @@ impl System {
         let matches = self.gpu.frame_done();
         let pacing = &mut self.pacing;
         pacing.matches = matches;
-        pacing.between = gap == 2 && matches.is_some_and(|matches| matches.smooth());
+        let half_refresh_rate = matches!(gap, 1 | 2);
+        pacing.between = half_refresh_rate && matches.is_some_and(|matches| matches.smooth());
         pacing.shown += pacing.between as u64;
-        // the next frame is drawn in between too while the title keeps to
-        // every other refresh
-        self.gpu.set_twins(gap == 2);
+        // Keep paired GPU buffers for both 30->60 and 60->120 output.
+        self.gpu.set_twins(half_refresh_rate);
     }
 
     /// draws a picture in between each two of the title's own from now on,
@@ -1157,6 +1153,12 @@ impl System {
     /// whether the screens show the pictures in between at this refresh.
     pub fn shows_between(&self) -> bool {
         self.pacing.between
+    }
+
+    /// the frontend consumed the intermediate image for this display
+    /// refresh; the next refresh should show the actual guest frame.
+    pub fn clear_between(&mut self) {
+        self.pacing.between = false;
     }
 
     /// the DSP finishing an audio frame, it plays its voices one frame on and

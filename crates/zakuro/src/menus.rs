@@ -2062,13 +2062,13 @@ impl Menus {
                 ui.heading("Emulation");
                 language(ui, &mut settings.language);
                 let unlocked_changed = ui.checkbox(&mut settings.unlocked_fps, "Unlock frame rate")
-                    .on_hover_text("Removes the normal 59.83 FPS game-time cap. Turning it on automatically enables VSync to prevent tearing and keep game timing normal; turn VSync off separately if you deliberately want accelerated emulation.")
+                    .on_hover_text("With VSync on, the game still advances at 59.83 FPS and supported Vulkan hardware rendering creates an intermediate 3D frame for 120Hz displays, making motion smoother without speeding up the game. Unsupported renderers stay at normal game speed. Turn VSync off separately to enable accelerated, uncapped emulation.")
                     .changed();
                 if unlocked_changed && settings.unlocked_fps {
                     settings.vsync = true;
                 }
                 ui.checkbox(&mut settings.vsync, "VSync")
-                    .on_hover_text("Synchronize presentation to your display. When enabled, gameplay keeps the normal 59.83 FPS 3DS timing even on high-refresh monitors. This is separate from Unlock frame rate; turning VSync off allows unlocked emulation to run faster than normal.");
+                    .on_hover_text("Synchronize presentation to your display. With Unlock frame rate enabled, guest simulation remains at 59.83 FPS while supported Vulkan hardware rendering interpolates between frames for smoother 120Hz output. Without VSync, Unlock frame rate instead accelerates game simulation and audio.");
                 ui.separator();
                 ui.heading("Mii Profile");
                 ui.horizontal(|ui| {
@@ -2613,7 +2613,7 @@ fn mute_sound_effects(ui: &mut egui::Ui, value: &mut bool) {
 
 fn interpolation(ui: &mut egui::Ui, value: &mut bool) {
     ui.checkbox(value, "Frame interpolation")
-        .on_hover_text("A game at 30 frames a second gets a picture drawn in between each two of its own, with everything halfway between where it was in both, so it moves at 60. The screens show a 60th of a second late. It takes the 3D drawn on the GPU and the Vulkan presenter.");
+        .on_hover_text("Generate a halfway 3D frame between guest frames: 30 to 60Hz or 60 to 120Hz. Requires the Vulkan presenter and hardware 3D rendering. The interpolated image adds up to one display refresh of latency; 2D elements are not interpolated.");
 }
 
 fn window_scale(ui: &mut egui::Ui, value: &mut u32) {

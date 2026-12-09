@@ -745,11 +745,11 @@ pub struct Settings {
     pub plugins_3gx_enabled: bool,
     /// draw the texture packs put in games' mods folders.
     pub texture_packs: bool,
-    /// draw a picture in between each two of a game at 30 frames a second.
+    /// draw intermediate 3D frames for 30->60 or 60->120Hz presentation.
     pub frame_interpolation: bool,
     /// synchronize presentation to the display's vertical blank.
     pub vsync: bool,
-    /// remove the 3DS frame deadline when VSync is off; game time and audio speed up together.
+    /// with VSync, interpolate on high-refresh displays; without it, game time and audio run uncapped.
     #[serde(default)]
     pub unlocked_fps: bool,
     /// run a game's recompiled code when it has some, rather than

@@ -827,9 +827,21 @@ fn skips_showing(playing: bool, behind: bool, waits: bool, skipped: u32) -> bool
     playing && behind && waits && skipped < MAX_SKIPPED
 }
 
-/// an unlocked game has no guest-frame deadline and presents every emulated frame.
+/// whether guest simulation intentionally runs without the console's frame deadline.
 fn unlocked_gameplay(playing: bool, fast_forwarding: bool, unlocked_fps: bool, vsync: bool) -> bool {
     playing && !fast_forwarding && unlocked_fps && !vsync
+}
+
+/// run a guest frame only when its normal deadline is due, except for explicit
+/// fast-forward or uncapped emulation.
+fn should_emulate(playing: bool, fast_forwarding: bool, accelerated: bool, frame_due: bool) -> bool {
+    playing && (fast_forwarding || accelerated || frame_due)
+}
+
+/// use every synchronized display refresh when high-refresh interpolation is
+/// requested and the presenter really waits for VSync.
+fn high_refresh_presentation(unlocked_fps: bool, vsync: bool, waits_for_display: bool) -> bool {
+    unlocked_fps && vsync && waits_for_display
 }
 
 /// what the player is told when the 3D can't be drawn on the GPU.
@@ -1515,6 +1527,9 @@ impl App {
             return Err("This build only supports Mario Kart 7 (Japan, Europe, USA, Korea and Taiwan releases).".to_owned());
         }
         self.active = self.settings.for_game(program_id);
+        if self.active.unlocked_fps && self.active.vsync {
+            self.active.frame_interpolation = true;
+        }
         let started = self.start_game_with_session(path, record, replay);
         if started.is_err() {
             self.active = self.settings.clone();
@@ -1964,6 +1979,11 @@ impl App {
     fn apply_settings(&mut self) {
         self.settings.save();
         self.active = self.settings.for_game(self.program_id());
+        if self.active.unlocked_fps && self.active.vsync {
+            // Keep guest time at 59.83Hz and let supported GPU interpolation
+            // fill the extra VSync refreshes on high-refresh displays.
+            self.active.frame_interpolation = true;
+        }
         self.last_emulated_frame = None;
         self.emulation_speed = 1.0;
         if let Some(audio) = &self.audio {
@@ -2765,19 +2785,25 @@ impl App {
             }
         }
         let unlocked_fps = unlocked_gameplay(playing, fast, self.settings.unlocked_fps, self.settings.vsync);
-        if playing {
+        let emulated = should_emulate(playing, fast, unlocked_fps, Instant::now() >= self.next_frame);
+        if emulated {
             let start = Instant::now();
             self.emulate(unlocked_fps);
             self.spent.emulating.add(start.elapsed());
+            if fast || unlocked_fps {
+                // Fast-forward and explicitly uncapped emulation have no
+                // guest-frame deadline.
+                self.next_frame = Instant::now();
+            } else {
+                self.next_frame += FRAME_TIME;
+            }
+        } else if !playing {
+            // Do not accumulate a backlog while paused, in menus, or waiting
+            // for the software keyboard.
+            self.next_frame = Instant::now() + FRAME_TIME;
         } else if let Some(audio) = &self.audio {
-            // the sound stops with the game, which is not falling behind
+            // The sound stops with the game, which is not falling behind.
             audio.hold();
-        }
-
-        self.next_frame += FRAME_TIME;
-        if fast || unlocked_fps {
-            // no guest-frame deadline while fast-forwarding or unlocked.
-            self.next_frame = Instant::now();
         }
         // behind the schedule, showing the frame would wait on the display,
         // so it goes unshown, a few at most. a presenter that does not wait,
@@ -2836,7 +2862,12 @@ impl App {
         }
 
         let now = Instant::now();
-        if now < self.next_frame {
+        let display_paced = high_refresh_presentation(
+            self.settings.unlocked_fps,
+            self.settings.vsync,
+            waits,
+        );
+        if !display_paced && now < self.next_frame {
             std::thread::sleep(self.next_frame - now);
         }
     }
@@ -3303,11 +3334,15 @@ impl App {
         // the right eye's picture only while the 3D shows
         let stereo = self.active.stereo != settings::Stereo3d::Off;
         let (top, bottom, right) = match &mut self.game {
-            Some(game) => (
-                shown(&mut game.system, Screen::Top),
-                shown(&mut game.system, Screen::Bottom),
-                stereo.then(|| shown_right(&mut game.system)).flatten(),
-            ),
+            Some(game) => {
+                let top = shown(&mut game.system, Screen::Top);
+                let bottom = shown(&mut game.system, Screen::Bottom);
+                let right = stereo.then(|| shown_right(&mut game.system)).flatten();
+                // The intermediate is for this display refresh only; the
+                // next VSync refresh should show the actual guest frame.
+                game.system.clear_between();
+                (top, bottom, right)
+            }
             None => (blank(Screen::Top), blank(Screen::Bottom), None),
         };
         let right = right.unwrap_or_else(|| blank(Screen::Top));
@@ -3488,10 +3523,27 @@ mod unlocked_fps_tests {
 
     #[test]
     fn unlocked_gameplay_is_limited_to_active_gameplay() {
-        assert!(unlocked_gameplay(true, false, true, false), "unlocked mode is active only with VSync off");
-        assert!(!unlocked_gameplay(true, false, true, true), "VSync keeps game time at the normal 3DS cadence");
+        assert!(unlocked_gameplay(true, false, true, false), "uncapped simulation requires VSync off");
+        assert!(!unlocked_gameplay(true, false, true, true), "VSync keeps guest time at 59.83 FPS");
         assert!(!unlocked_gameplay(false, false, true, false), "menus and paused states remain paced");
-        assert!(!unlocked_gameplay(true, true, true, false), "fast forward keeps its existing presentation cadence");
+        assert!(!unlocked_gameplay(true, true, true, false), "fast forward keeps its separate path");
         assert!(!unlocked_gameplay(true, false, false, false), "the default frame cap remains enabled");
+    }
+
+    #[test]
+    fn guest_simulation_runs_only_on_its_deadline_unless_accelerated() {
+        assert!(should_emulate(true, false, false, true));
+        assert!(!should_emulate(true, false, false, false), "an extra 120Hz redraw must not advance game time");
+        assert!(should_emulate(true, true, false, false), "fast-forward bypasses the deadline");
+        assert!(should_emulate(true, false, true, false), "explicit uncapped mode bypasses the deadline");
+        assert!(!should_emulate(false, true, true, true), "paused gameplay never advances");
+    }
+
+    #[test]
+    fn high_refresh_output_uses_vsync_without_speeding_up_guest_time() {
+        assert!(high_refresh_presentation(true, true, true));
+        assert!(!high_refresh_presentation(false, true, true), "ordinary VSync stays on the standard path");
+        assert!(!high_refresh_presentation(true, false, false), "uncapped mode is not display paced");
+        assert!(!high_refresh_presentation(true, true, false), "a presenter without working VSync must not busy-loop");
     }
 }
