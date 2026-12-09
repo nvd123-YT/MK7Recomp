@@ -22,6 +22,7 @@ pub enum Backend {
         presenter: GlPresenter,
         context: PossiblyCurrentContext,
         surface: Surface<WindowSurface>,
+        waits: bool,
     },
     Vulkan(VulkanPresenter),
     /// no window output, used when a backend could not start but the emulator
@@ -34,10 +35,11 @@ impl Backend {
         event_loop: &ActiveEventLoop,
         attributes: WindowAttributes,
         kind: RendererKind,
+        unlocked_fps: bool,
     ) -> Result<(Window, Backend), String> {
         match kind {
-            RendererKind::OpenGl => create_opengl(event_loop, attributes),
-            RendererKind::Vulkan => create_vulkan(event_loop, attributes),
+            RendererKind::OpenGl => create_opengl(event_loop, attributes, unlocked_fps),
+            RendererKind::Vulkan => create_vulkan(event_loop, attributes, unlocked_fps),
             RendererKind::Software => {
                 let window = event_loop
                     .create_window(attributes)
@@ -62,6 +64,7 @@ impl Backend {
                 presenter,
                 context,
                 surface,
+                ..
             } => {
                 presenter.resize(width, height);
                 surface.resize(
@@ -79,9 +82,36 @@ impl Backend {
     /// for the vertical blank.
     pub fn waits_for_display(&self) -> bool {
         match self {
-            Backend::OpenGl { .. } => true,
+            Backend::OpenGl { waits, .. } => *waits,
             Backend::Vulkan(presenter) => presenter.waits_for_display(),
             Backend::None => false,
+        }
+    }
+
+    /// enable or disable vertical-blank pacing on the active presenter.
+    pub fn set_unlocked_fps(&mut self, unlocked_fps: bool) -> Result<(), String> {
+        match self {
+            Backend::OpenGl { context, surface, waits, .. } => {
+                let interval = if unlocked_fps {
+                    SwapInterval::DontWait
+                } else {
+                    SwapInterval::Wait(std::num::NonZeroU32::new(1).unwrap())
+                };
+                match surface.set_swap_interval(context, interval) {
+                    Ok(()) => {
+                        *waits = !unlocked_fps;
+                        Ok(())
+                    }
+                    Err(error) => {
+                        log::warn!("could not change OpenGL vertical-blank pacing: {error}");
+                        Err(error.to_string())
+                    }
+                }
+            }
+            Backend::Vulkan(presenter) => presenter
+                .set_unlocked_fps(unlocked_fps)
+                .map_err(|error| error.to_string()),
+            Backend::None => Ok(()),
         }
     }
 
@@ -146,6 +176,7 @@ impl Backend {
                 presenter,
                 context,
                 surface,
+                ..
             } => {
                 presenter.present(top, bottom, right, overlay)?;
                 surface
@@ -161,6 +192,7 @@ impl Backend {
 fn create_opengl(
     event_loop: &ActiveEventLoop,
     attributes: WindowAttributes,
+    unlocked_fps: bool,
 ) -> Result<(Window, Backend), String> {
     let template = ConfigTemplateBuilder::new().with_alpha_size(8);
     let (window, config) = DisplayBuilder::new()
@@ -203,12 +235,28 @@ fn create_opengl(
         .make_current(&surface)
         .map_err(|e| format!("could not make the context current: {e}"))?;
 
-    // present on vblank so the frontend's own pacing has something to work
-    // against, a failure here is not fatal.
-    let _ = surface.set_swap_interval(
-        &context,
-        SwapInterval::Wait(std::num::NonZeroU32::new(1).unwrap()),
-    );
+    // Unlocked mode asks for immediate swaps. If the driver cannot do that,
+    // retain the safe vblank interval and report the limitation in the log.
+    let interval = if unlocked_fps {
+        SwapInterval::DontWait
+    } else {
+        SwapInterval::Wait(std::num::NonZeroU32::new(1).unwrap())
+    };
+    let waits = match surface.set_swap_interval(&context, interval) {
+        Ok(()) => !unlocked_fps,
+        Err(error) if unlocked_fps => {
+            log::warn!("OpenGL cannot disable vertical-blank pacing ({error}); keeping the display limit");
+            let _ = surface.set_swap_interval(
+                &context,
+                SwapInterval::Wait(std::num::NonZeroU32::new(1).unwrap()),
+            );
+            true
+        }
+        Err(error) => {
+            log::warn!("could not set the OpenGL vertical-blank interval: {error}");
+            true
+        }
+    };
 
     let size = window.inner_size();
     let presenter = unsafe {
@@ -228,6 +276,7 @@ fn create_opengl(
             presenter,
             context,
             surface,
+            waits,
         },
     ))
 }
@@ -235,12 +284,13 @@ fn create_opengl(
 fn create_vulkan(
     event_loop: &ActiveEventLoop,
     attributes: WindowAttributes,
+    unlocked_fps: bool,
 ) -> Result<(Window, Backend), String> {
     let window = event_loop
         .create_window(attributes)
         .map_err(|e| e.to_string())?;
     let size = window.inner_size();
-    let presenter = VulkanPresenter::new(&window, (size.width.max(1), size.height.max(1)))
+    let presenter = VulkanPresenter::new(&window, (size.width.max(1), size.height.max(1)), unlocked_fps)
         .map_err(|e| e.to_string())?;
     Ok((window, Backend::Vulkan(presenter)))
 }

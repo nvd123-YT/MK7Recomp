@@ -67,6 +67,8 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 
 The title-specific recompiled output stays on the user's computer. It is not included in this repository, CI artifacts, or GitHub Releases.
 
+To run faster than the normal 59.83 FPS 3DS cadence, enable **Settings → Emulation → Unlock frame rate**. The game and audio then run at the fastest rate the computer and display backend can sustain. It is disabled by default; accelerated timing can affect online and timing-sensitive gameplay. RecompLauncher also exposes the option in its Performance settings group.
+
 3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Installing or updating any modpack or `.chpack` file never enables 3GX loading automatically, even when `CTGP-7.3gx` is present. The Mods window reports whether CTGP-7 resources are available; enable plugins manually under Compatibility settings only when intentionally testing CTGP-7. CTGP-7 remains experimental and has not been validated end-to-end in this runtime.
 
 **Mod installation and switching:** Open Mario Kart 7 Recompiled to its Mario Kart 7 start screen, choose **Mods** on the Mario Kart 7 row, and use **Install ZIP archive…** or **Install extracted folder…**. The manager accepts one LayeredFS package containing files under `romfs/` or `romfs_ext/`, supported code files such as `exefs/code.bin`, `exefs/code.ips`, `exefs/code.bps`, or `exefs/exheader.bin`, a raw single `Course/` folder (automatically wrapped as `romfs/Course/`), or loose `.szs` course files (automatically placed under `romfs/Course/`; identical duplicate copies are collapsed). Common uppercase `RomFS`/`ExeFS` directory names are normalized during import. Each managed package is stored separately under `mods/<title ID>/<mod folder>`; turn it on/off or remove it from that window. Changes apply on the next game start. Manual packages placed directly in the title-ID folder or in unmarked child folders remain active and are identified separately in the inventory, but are not individually switchable or removable here.
@@ -114,8 +116,15 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.1.9 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.0 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.0 changes
+
+- Adds an **Unlock frame rate** setting that removes the 59.83 FPS emulation deadline and vertical-blank limit where the display backend supports immediate presentation.
+- Keeps game-time audio synchronized with measured emulation speed rather than allowing the host audio queue to accumulate. The game and sound speed up together; this is accelerated emulation, not frame interpolation, and online or timing-sensitive gameplay may be unreliable.
+- Keeps the normal 59.83 FPS frame cap as the default for compatibility.
+- Bumps the Rust workspace to version 1.2.0.
+
 ## Version 1.1.9 changes
 
 - Reduces Kalimari Desert's course-specific train-object search from every frame to a six-frame cadence, avoiding repeated 256-object pointer walks during collision reactions.

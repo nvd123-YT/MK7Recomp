@@ -38,7 +38,7 @@
     ],
     "label": "Recompiling Mario Kart 7's code on your PC",
     "done": [
-      "{data}/prepared-1.1.9"
+      "{data}/prepared-1.2.0"
     ]
   },
   "config": [
@@ -75,7 +75,8 @@
         "mute_sound_effects": "false",
         "show_fps": "false",
         "network_provider": "\"off\"",
-        "auto_repair_uidhmac": "false"
+        "auto_repair_uidhmac": "false",
+        "unlocked_fps": "false"
       }
     }
   ],
@@ -497,6 +498,29 @@
       "when": {
         "renderer": "\"vulkan\"",
         "hardware_rasterizer": "true"
+      }
+    },
+    {
+      "id": "unlocked_fps",
+      "label": "Unlocked frame rate",
+      "group": "Performance",
+      "help": "Removes the 59.83 FPS game-time cap and disables vertical-blank pacing where supported. The game and sound speed up together to match the computer's actual emulation rate; online and timing-sensitive gameplay may be unreliable.",
+      "choices": [
+        {
+          "label": "On",
+          "set": {
+            "unlocked_fps": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "unlocked_fps": "false"
+          }
+        }
+      ],
+      "defaults": {
+        "unlocked_fps": "false"
       }
     },
     {

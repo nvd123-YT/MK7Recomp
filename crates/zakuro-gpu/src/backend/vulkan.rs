@@ -110,6 +110,8 @@ pub struct VulkanPresenter {
     /// the device and instance, when the renderer draws on them too, which
     /// go with the last of the two rather than with this.
     shared: Option<Arc<SharedDevice>>,
+    /// choose an immediate present mode when unlocked FPS is enabled.
+    unlocked_fps: bool,
     /// whether a present waits for the display, as FIFO does.
     waits: bool,
 
@@ -140,6 +142,7 @@ impl VulkanPresenter {
     pub fn new(
         window: &(impl HasDisplayHandle + HasWindowHandle),
         size: (u32, u32),
+        unlocked_fps: bool,
     ) -> Result<VulkanPresenter, PresentError> {
         let entry = crate::instance::entry()
             .map_err(|e| fail(format!("no Vulkan loader: {e}")))?;
@@ -399,6 +402,7 @@ impl VulkanPresenter {
             sampler,
             gpu_sets,
             shared: ManuallyDrop::into_inner(shared),
+            unlocked_fps,
             waits: true,
             command_pool,
             command_buffers,
@@ -471,6 +475,11 @@ impl VulkanPresenter {
             Ok("fifo") => vec![vk::PresentModeKHR::FIFO],
             Ok("immediate") => vec![vk::PresentModeKHR::IMMEDIATE],
             Ok("mailbox") => vec![vk::PresentModeKHR::MAILBOX],
+            _ if self.unlocked_fps => vec![
+                vk::PresentModeKHR::IMMEDIATE,
+                vk::PresentModeKHR::MAILBOX,
+                vk::PresentModeKHR::FIFO,
+            ],
             _ => vec![vk::PresentModeKHR::MAILBOX, vk::PresentModeKHR::FIFO],
         };
         let present_mode = wanted.into_iter().find(|mode| present_modes.contains(mode)).unwrap_or(vk::PresentModeKHR::FIFO);
@@ -612,6 +621,25 @@ impl VulkanPresenter {
     /// frame over and going on.
     pub fn waits_for_display(&self) -> bool {
         self.waits
+    }
+
+    /// changes the swapchain's present mode between vertical-blank pacing
+    /// and the fastest mode the device supports.
+    pub fn set_unlocked_fps(&mut self, unlocked_fps: bool) -> Result<(), PresentError> {
+        if self.unlocked_fps == unlocked_fps {
+            return Ok(());
+        }
+        unsafe { self.device.device_wait_idle() }
+            .map_err(vk_fail("waiting for the device before changing present mode"))?;
+        let previous = self.unlocked_fps;
+        let previous_waits = self.waits;
+        self.unlocked_fps = unlocked_fps;
+        if let Err(error) = self.build_swapchain() {
+            self.unlocked_fps = previous;
+            self.waits = previous_waits;
+            return Err(error);
+        }
+        Ok(())
     }
 
     /// what a screen is drawn from this frame, pixels uploaded to its own
