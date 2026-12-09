@@ -55,7 +55,7 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 - Clips combine both emulator screens into one upright video at the emulator's exact ~59.83 FPS refresh cadence and include the game's stereo audio, captured directly from the emulated audio stream. The recording excludes the desktop, window borders and menu overlay.
 - MP4 encoding requires **FFmpeg built with the libx264 and AAC encoders**. The app checks for both before recording. Put `ffmpeg` on PATH or set `ZAKURO_FFMPEG` to its executable path. Frames are kept as temporary lossless PNGs and audio as a WAV until the clip is finalized, so allow enough disk space for longer sessions.
 - Final MP4 clips are saved under the application's `clips` data folder, accessible from the pause menu. Temporary source frames are removed after a successful encode; if encoding fails, the source files remain for recovery.
-- Press **Ctrl+F11** (or **Command+F11** on macOS) to save a combined two-screen PNG screenshot in the application's `screenshots` folder. The pause menu has a Screenshot button and an Open screenshots folder shortcut.
+- Press **Ctrl+F11** (or **Command+F11** on macOS) to save a combined two-screen PNG screenshot in the application's `screenshots` folder. The pause menu has a Screenshot button, and the library toolbar opens the in-app **Screenshot Gallery** with searchable previews and confirmed deletion; the Open screenshots folder shortcut remains available.
 
 ## Playing
 
@@ -121,6 +121,7 @@ packaging/macos-app.sh target/release/mario-kart-7 1.1.8 mario-kart-7-macos-arm6
 - Adds the open-source 3DS Mii component archive fallback and initializes the shared Mii Maker database from the Settings Mii Editor profile when no saved Mii database exists. Existing user databases are preserved.
 - Adds a persistent Mii editor with standard 3DS `.mii` import and export, a one-click randomized appearance generator that preserves profile identity, and connects the edited profile to the Mii selector and FRD services.
 - Extends the ZIP mod installer to accept standalone `.szs` course files, wrap them into `romfs/Course/`, and safely collapse byte-identical duplicate files.
+- Adds an in-app Screenshot Gallery with searchable two-screen PNG previews and confirmation-protected deletion of local captures.
 - Bumps the Rust workspace to version 1.1.8.
 
 ## Version 1.1.7 changes
