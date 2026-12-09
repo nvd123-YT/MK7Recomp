@@ -114,8 +114,15 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 1.1.7 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 1.1.8 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.1.8 changes
+
+- Adds the open-source 3DS Mii component archive fallback and initializes the shared Mii Maker database from the Settings Mii Editor profile when no saved Mii database exists. Existing user databases are preserved.
+- Adds a persistent Mii editor with standard 3DS `.mii` import and export, and connects the edited profile to the Mii selector and FRD services.
+- Extends the ZIP mod installer to accept standalone `.szs` course files, wrap them into `romfs/Course/`, and safely collapse byte-identical duplicate files.
+- Bumps the Rust workspace to version 1.1.8.
+
 ## Version 1.1.7 changes
 
 - Keeps 3GX plugin loading disabled when installing or updating any modpack or CTGP-7 character pack. 3GX remains an explicit manual opt-in under Compatibility settings.
