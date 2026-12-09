@@ -119,7 +119,7 @@ packaging/macos-app.sh target/release/mario-kart-7 1.1.8 mario-kart-7-macos-arm6
 ## Version 1.1.8 changes
 
 - Adds the open-source 3DS Mii component archive fallback and initializes the shared Mii Maker database from the Settings Mii Editor profile when no saved Mii database exists. Existing user databases are preserved.
-- Adds a persistent Mii editor with standard 3DS `.mii` import and export, and connects the edited profile to the Mii selector and FRD services.
+- Adds a persistent Mii editor with standard 3DS `.mii` import and export, a one-click randomized appearance generator that preserves profile identity, and connects the edited profile to the Mii selector and FRD services.
 - Extends the ZIP mod installer to accept standalone `.szs` course files, wrap them into `romfs/Course/`, and safely collapse byte-identical duplicate files.
 - Bumps the Rust workspace to version 1.1.8.
 
