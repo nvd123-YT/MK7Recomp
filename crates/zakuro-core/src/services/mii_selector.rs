@@ -135,6 +135,75 @@ pub fn result(mii: &Mii) -> Vec<u8> {
 }
 
 impl Mii {
+    /// Gives the profile a new randomized appearance while preserving its identity.
+    pub fn randomize_appearance(&mut self) {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos() as u64)
+            ^ (u64::from(std::process::id()) << 32);
+        self.randomize_appearance_with_seed(seed);
+    }
+
+    /// Uses a small local PRNG so the editor needs no extra runtime dependency.
+    fn randomize_appearance_with_seed(&mut self, mut state: u64) {
+        if state == 0 {
+            state = 0x9E37_79B9_7F4A_7C15;
+        }
+        let mut pick = |maximum: u8| -> u8 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state % (u64::from(maximum) + 1)) as u8
+        };
+
+        self.female = pick(1) != 0;
+        self.favorite_color = pick(11);
+        self.height = pick(127);
+        self.width = pick(127);
+        self.face_shape = pick(11);
+        self.skin_color = pick(5);
+        self.wrinkles = pick(11);
+        self.makeup = pick(11);
+        self.hair_style = pick(132);
+        self.hair_color = pick(7);
+        self.hair_flip = pick(1) != 0;
+        self.eye_style = pick(60);
+        self.eye_color = pick(5);
+        self.eye_scale = pick(7);
+        self.eye_aspect = pick(6);
+        self.eye_rotation = pick(7);
+        self.eye_spacing = pick(12);
+        self.eye_height = pick(18);
+        self.eyebrow_style = pick(24);
+        self.eyebrow_color = pick(7);
+        self.eyebrow_scale = pick(8);
+        self.eyebrow_aspect = pick(6);
+        self.eyebrow_rotation = pick(11);
+        self.eyebrow_spacing = pick(12);
+        self.eyebrow_height = 3 + pick(15);
+        self.nose_style = pick(17);
+        self.nose_scale = pick(8);
+        self.nose_height = pick(18);
+        self.mouth_style = pick(35);
+        self.mouth_color = pick(4);
+        self.mouth_scale = pick(8);
+        self.mouth_aspect = pick(6);
+        self.mouth_height = pick(18);
+        self.mustache_style = pick(5);
+        self.beard_style = pick(5);
+        self.facial_hair_color = pick(7);
+        self.facial_hair_scale = pick(8);
+        self.facial_hair_height = pick(16);
+        self.glasses_style = pick(8);
+        self.glasses_color = pick(5);
+        self.glasses_scale = pick(7);
+        self.glasses_height = pick(20);
+        self.mole_enabled = pick(1) != 0;
+        self.mole_scale = pick(8);
+        self.mole_x = pick(16);
+        self.mole_y = pick(30);
+    }
+
     /// creates a native 3DS Mii record with this virtual console's identity.
     pub fn store_data(&self) -> [u8; STORE_DATA_SIZE] {
         let mut mii = [0u8; STORE_DATA_SIZE];
@@ -192,6 +261,77 @@ impl Mii {
         let checksum = crc16(&mii[..CHECKSUM]);
         mii[CHECKSUM..].copy_from_slice(&checksum.to_be_bytes());
         mii
+    }
+
+    /// Builds the shared 3DS Mii Maker database with this profile as the
+    /// console's personal Mii. CFL_DB.dat stores the raw 0x5C-byte MiiData
+    /// records (not the 0x60-byte checksummed StoreData records).
+    pub fn database_data(&self) -> Vec<u8> {
+        const DATABASE_SIZE: usize = 0x4BD20;
+        const MII_RECORDS_OFFSET: usize = 0x08;
+        const MII_RECORD_SIZE: usize = 0x5C;
+        const MII_LIST_HEADER: usize = 0x23F8;
+        const MII_LIST_OFFSET: usize = 0x2400;
+        const MII_LIST_CAPACITY: usize = 3000;
+        const MII_LIST_NODE_SIZE: usize = 0x0E;
+        const MAIN_CHECKSUM_OFFSET: usize = 0xC81E;
+        const INVITATIONS_OFFSET: usize = 0xC820;
+        const INVITATIONS_CHECKSUM_OFFSET: usize = 0xE4BE;
+        const EXTRA_MII_OFFSET: usize = 0xE4C0;
+        const EXTRA_MII_SIZE: usize = 0x3D860;
+        const EXTRA_MII_RECORD_SIZE: usize = 0x54;
+        const NO_LIST_INDEX: u16 = 0x7FFF;
+
+        let store_data = self.store_data();
+        let mut database = vec![0u8; DATABASE_SIZE];
+
+        database[0x00..0x04].copy_from_slice(b"CFOG");
+        database[0x04..0x08].copy_from_slice(&0x0000_0100u32.to_le_bytes());
+        database[MII_RECORDS_OFFSET..MII_RECORDS_OFFSET + MII_RECORD_SIZE]
+            .copy_from_slice(&store_data[..MII_RECORD_SIZE]);
+
+        // The first owned Mii is the console's personal Mii. The CFHE node
+        // at index zero links that record to its creator MAC address.
+        database[MII_LIST_HEADER..MII_LIST_HEADER + 4].copy_from_slice(b"CFHE");
+        database[MII_LIST_HEADER + 4..MII_LIST_HEADER + 6]
+            .copy_from_slice(&0u16.to_le_bytes()); // tail index
+        database[MII_LIST_HEADER + 6..MII_LIST_HEADER + 8]
+            .copy_from_slice(&0u16.to_le_bytes()); // head index
+
+        for index in 0..MII_LIST_CAPACITY {
+            let node = MII_LIST_OFFSET + index * MII_LIST_NODE_SIZE;
+            database[node + 10..node + 12].copy_from_slice(&NO_LIST_INDEX.to_le_bytes());
+            database[node + 12..node + 14].copy_from_slice(&NO_LIST_INDEX.to_le_bytes());
+        }
+        let first_node = MII_LIST_OFFSET;
+        database[first_node..first_node + 4].copy_from_slice(&store_data[0x0C..0x10]);
+        database[first_node + 4..first_node + 10].copy_from_slice(&store_data[0x10..0x16]);
+
+        // CFL_DB.dat keeps a compact copy of each CFHE-linked Mii without
+        // the author-name field, followed by its creation timestamp.
+        let extra_mii = &mut database[EXTRA_MII_OFFSET..EXTRA_MII_OFFSET + EXTRA_MII_RECORD_SIZE];
+        extra_mii[..0x48].copy_from_slice(&store_data[..0x48]);
+        let mii_id = u32::from_be_bytes(store_data[0x0C..0x10].try_into().unwrap());
+        let timestamp_since_2000 = 315_532_800u32
+            .saturating_add((mii_id & 0x0FFF_FFFF).saturating_mul(2));
+        extra_mii[0x48..0x4C].copy_from_slice(&timestamp_since_2000.to_le_bytes());
+
+        let main_checksum = crc16(&database[..MAIN_CHECKSUM_OFFSET]);
+        database[MAIN_CHECKSUM_OFFSET..MAIN_CHECKSUM_OFFSET + 2]
+            .copy_from_slice(&main_checksum.to_le_bytes());
+
+        // The invitations database is empty, but still needs its section
+        // header and checksum for the complete shared-extdata file layout.
+        database[INVITATIONS_OFFSET..INVITATIONS_OFFSET + 4].copy_from_slice(b"CFRA");
+        database[0xE4AC] = 1;
+        database[0xE4AD] = 0;
+        let invitations_checksum =
+            crc16(&database[INVITATIONS_OFFSET..INVITATIONS_CHECKSUM_OFFSET]);
+        database[INVITATIONS_CHECKSUM_OFFSET..INVITATIONS_CHECKSUM_OFFSET + 2]
+            .copy_from_slice(&invitations_checksum.to_le_bytes());
+
+        debug_assert_eq!(EXTRA_MII_OFFSET + EXTRA_MII_SIZE, DATABASE_SIZE);
+        database
     }
 
     /// imports a native, checksummed 0x60-byte 3DS Mii store record.
@@ -352,6 +492,50 @@ mod tests {
     }
 
     #[test]
+    fn random_appearance_stays_in_range_and_preserves_profile_identity() {
+        let mut profile = Mii {
+            name: "KartRacer".into(),
+            author: "Creator".into(),
+            birthday_month: 8,
+            birthday_day: 22,
+            favorite: true,
+            ..Mii::default()
+        };
+        profile.randomize_appearance_with_seed(0x1234_5678_9ABC_DEF0);
+
+        assert_eq!(profile.name, "KartRacer");
+        assert_eq!(profile.author, "Creator");
+        assert_eq!((profile.birthday_month, profile.birthday_day), (8, 22));
+        assert!(profile.favorite);
+        assert!(profile.favorite_color <= 11);
+        assert!(profile.height <= 127 && profile.width <= 127);
+        assert!(profile.face_shape <= 11 && profile.skin_color <= 5);
+        assert!(profile.wrinkles <= 11 && profile.makeup <= 11);
+        assert!(profile.hair_style <= 132 && profile.hair_color <= 7);
+        assert!(profile.eye_style <= 60 && profile.eye_color <= 5);
+        assert!(profile.eye_scale <= 7 && profile.eye_aspect <= 6);
+        assert!(profile.eye_rotation <= 7 && profile.eye_spacing <= 12 && profile.eye_height <= 18);
+        assert!(profile.eyebrow_style <= 24 && profile.eyebrow_color <= 7);
+        assert!(profile.eyebrow_scale <= 8 && profile.eyebrow_aspect <= 6);
+        assert!(profile.eyebrow_rotation <= 11 && profile.eyebrow_spacing <= 12);
+        assert!((3..=18).contains(&profile.eyebrow_height));
+        assert!(profile.nose_style <= 17 && profile.nose_scale <= 8 && profile.nose_height <= 18);
+        assert!(profile.mouth_style <= 35 && profile.mouth_color <= 4);
+        assert!(profile.mouth_scale <= 8 && profile.mouth_aspect <= 6 && profile.mouth_height <= 18);
+        assert!(profile.mustache_style <= 5 && profile.beard_style <= 5);
+        assert!(profile.facial_hair_color <= 7 && profile.facial_hair_scale <= 8 && profile.facial_hair_height <= 16);
+        assert!(profile.glasses_style <= 8 && profile.glasses_color <= 5);
+        assert!(profile.glasses_scale <= 7 && profile.glasses_height <= 20);
+        assert!(profile.mole_scale <= 8 && profile.mole_x <= 16 && profile.mole_y <= 30);
+
+        let bytes = profile.store_data();
+        assert_eq!(
+            u16::from_be_bytes([bytes[CHECKSUM], bytes[CHECKSUM + 1]]),
+            crc16(&bytes[..CHECKSUM])
+        );
+    }
+
+    #[test]
     fn imported_mii_records_roundtrip_and_corrupt_checksums_are_rejected() {
         let original = Mii {
             name: "PlayerOne".into(), author: "Creator".into(), female: true,
@@ -369,6 +553,73 @@ mod tests {
         damaged[0x35] ^= 0x20;
         assert!(Mii::from_store_data(&damaged).unwrap_err().contains("checksum"));
         assert!(Mii::from_store_data(&bytes[..0x5C]).unwrap_err().contains("exactly"));
+    }
+
+    #[test]
+    fn personal_mii_database_has_valid_records_links_and_checksums() {
+        const RECORD_OFFSET: usize = 0x08;
+        const LIST_OFFSET: usize = 0x2400;
+        const NODE_SIZE: usize = 0x0E;
+        const MAIN_CHECKSUM: usize = 0xC81E;
+        const INVITATIONS: usize = 0xC820;
+        const INVITATIONS_CHECKSUM: usize = 0xE4BE;
+
+        let profile = Mii {
+            name: "PlayerOne".into(),
+            author: "Creator".into(),
+            favorite: true,
+            ..Mii::default()
+        };
+        let store_data = profile.store_data();
+        let database = profile.database_data();
+
+        assert_eq!(database.len(), 0x4BD20);
+        assert_eq!(&database[..4], b"CFOG");
+        assert_eq!(u32::from_le_bytes(database[4..8].try_into().unwrap()), 0x100);
+        assert_eq!(&database[RECORD_OFFSET..RECORD_OFFSET + 0x5C], &store_data[..0x5C]);
+
+        assert_eq!(&database[0x23F8..0x23FC], b"CFHE");
+        assert_eq!(u16::from_le_bytes(database[0x23FC..0x23FE].try_into().unwrap()), 0);
+        assert_eq!(u16::from_le_bytes(database[0x23FE..0x2400].try_into().unwrap()), 0);
+        assert_eq!(&database[LIST_OFFSET..LIST_OFFSET + 4], &store_data[0x0C..0x10]);
+        assert_eq!(&database[LIST_OFFSET + 4..LIST_OFFSET + 10], &store_data[0x10..0x16]);
+        assert_eq!(&database[0xE4C0..0xE4C0 + 0x48], &store_data[..0x48]);
+        let mii_id = u32::from_be_bytes(store_data[0x0C..0x10].try_into().unwrap());
+        let timestamp_since_2000 = 315_532_800u32
+            .saturating_add((mii_id & 0x0FFF_FFFF).saturating_mul(2));
+        assert_eq!(
+            u32::from_le_bytes(database[0xE4C0 + 0x48..0xE4C0 + 0x4C].try_into().unwrap()),
+            timestamp_since_2000
+        );
+        assert!(database[0xE4C0 + 0x4C..0xE4C0 + 0x54].iter().all(|byte| *byte == 0));
+        assert_eq!(
+            u16::from_le_bytes(database[LIST_OFFSET + 10..LIST_OFFSET + 12].try_into().unwrap()),
+            0x7FFF
+        );
+        assert_eq!(
+            u16::from_le_bytes(database[LIST_OFFSET + 12..LIST_OFFSET + 14].try_into().unwrap()),
+            0x7FFF
+        );
+        let second_node = LIST_OFFSET + NODE_SIZE;
+        assert!(database[second_node..second_node + 10].iter().all(|byte| *byte == 0));
+        assert_eq!(
+            u16::from_le_bytes(database[second_node + 10..second_node + 12].try_into().unwrap()),
+            0x7FFF
+        );
+        assert_eq!(
+            u16::from_le_bytes(database[second_node + 12..second_node + 14].try_into().unwrap()),
+            0x7FFF
+        );
+        assert_eq!(
+            u16::from_le_bytes(database[MAIN_CHECKSUM..MAIN_CHECKSUM + 2].try_into().unwrap()),
+            crc16(&database[..MAIN_CHECKSUM])
+        );
+
+        assert_eq!(&database[INVITATIONS..INVITATIONS + 4], b"CFRA");
+        assert_eq!(
+            u16::from_le_bytes(database[INVITATIONS_CHECKSUM..INVITATIONS_CHECKSUM + 2].try_into().unwrap()),
+            crc16(&database[INVITATIONS..INVITATIONS_CHECKSUM])
+        );
     }
 
     #[test]

@@ -177,6 +177,10 @@ pub enum Action {
     OpenClipsFolder,
     /// open the local screenshots folder.
     OpenScreenshotsFolder,
+    /// open a completed MP4 clip in the operating system's default video player.
+    PlayMedia(PathBuf),
+    /// delete one app-owned screenshot or completed clip after confirmation.
+    DeleteMedia(PathBuf),
     /// delete an input recording after the user confirms.
     DeleteRecording(PathBuf),
 }
@@ -191,6 +195,14 @@ pub struct Menus {
     pub recordings_open: bool,
     recording_search: String,
     removing_recording: Option<PathBuf>,
+    /// whether the combined screenshot and MP4 media gallery is being shown.
+    pub media_gallery_open: bool,
+    media_search: String,
+    pub(crate) selected_media_path: Option<PathBuf>,
+    pub(crate) media_preview_texture: Option<(PathBuf, egui::TextureHandle)>,
+    pub(crate) media_preview_loading: Option<(PathBuf, Receiver<Result<egui::ColorImage, String>>)>,
+    pub(crate) media_preview_error: Option<(PathBuf, String)>,
+    removing_media: Option<PathBuf>,
     achievement_search: String,
     achievement_filter: AchievementFilter,
     achievement_sort: AchievementSort,
@@ -267,6 +279,23 @@ pub struct RecordingEntry {
     pub name: String,
     pub size: String,
     pub modified: String,
+}
+
+/// the kind of media saved by the emulator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaKind {
+    Screenshot,
+    Clip,
+}
+
+/// one locally saved screenshot or MP4 gameplay clip.
+#[derive(Debug, Clone)]
+pub struct MediaEntry {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: String,
+    pub modified: String,
+    pub kind: MediaKind,
 }
 
 /// the room the player is in, as the multiplayer window shows it.
@@ -416,11 +445,8 @@ impl Menus {
                     if ui.button("Recordings").clicked() {
                         self.recordings_open = true;
                     }
-                    if ui.button("Clips").on_hover_text("Open saved MP4 gameplay clips.").clicked() {
-                        actions.push(Action::OpenClipsFolder);
-                    }
-                    if ui.button("Screenshots").on_hover_text("Open saved two-screen PNG screenshots.").clicked() {
-                        actions.push(Action::OpenScreenshotsFolder);
+                    if ui.button("Media").on_hover_text("Browse screenshots and MP4 gameplay clips.").clicked() {
+                        self.media_gallery_open = true;
                     }
                     if ui.add_enabled(settings.games.is_some(), egui::Button::new("Refresh")).clicked() {
                         actions.push(Action::Rescan);
@@ -720,6 +746,9 @@ impl Menus {
                 if ui.add_sized([200.0, 26.0], egui::Button::new("Open clips folder")).clicked() {
                     actions.push(Action::OpenClipsFolder);
                 }
+                if ui.add_sized([200.0, 26.0], egui::Button::new("Browse media gallery")).clicked() {
+                    self.media_gallery_open = true;
+                }
                 if ui.add_sized([200.0, 26.0], egui::Button::new("Open screenshots folder")).clicked() {
                     actions.push(Action::OpenScreenshotsFolder);
                 }
@@ -843,8 +872,8 @@ impl Menus {
                     if ui.button("Open MP4 clips").clicked() {
                         actions.push(Action::OpenClipsFolder);
                     }
-                    if ui.button("Open screenshots").clicked() {
-                        actions.push(Action::OpenScreenshotsFolder);
+                    if ui.button("Browse media").clicked() {
+                        self.media_gallery_open = true;
                     }
                     if ui.add_enabled(game_available && !recording_active, egui::Button::new("Import / play…")).clicked() {
                         actions.push(Action::PickRecording);
@@ -914,6 +943,219 @@ impl Menus {
                 });
         }
         self.recordings_open = open;
+        actions
+    }
+
+    /// browse, preview and play local screenshots and MP4 gameplay clips.
+    pub fn media_gallery(&mut self, ctx: &egui::Context, entries: &[MediaEntry]) -> Vec<Action> {
+        let mut actions = Vec::new();
+        let mut open = self.media_gallery_open;
+
+        // Decode only the selected PNG, and do the work off the UI thread.
+        let selected_entry = self.selected_media_path.as_ref()
+            .and_then(|path| entries.iter().find(|entry| &entry.path == path));
+        let selected_png = selected_entry.is_some_and(|entry| entry.kind == MediaKind::Screenshot);
+        if selected_png {
+            let path = self.selected_media_path.clone().unwrap();
+            let has_texture = self.media_preview_texture.as_ref()
+                .is_some_and(|(loaded, _)| loaded == &path);
+            let is_loading = self.media_preview_loading.as_ref()
+                .is_some_and(|(loading, _)| loading == &path);
+            let has_error = self.media_preview_error.as_ref()
+                .is_some_and(|(failed, _)| failed == &path);
+            if !has_texture && !is_loading && !has_error {
+                let (send, receive) = channel();
+                let decode_path = path.clone();
+                std::thread::spawn(move || {
+                    let _ = send.send(decode(&decode_path));
+                });
+                self.media_preview_texture = None;
+                self.media_preview_error = None;
+                self.media_preview_loading = Some((path, receive));
+            }
+        } else {
+            self.media_preview_texture = None;
+            self.media_preview_loading = None;
+            self.media_preview_error = None;
+        }
+
+        let completed = self.media_preview_loading.as_ref().and_then(|(path, receive)| {
+            match receive.try_recv() {
+                Ok(result) => Some((path.clone(), result)),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some((path.clone(), Err("The screenshot preview worker stopped unexpectedly.".to_owned())))
+                }
+            }
+        });
+        if let Some((path, result)) = completed {
+            self.media_preview_loading = None;
+            match result {
+                Ok(image) => {
+                    let texture = ctx.load_texture(
+                        format!("media preview {}", path.display()),
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.media_preview_texture = Some((path, texture));
+                    self.media_preview_error = None;
+                }
+                Err(error) => {
+                    self.media_preview_texture = None;
+                    self.media_preview_error = Some((path, error));
+                }
+            }
+        }
+        if self.media_preview_loading.is_some() {
+            ctx.request_repaint();
+        }
+
+        egui::Window::new("Media Gallery")
+            .id(egui::Id::new("media-gallery"))
+            .open(&mut open)
+            .default_size([940.0, 610.0])
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Browse your saved two-screen screenshots and MP4 gameplay clips. Select a screenshot to preview it, or play a clip in your computer's default video player.").weak());
+                ui.horizontal(|ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.media_search)
+                        .hint_text("Filter media")
+                        .desired_width(240.0));
+                    if ui.button("Open clips folder").clicked() {
+                        actions.push(Action::OpenClipsFolder);
+                    }
+                    if ui.button("Open screenshots folder").clicked() {
+                        actions.push(Action::OpenScreenshotsFolder);
+                    }
+                });
+                ui.separator();
+
+                let search = self.media_search.trim().to_lowercase();
+                let visible: Vec<_> = entries.iter()
+                    .filter(|entry| search.is_empty() || entry.name.to_lowercase().contains(&search))
+                    .collect();
+
+                ui.columns(2, |columns| {
+                    columns[0].set_min_width(340.0);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
+                        .show(&mut columns[0], |ui| {
+                            if visible.is_empty() {
+                                ui.label(RichText::new(if entries.is_empty() {
+                                    "No media yet. Use Screenshot or Record MP4 in the pause menu while a race is running."
+                                } else {
+                                    "No media matches this search."
+                                }).weak());
+                            }
+                            for entry in &visible {
+                                let selected = self.selected_media_path.as_ref() == Some(&entry.path);
+                                egui::Frame::group(ui.style()).show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            let kind = match entry.kind {
+                                                MediaKind::Screenshot => "PNG screenshot",
+                                                MediaKind::Clip => "MP4 gameplay clip",
+                                            };
+                                            ui.label(RichText::new(&entry.name).strong());
+                                            ui.label(RichText::new(format!("{kind} · {} · {}", entry.size, entry.modified)).weak().small());
+                                        });
+                                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                            if ui.button("Delete").on_hover_text("Remove this local media file after confirmation.").clicked() {
+                                                self.removing_media = Some(entry.path.clone());
+                                            }
+                                            match entry.kind {
+                                                MediaKind::Screenshot => {
+                                                    if ui.selectable_label(selected, "Preview").clicked() {
+                                                        self.selected_media_path = Some(entry.path.clone());
+                                                        self.media_preview_error = None;
+                                                        self.media_preview_texture = None;
+                                                        self.media_preview_loading = None;
+                                                    }
+                                                }
+                                                MediaKind::Clip => {
+                                                    if ui.button("Play").on_hover_text("Open this MP4 in your default video player.").clicked() {
+                                                        actions.push(Action::PlayMedia(entry.path.clone()));
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                                });
+                                ui.add_space(4.0);
+                            }
+                        });
+
+                    columns[1].vertical(|ui| {
+                        ui.heading("Preview");
+                        match selected_entry {
+                            Some(entry) if entry.kind == MediaKind::Screenshot => {
+                                ui.label(RichText::new(&entry.name).weak().small());
+                                if let Some((loaded, texture)) = &self.media_preview_texture {
+                                    if loaded == &entry.path {
+                                        let source = texture.size_vec2();
+                                        let available = ui.available_size();
+                                        let scale = (available.x / source.x.max(1.0))
+                                            .min((available.y / source.y.max(1.0)).max(0.05))
+                                            .min(1.0);
+                                        ui.add(egui::Image::new(texture).fit_to_exact_size(source * scale));
+                                    } else {
+                                        ui.spinner();
+                                    }
+                                } else if let Some((failed, error)) = &self.media_preview_error {
+                                    if failed == &entry.path {
+                                        ui.colored_label(Color32::LIGHT_RED, format!("Could not preview this screenshot: {error}"));
+                                    } else {
+                                        ui.spinner();
+                                    }
+                                } else {
+                                    ui.spinner();
+                                    ui.label("Loading screenshot preview…");
+                                }
+                            }
+                            Some(entry) if entry.kind == MediaKind::Clip => {
+                                ui.label(RichText::new(&entry.name).strong());
+                                ui.label("MP4 gameplay clip");
+                                ui.label(RichText::new(format!("{} · {}", entry.size, entry.modified)).weak());
+                                ui.add_space(10.0);
+                                ui.label("Video playback opens in your computer's default media player.");
+                                if ui.button("▶ Play MP4").clicked() {
+                                    actions.push(Action::PlayMedia(entry.path.clone()));
+                                }
+                            }
+                            _ => {
+                                ui.vertical_centered(|ui| {
+                                    ui.add_space(80.0);
+                                    ui.label(RichText::new("Select a screenshot to preview it, or choose Play on an MP4 clip.").weak());
+                                });
+                            }
+                        }
+                    });
+                });
+            });
+
+        self.media_gallery_open = open;
+        if let Some(path) = self.removing_media.clone() {
+            let kind = if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")) {
+                "MP4 clip"
+            } else {
+                "screenshot"
+            };
+            egui::Window::new("Delete media?")
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(path.file_name().unwrap_or_default().to_string_lossy().as_ref());
+                    ui.label(format!("This permanently removes the local {kind} file."));
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            self.removing_media = None;
+                        }
+                        if ui.button(RichText::new("Delete").color(Color32::LIGHT_RED)).clicked() {
+                            actions.push(Action::DeleteMedia(path.clone()));
+                            self.removing_media = None;
+                        }
+                    });
+                });
+        }
         actions
     }
 
@@ -2011,6 +2253,9 @@ impl Menus {
                     if ui.button("Export .mii…").on_hover_text("Save this profile as a standard 0x60-byte 3DS Mii record.").clicked() {
                         action = Some(Action::ExportMii);
                     }
+                    if ui.button("Randomize appearance").on_hover_text("Generate a new random Mii look while keeping the name, creator, birthday and favorite status.").clicked() {
+                        mii.randomize_appearance();
+                    }
                 });
                 ui.separator();
                 ui.heading("Identity");
@@ -2535,6 +2780,39 @@ mod tests {
         let window = ctx.memory(|memory| memory.area_rect(egui::Id::new("game settings"))).unwrap();
         assert!(screen.contains_rect(window), "{window:?} in {screen:?}");
         assert!(settings.per_game.is_empty(), "opening the window gives the game nothing");
+    }
+
+    /// both PNG screenshots and MP4 clips are presented in the same gallery window.
+    #[test]
+    fn media_gallery_opens_with_mixed_media() {
+        let ctx = egui::Context::default();
+        let mut menus = Menus { media_gallery_open: true, ..Menus::default() };
+        let entries = [
+            MediaEntry {
+                path: PathBuf::from("screenshots/race-finish.png"),
+                name: "race-finish".to_owned(),
+                size: "1.2 MiB".to_owned(),
+                modified: "just now".to_owned(),
+                kind: MediaKind::Screenshot,
+            },
+            MediaEntry {
+                path: PathBuf::from("clips/race-win.mp4"),
+                name: "race-win".to_owned(),
+                size: "8.4 MiB".to_owned(),
+                modified: "just now".to_owned(),
+                kind: MediaKind::Clip,
+            },
+        ];
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1280.0, 900.0));
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            ctx.run_ui(input, |ui| {
+                let _ = menus.media_gallery(ui.ctx(), &entries);
+            })
+            .drop_without_applying_deltas();
+        }
+        let window = ctx.memory(|memory| memory.area_rect(egui::Id::new("media-gallery"))).unwrap();
+        assert!(screen.contains_rect(window), "{window:?} in {screen:?}");
     }
 
     /// however long a message gets, its OK stays on the screen.

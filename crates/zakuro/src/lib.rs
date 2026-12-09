@@ -1093,6 +1093,125 @@ impl App {
         }
     }
 
+    /// opens only a completed MP4 inside the app-owned clips folder.
+    fn play_media(&mut self, path: &Path) -> Result<(), String> {
+        let data_dir = self.data_dir.as_ref()
+            .ok_or_else(|| "The application data folder isn't available on this system.".to_owned())?;
+        let folder = data_dir.join("clips").canonicalize()
+            .map_err(|error| format!("Could not locate the clips folder: {error}"))?;
+        let selected = path.canonicalize()
+            .map_err(|error| format!("Could not locate the selected MP4 clip: {error}"))?;
+        let valid_extension = selected.extension().and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4"));
+        if selected.parent() != Some(folder.as_path()) || !selected.is_file() || !valid_extension {
+            return Err("For safety, only MP4 files directly inside the application's clips folder can be opened here.".into());
+        }
+        let mut child = if cfg!(windows) {
+            std::process::Command::new("explorer.exe")
+                .arg(&selected)
+                .spawn()
+                .map_err(|error| format!("Could not open the MP4 clip: {error}"))?
+        } else if cfg!(target_os = "macos") {
+            std::process::Command::new("open")
+                .arg(&selected)
+                .spawn()
+                .map_err(|error| format!("Could not open the MP4 clip: {error}"))?
+        } else {
+            std::process::Command::new("xdg-open")
+                .arg(&selected)
+                .spawn()
+                .map_err(|error| format!("Could not open the MP4 clip: {error}"))?
+        };
+        drop(std::thread::spawn(move || child.wait()));
+        self.menus.toast = Some((format!("Opening clip: {}", selected.file_name().unwrap_or_default().to_string_lossy()), Instant::now()));
+        Ok(())
+    }
+
+    /// removes only PNG screenshots or completed MP4 clips inside their app-owned folders.
+    fn delete_media(&mut self, path: &Path) -> Result<(), String> {
+        let data_dir = self.data_dir.as_ref()
+            .ok_or_else(|| "The application data folder isn't available on this system.".to_owned())?;
+        let extension = path.extension().and_then(|ext| ext.to_str()).unwrap_or_default();
+        let (directory_name, label, valid_extension) = if extension.eq_ignore_ascii_case("png") {
+            ("screenshots", "screenshot", true)
+        } else if extension.eq_ignore_ascii_case("mp4") {
+            ("clips", "MP4 clip", true)
+        } else {
+            ("", "media", false)
+        };
+        if !valid_extension {
+            return Err("Only PNG screenshots and MP4 clips can be deleted from the Media Gallery.".into());
+        }
+        let folder = data_dir.join(directory_name).canonicalize()
+            .map_err(|error| format!("Could not locate the {directory_name} folder: {error}"))?;
+        let selected = path.canonicalize()
+            .map_err(|error| format!("Could not locate the selected media file: {error}"))?;
+        if selected.parent() != Some(folder.as_path()) || !selected.is_file() {
+            return Err(format!("For safety, only {label} files directly inside the application's {directory_name} folder can be deleted here."));
+        }
+        std::fs::remove_file(&selected)
+            .map_err(|error| format!("Could not delete the {label}: {error}"))?;
+        let preview_is_deleted = self.menus.selected_media_path.as_ref()
+            .and_then(|preview| preview.canonicalize().ok())
+            .as_ref() == Some(&selected);
+        if preview_is_deleted {
+            self.menus.selected_media_path = None;
+            self.menus.media_preview_texture = None;
+            self.menus.media_preview_loading = None;
+            self.menus.media_preview_error = None;
+        }
+        self.menus.toast = Some((
+            format!("Deleted {label}: {}", selected.file_name().unwrap_or_default().to_string_lossy()),
+            Instant::now(),
+        ));
+        Ok(())
+    }
+
+    /// newest-first list of PNG screenshots and MP4 clips in their app-owned folders.
+    fn media_entries(&self) -> Vec<menus::MediaEntry> {
+        let Some(data_dir) = &self.data_dir else { return Vec::new() };
+        let mut found = Vec::new();
+        for (folder_name, kind) in [
+            ("screenshots", menus::MediaKind::Screenshot),
+            ("clips", menus::MediaKind::Clip),
+        ] {
+            let directory = data_dir.join(folder_name);
+            let Ok(entries) = std::fs::read_dir(directory) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let valid = match kind {
+                    menus::MediaKind::Screenshot => path.extension().and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("png")),
+                    menus::MediaKind::Clip => path.extension().and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("mp4")),
+                };
+                if !entry.file_type().is_ok_and(|file_type| file_type.is_file()) || !valid {
+                    continue;
+                }
+                let Ok(metadata) = entry.metadata() else { continue };
+                let modified_at = metadata.modified().ok();
+                let bytes = metadata.len();
+                let size = if bytes < 1024 {
+                    format!("{bytes} B")
+                } else if bytes < 1024 * 1024 {
+                    format!("{:.1} KiB", bytes as f64 / 1024.0)
+                } else {
+                    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
+                };
+                let modified = modified_at.map(ago).unwrap_or_else(|| "date unavailable".to_owned());
+                let name = path.file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| match kind {
+                        menus::MediaKind::Screenshot => "Screenshot".to_owned(),
+                        menus::MediaKind::Clip => "Gameplay clip".to_owned(),
+                    });
+                found.push((modified_at, menus::MediaEntry { path, name, size, modified, kind }));
+            }
+        }
+        found.sort_by(|left, right| right.0.cmp(&left.0));
+        found.into_iter().map(|(_, entry)| entry).collect()
+    }
+
     /// removes only an inactive .zkr/.txt recording inside the app-owned replay folder.
     fn delete_recording(&mut self, path: &Path) -> Result<(), String> {
         let data_dir = self.data_dir.as_ref()
@@ -2365,6 +2484,16 @@ impl App {
                     self.menus.message = Some(error);
                 }
             }
+            Action::PlayMedia(path) => {
+                if let Err(error) = self.play_media(&path) {
+                    self.menus.message = Some(error);
+                }
+            }
+            Action::DeleteMedia(path) => {
+                if let Err(error) = self.delete_media(&path) {
+                    self.menus.message = Some(error);
+                }
+            }
             Action::StopReplay => {
                 let stopped = if let Some(game) = self.game.as_mut() {
                     if game.replay.take().is_some() {
@@ -2978,6 +3107,7 @@ impl App {
         let clip_capture_elapsed = self.clip_capture.as_ref().map(|capture| capture.elapsed().as_secs());
         let game_available = self.game.as_ref().is_some_and(|game| !game.path.as_os_str().is_empty());
         let recording_entries = if self.menus.recordings_open { self.recording_entries() } else { Vec::new() };
+        let media_entries = if self.menus.media_gallery_open { self.media_entries() } else { Vec::new() };
         let achievement_progress = if self.menus.achievements_open {
             let user_dir = self.data_dir.as_deref()
                 .map(|directory| directory.join("user"))
@@ -3076,6 +3206,7 @@ impl App {
             }
             menus.achievements(ui.ctx(), &achievement_progress);
             actions.extend(menus.recordings(ui.ctx(), &recording_entries, game_available, recording_active, playback_active));
+            actions.extend(menus.media_gallery(ui.ctx(), &media_entries));
             menus.achievement_notifications(ui.ctx());
             if let Some(request) = &keyboard {
                 actions.extend(menus.keyboard(ui.ctx(), request));

@@ -55,7 +55,7 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 - Clips combine both emulator screens into one upright video at the emulator's exact ~59.83 FPS refresh cadence and include the game's stereo audio, captured directly from the emulated audio stream. The recording excludes the desktop, window borders and menu overlay.
 - MP4 encoding requires **FFmpeg built with the libx264 and AAC encoders**. The app checks for both before recording. Put `ffmpeg` on PATH or set `ZAKURO_FFMPEG` to its executable path. Frames are kept as temporary lossless PNGs and audio as a WAV until the clip is finalized, so allow enough disk space for longer sessions.
 - Final MP4 clips are saved under the application's `clips` data folder, accessible from the pause menu. Temporary source frames are removed after a successful encode; if encoding fails, the source files remain for recovery.
-- Press **Ctrl+F11** (or **Command+F11** on macOS) to save a combined two-screen PNG screenshot in the application's `screenshots` folder. The pause menu has a Screenshot button and an Open screenshots folder shortcut.
+- Press **Ctrl+F11** (or **Command+F11** on macOS) to save a combined two-screen PNG screenshot in the application's `screenshots` folder. The pause menu's **Browse media gallery** and the library's **Media** button open one searchable in-app Media Gallery for both screenshots and MP4 clips. Select a PNG for an in-app preview, or choose **Play** on an MP4 to open it in the computer's default video player. Deletion requires confirmation and is restricted to files in the application's own screenshots and clips folders.
 
 ## Playing
 
@@ -69,7 +69,7 @@ The title-specific recompiled output stays on the user's computer. It is not inc
 
 3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Installing or updating any modpack or `.chpack` file never enables 3GX loading automatically, even when `CTGP-7.3gx` is present. The Mods window reports whether CTGP-7 resources are available; enable plugins manually under Compatibility settings only when intentionally testing CTGP-7. CTGP-7 remains experimental and has not been validated end-to-end in this runtime.
 
-**Mod installation and switching:** Open Mario Kart 7 Recompiled to its Mario Kart 7 start screen, choose **Mods** on the Mario Kart 7 row, and use **Install ZIP archive…** or **Install extracted folder…**. The manager accepts one LayeredFS package containing files under `romfs/` or `romfs_ext/`, supported code files such as `exefs/code.bin`, `exefs/code.ips`, `exefs/code.bps`, or `exefs/exheader.bin`, and a raw single `Course/` folder (automatically wrapped as `romfs/Course/`). Common uppercase `RomFS`/`ExeFS` directory names are normalized during import. Each managed package is stored separately under `mods/<title ID>/<mod folder>`; turn it on/off or remove it from that window. Changes apply on the next game start. Manual packages placed directly in the title-ID folder or in unmarked child folders remain active and are identified separately in the inventory, but are not individually switchable or removable here.
+**Mod installation and switching:** Open Mario Kart 7 Recompiled to its Mario Kart 7 start screen, choose **Mods** on the Mario Kart 7 row, and use **Install ZIP archive…** or **Install extracted folder…**. The manager accepts one LayeredFS package containing files under `romfs/` or `romfs_ext/`, supported code files such as `exefs/code.bin`, `exefs/code.ips`, `exefs/code.bps`, or `exefs/exheader.bin`, a raw single `Course/` folder (automatically wrapped as `romfs/Course/`), or loose `.szs` course files (automatically placed under `romfs/Course/`; identical duplicate copies are collapsed). Common uppercase `RomFS`/`ExeFS` directory names are normalized during import. Each managed package is stored separately under `mods/<title ID>/<mod folder>`; turn it on/off or remove it from that window. Changes apply on the next game start. Manual packages placed directly in the title-ID folder or in unmarked child folders remain active and are identified separately in the inventory, but are not individually switchable or removable here.
 
 The RecompLauncher profile keeps its **Open game mods folder** shortcut. Its manifest does not expose a custom Nintendo 3DS LayeredFS installer or per-mod switches, so the in-app manager is the supported LayeredFS management UI. That manager now switches all managed LayeredFS packages on or off at once without touching manual files. The GameBanana browser can hide listings explicitly marked CTGP-7/Chpack-specific; check each download's instructions because unmarked listings may still mention optional CTGP-7 use. The separate character-pack section installs supported ZIP/`.chpack` submissions into `user/sdmc/CTGP-7/MyStuff/Characters/`, alongside local imports. RAR and 7z archives are not supported by the launcher yet. CTGP-7 `.3gx` plugins remain a separate, experimental feature.
 
@@ -114,8 +114,16 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 1.1.7 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 1.1.8 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.1.8 changes
+
+- Adds the open-source 3DS Mii component archive fallback and initializes the shared Mii Maker database from the Settings Mii Editor profile when no saved Mii database exists. Existing user databases are preserved.
+- Adds a persistent Mii editor with standard 3DS `.mii` import and export, a one-click randomized appearance generator that preserves profile identity, and connects the edited profile to the Mii selector and FRD services.
+- Extends the ZIP mod installer to accept standalone `.szs` course files, wrap them into `romfs/Course/`, and safely collapse byte-identical duplicate files.
+- Adds a combined in-app Media Gallery for screenshots and MP4 clips, with searchable PNG previews, one-click MP4 playback in the default video player, and confirmation-protected deletion.
+- Bumps the Rust workspace to version 1.1.8.
+
 ## Version 1.1.7 changes
 
 - Keeps 3GX plugin loading disabled when installing or updating any modpack or CTGP-7 character pack. 3GX remains an explicit manual opt-in under Compatibility settings.
