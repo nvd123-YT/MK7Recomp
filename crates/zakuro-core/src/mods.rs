@@ -1842,9 +1842,9 @@ mod tests {
         let file = std::fs::File::create(&archive_path).unwrap();
         let mut archive = zip::ZipWriter::new(file);
         let options = zip::write::SimpleFileOptions::default();
-        archive.start_file("One/Course/track.szs", options).unwrap();
+        archive.start_file("One/track.szs", options).unwrap();
         archive.write_all(b"first course").unwrap();
-        archive.start_file("Two/Course/TRACK.SZS", options).unwrap();
+        archive.start_file("Two/TRACK.SZS", options).unwrap();
         archive.write_all(b"different course").unwrap();
         archive.finish().unwrap();
 
