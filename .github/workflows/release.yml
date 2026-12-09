@@ -102,13 +102,10 @@ jobs:
       - name: Build desktop runtime
         run: cargo build --release --locked -p zakuro
 
-      - name: Package for Windows
+      - name: Validate and smoke-test Windows runtime
         if: runner.os == 'Windows'
         run: |
           Get-Content recomplauncher.json -Raw | ConvertFrom-Json | Out-Null
-          Compress-Archive -Path target/release/mario-kart-7.exe, README.md, LICENSE, recomplauncher.json -DestinationPath ${{ matrix.archive }}
-          Expand-Archive -Path ${{ matrix.archive }} -DestinationPath package-check -Force
-          if (!(Test-Path package-check/recomplauncher.json)) { throw "recomplauncher.json is missing from the Windows package" }
           $env:RUST_LOG = 'info'
           target/release/mario-kart-7.exe --test-pattern --headless 1 --mute
 
@@ -140,16 +137,19 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
+          # Pin each immutable FFmpeg 9.1 release build. The checksum URL is
+          # a separate sidecar at the same versioned download path.
           case "$RUNNER_OS/$RUNNER_ARCH" in
-            Linux/X64) platform=linux; arch=amd64 ;;
-            macOS/ARM64) platform=macos; arch=arm64 ;;
-            macOS/X64) platform=macos; arch=amd64 ;;
+            Linux/X64) platform=linux; arch=amd64; build=1795205506_9.1 ;;
+            macOS/ARM64) platform=macos; arch=arm64; build=1795207104_9.1 ;;
+            macOS/X64) platform=macos; arch=amd64; build=1795212433_9.1 ;;
             *) echo "Unsupported FFmpeg package target: $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
           esac
-          url="https://ffmpeg.martin-riedl.de/redirect/latest/$platform/$arch/release/ffmpeg.zip"
+          url="https://ffmpeg.martin-riedl.de/download/$platform/$arch/$build/ffmpeg.zip"
+          checksum_url="$url.sha256"
           mkdir -p "$RUNNER_TEMP/ffmpeg-extract" target/bundle-ffmpeg
           curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$url" -o "$RUNNER_TEMP/ffmpeg.zip"
-          curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$url.sha256" -o "$RUNNER_TEMP/ffmpeg.zip.sha256"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$checksum_url" -o "$RUNNER_TEMP/ffmpeg.zip.sha256"
           expected="$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/ffmpeg.zip.sha256")"
           actual="$(python3 -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' "$RUNNER_TEMP/ffmpeg.zip")"
           test -n "$expected" && test "$expected" = "$actual"
@@ -171,7 +171,7 @@ jobs:
           Copy-Item target/release/mario-kart-7.exe package/
           Copy-Item $env:FFMPEG_BIN package/ffmpeg/ffmpeg.exe
           Copy-Item README.md, LICENSE, THIRD_PARTY_NOTICES.md, recomplauncher.json package/
-          Compress-Archive -Path package/* -DestinationPath ${{ matrix.archive }}
+          Compress-Archive -Path package/* -DestinationPath ${{ matrix.archive }} -Force
           Expand-Archive -Path ${{ matrix.archive }} -DestinationPath package-check -Force
           if (!(Test-Path package-check/recomplauncher.json)) { throw "recomplauncher.json is missing from the Windows package" }
           if (!(Test-Path package-check/ffmpeg/ffmpeg.exe)) { throw "Bundled FFmpeg is missing from the Windows package" }

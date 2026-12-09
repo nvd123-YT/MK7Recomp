@@ -27,8 +27,9 @@ jobs:
           # Use the build server's immutable 9.1 release URL. Its SHA256 sidecar
           # is published beside the versioned download, not beside /redirect/latest.
           url="https://ffmpeg.martin-riedl.de/download/macos/arm64/1795207104_9.1/ffmpeg.zip"
+          checksum_url="$url.sha256"
           curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$url" -o "$RUNNER_TEMP/ffmpeg.zip"
-          curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$url.sha256" -o "$RUNNER_TEMP/ffmpeg.zip.sha256"
+          curl -fL --retry 5 --retry-all-errors --retry-delay 3 "$checksum_url" -o "$RUNNER_TEMP/ffmpeg.zip.sha256"
           expected="$(awk 'NR==1 {print $1}' "$RUNNER_TEMP/ffmpeg.zip.sha256")"
           actual="$(shasum -a 256 "$RUNNER_TEMP/ffmpeg.zip" | awk '{print $1}')"
           test -n "$expected" && test "$expected" = "$actual"
