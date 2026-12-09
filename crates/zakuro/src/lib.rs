@@ -832,6 +832,13 @@ fn should_emulate(playing: bool, fast_forwarding: bool, frame_due: bool) -> bool
 /// whether the frontend should wait for the next guest-frame deadline after
 /// presenting. With unlocked presentation, VSync (when enabled) is the only
 /// pacing mechanism for host presents.
+fn uncapped_presentation(unlocked_fps: bool, fast_forwarding: bool) -> bool {
+    unlocked_fps && !fast_forwarding
+}
+
+/// whether the frontend should wait for the next guest-frame deadline after
+/// presenting. With unlocked presentation, VSync (when enabled) is the only
+/// pacing mechanism for host presents.
 fn should_wait_for_frame(unlocked_fps: bool, frame_not_due: bool) -> bool {
     !unlocked_fps && frame_not_due
 }
@@ -2775,7 +2782,7 @@ impl App {
                 self.next_frame = Instant::now();
             }
         }
-        let unlocked_fps = self.settings.unlocked_fps;
+        let unlocked_presentation = uncapped_presentation(self.settings.unlocked_fps, fast);
         let emulated = should_emulate(playing, fast, Instant::now() >= self.next_frame);
         if emulated {
             let start = Instant::now();
@@ -2803,7 +2810,7 @@ impl App {
         // console's frame rate, waiting on the display for no more
         let behind = Instant::now() > self.next_frame;
         let waits = self.backend.as_ref().is_some_and(Backend::waits_for_display);
-        let unshown = if unlocked_fps {
+        let unshown = if unlocked_presentation {
             false
         } else if fast {
             Instant::now() < self.next_shown
@@ -2818,7 +2825,7 @@ impl App {
             self.present(event_loop);
             // the next one a frame later, or right away after falling
             // behind, at the console's rate on average
-            self.next_shown = if unlocked_fps {
+            self.next_shown = if unlocked_presentation {
                 Instant::now()
             } else {
                 (self.next_shown + FRAME_TIME).max(Instant::now() - FRAME_TIME)
@@ -2854,7 +2861,7 @@ impl App {
         }
 
         let now = Instant::now();
-        if should_wait_for_frame(self.settings.unlocked_fps, now < self.next_frame) {
+        if should_wait_for_frame(unlocked_presentation, now < self.next_frame) {
             std::thread::sleep(self.next_frame - now);
         }
     }
@@ -3492,6 +3499,9 @@ mod unlocked_fps_tests {
 
     #[test]
     fn unlocked_presentation_is_not_limited_by_the_guest_deadline() {
+        assert!(uncapped_presentation(true, false), "unlocked presentation is available during normal gameplay");
+        assert!(!uncapped_presentation(true, true), "fast-forward retains its own presentation cadence");
+        assert!(!uncapped_presentation(false, false), "ordinary mode remains paced");
         assert!(!should_wait_for_frame(true, true), "uncapped host presentation does not sleep for guest timing");
         assert!(should_wait_for_frame(false, true), "ordinary mode retains its frame pacing");
         assert!(!should_wait_for_frame(false, false), "a due guest frame does not sleep");
