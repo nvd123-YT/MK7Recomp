@@ -6,11 +6,9 @@
   "start": {
     "program": [
       "mario-kart-7.exe",
-      "AppRun",
-      "usr/bin/mario-kart-7",
-      "mario-kart-7",
       "Mario Kart 7 Recompiled.app",
-      "Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7"
+      "mario-kart-7-linux-x86_64.AppImage",
+      "mario-kart-7"
     ],
     "args": [
       "--game={input:game}",
@@ -24,11 +22,9 @@
   "prepare": {
     "program": [
       "mario-kart-7.exe",
-      "AppRun",
-      "usr/bin/mario-kart-7",
-      "mario-kart-7",
       "Mario Kart 7 Recompiled.app",
-      "Mario Kart 7 Recompiled.app/Contents/MacOS/mario-kart-7"
+      "mario-kart-7-linux-x86_64.AppImage",
+      "mario-kart-7"
     ],
     "args": [
       "--prepare",
@@ -507,10 +503,22 @@
       "group": "Performance",
       "help": "Synchronize presentation to the display's vertical blank. On limits presentation to the monitor refresh rate; Off allows the host presenter to run uncapped and may cause tearing. Neither setting changes the game's 59.83 FPS simulation clock.",
       "choices": [
-        {"label": "On", "set": {"vsync": "true"}},
-        {"label": "Off", "set": {"vsync": "false"}}
+        {
+          "label": "On",
+          "set": {
+            "vsync": "true"
+          }
+        },
+        {
+          "label": "Off",
+          "set": {
+            "vsync": "false"
+          }
+        }
       ],
-      "defaults": {"vsync": "true"}
+      "defaults": {
+        "vsync": "true"
+      }
     },
     {
       "id": "unlocked_fps",
@@ -520,14 +528,21 @@
       "choices": [
         {
           "label": "On",
-          "set": {"unlocked_fps": "true", "vsync": "true"}
+          "set": {
+            "unlocked_fps": "true",
+            "vsync": "true"
+          }
         },
         {
           "label": "Off",
-          "set": {"unlocked_fps": "false"}
+          "set": {
+            "unlocked_fps": "false"
+          }
         }
       ],
-      "defaults": {"unlocked_fps": "false"}
+      "defaults": {
+        "unlocked_fps": "false"
+      }
     },
     {
       "id": "scale",
@@ -1085,7 +1100,8 @@
           "size": 1073741824,
           "crc32": "B3DA3E4D"
         }
-      ]
+      ],
+      "role": "game"
     }
   ]
 }
