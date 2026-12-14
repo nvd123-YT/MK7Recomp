@@ -71,7 +71,7 @@ The title-specific recompiled output stays on the user's computer. It is not inc
 
 The desktop runtime accepts **`--data <directory>`** to put game saves, the emulated SD card, save states, logs, screenshots, clips, input recordings, downloaded tools and locally recompiled libraries on another drive. For example:
 
-- Windows: `mario-kart-7.exe --data "E:\\Mario Kart 7 Data"`
+- Windows: `mario-kart-7.exe --data "E:\Mario Kart 7 Data"`
 - macOS: `open -a "Mario Kart 7 Recompiled" --args --data "/Volumes/Games/Mario Kart 7 Data"`
 - Linux: `./mario-kart-7 --data "/mnt/games/Mario Kart 7 Data"`
 
