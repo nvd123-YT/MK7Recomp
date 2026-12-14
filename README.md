@@ -67,6 +67,18 @@ The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher fl
 
 The title-specific recompiled output stays on the user's computer. It is not included in this repository, CI artifacts, or GitHub Releases.
 
+### Choosing another data folder
+
+The desktop runtime accepts **`--data <directory>`** to put game saves, the emulated SD card, save states, logs, screenshots, clips, input recordings, downloaded tools and locally recompiled libraries on another drive. For example:
+
+- Windows: `mario-kart-7.exe --data "E:\Mario Kart 7 Data"`
+- macOS: `open -a "Mario Kart 7 Recompiled" --args --data "/Volumes/Games/Mario Kart 7 Data"`
+- Linux: `./mario-kart-7 --data "/mnt/games/Mario Kart 7 Data"`
+
+Close the game before moving an existing data folder, copy its contents to the new location, then launch with the new path. RecompLauncher supplies its own data folder automatically through the same mechanism.
+
+**Display shape:** Settings → Graphics → Top screen shape offers the console's native ratio plus 16:9, 21:9 and 32:9 output widths. Widescreen profiles change the host viewport; a compatible in-game widescreen patch/code is still needed for the game itself to render a genuinely wider field of view.
+
 **Frame pacing:** VSync is enabled by default and is also exposed in RecompLauncher. Enabling **Unlock frame rate** automatically turns VSync on, but you can turn VSync off separately afterward. The 3DS game simulation, physics and audio always retain their normal 59.83 FPS timing; unlocked mode only removes the host presentation-loop cap. With VSync off, the emulator can report hundreds or thousands of presented FPS when the host can submit that many, even on a 60Hz monitor. The monitor still scans out only at its physical refresh rate, so this does not create more than 60 visible full-screen updates on a 60Hz panel and tearing may occur. With VSync on, presentation is synchronized to the monitor. On supported 120Hz Vulkan setups, hardware interpolation can add one intermediate 3D image between guest frames; 2D elements are not interpolated.
 
 3GX plugin loading (including CTGP-7) is **disabled by default** in the runtime and RecompLauncher settings. Installing or updating any modpack or `.chpack` file never enables 3GX loading automatically, even when `CTGP-7.3gx` is present. The Mods window reports whether CTGP-7 resources are available; enable plugins manually under Compatibility settings only when intentionally testing CTGP-7. CTGP-7 remains experimental and has not been validated end-to-end in this runtime.
@@ -116,8 +128,16 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.3 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.4 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.4 changes
+
+- Fixes Mario Kart 7 cup achievement detection by resolving the active SystemSaveData through the researched GameScene → SystemEngine → SaveDataManager object chain instead of a stale hard-coded save pointer.
+- Requires the Grand Prix record's completed bit before awarding gold-cup and three-star achievements, with regression tests for incomplete trophy/rank bytes.
+- Adds a 32:9 top-screen output profile alongside the existing 16:9 and 21:9 settings.
+- Documents the existing `--data <directory>` option for moving saves and other local game data to another drive.
+- Bumps the Rust workspace to version 1.2.4.
+
 ## Version 1.2.3 changes
 
 - Fixes RecompLauncher launch metadata across Windows, macOS, Linux AppImage and Linux tarball packages, with the game dump input explicitly identified.

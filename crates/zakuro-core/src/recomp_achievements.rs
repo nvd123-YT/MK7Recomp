@@ -17,8 +17,15 @@ const ENGINE_KEY: u32 = 0x75F1_B26B;
 
 const VERSION_ADDRESS: u32 = 0x0064_E4FC;
 const VERSION_12: u32 = 0xD899_E1C9;
-const SAVE_POINTER_ADDRESS: u32 = 0x0066_73C8;
-const SAVE_DATA_OFFSET: u32 = 0x1D64;
+// USA 1.2 object layout from MK7-Memory:
+// RootSystem -> SceneManager -> GameScene -> EngineHolder -> SystemEngine.
+const GAME_SCENE_POINTER_OFFSET: u32 = 0x04;
+const ROOT_SCENE_ENGINE_INFOS_OFFSET: u32 = 0x1E4;
+const ENGINE_INFO_STRIDE: u32 = 0x0C;
+const SYSTEM_ENGINE_INDEX: u32 = 3;
+const SYSTEM_ENGINE_SAVE_DATA_MANAGER_OFFSET: u32 = 0x28;
+const SAVE_MANAGER_DATA_POINTER_OFFSET: u32 = 0xA8;
+const SAVE_MANAGER_DATA_INLINE_OFFSET: u32 = 0xB8;
 const SAVE_MAGIC: u32 = 0x4344_5353; // "SSDC"
 const GP_DATA_OFFSET: u32 = 0x70C;
 const RANKING_OFFSET: u32 = 0x10C;
@@ -247,6 +254,8 @@ impl RecompAchievements {
                     continue;
                 };
 
+                // The save stores completed, rank and trophy as separate
+                // bitfields. A stale/uncompleted record must not count.
                 let gold = is_gold_record(record);
                 let three_stars = is_three_star_record(record);
                 cup_gold |= gold;
@@ -477,13 +486,48 @@ impl Drop for RecompAchievements {
 }
 
 
+fn game_scene(memory: &Memory) -> Option<u32> {
+    let scene_manager = read_pointer(memory, ROOT_SYSTEM.checked_add(0x04)?)?;
+    read_pointer(memory, scene_manager.checked_add(GAME_SCENE_POINTER_OFFSET)?)
+}
+
 fn save_data(memory: &Memory) -> Option<u32> {
-    let pointer = read_u32(memory, SAVE_POINTER_ADDRESS)?;
-    if !is_guest_pointer(pointer) {
+    let scene = game_scene(memory)?;
+    let engine_info = scene.checked_add(
+        ROOT_SCENE_ENGINE_INFOS_OFFSET
+            .checked_add(SYSTEM_ENGINE_INDEX.checked_mul(ENGINE_INFO_STRIDE)?)?,
+    )?;
+
+    // EngineManager::SEngineInfo stores an XOR-keyed engine pointer and an
+    // explicit exists flag. The System engine is enum entry 3.
+    if read_u8(memory, engine_info.checked_add(4)?)? == 0 {
         return None;
     }
-    let save = pointer.checked_add(SAVE_DATA_OFFSET)?;
-    (read_u32(memory, save)? == SAVE_MAGIC).then_some(save)
+    let encoded_engine = read_u32(memory, engine_info)?;
+    let system_engine = encoded_engine ^ ENGINE_KEY;
+    if !is_guest_pointer(system_engine) {
+        return None;
+    }
+
+    let save_manager = read_pointer(
+        memory,
+        system_engine.checked_add(SYSTEM_ENGINE_SAVE_DATA_MANAGER_OFFSET)?,
+    )?;
+
+    // SaveDataManager keeps both a pointer to the active SystemSaveData and
+    // an embedded copy. Prefer the active pointer, then safely try the member.
+    if let Some(save) = read_pointer(
+        memory,
+        save_manager.checked_add(SAVE_MANAGER_DATA_POINTER_OFFSET)?,
+    ) {
+        if read_u32(memory, save) == Some(SAVE_MAGIC) {
+            return Some(save);
+        }
+    }
+
+    let embedded = save_manager.checked_add(SAVE_MANAGER_DATA_INLINE_OFFSET)?;
+    (is_guest_pointer(embedded) && read_u32(memory, embedded) == Some(SAVE_MAGIC))
+        .then_some(embedded)
 }
 
 struct RaceContext {
@@ -504,8 +548,7 @@ struct RaceContext {
 
 fn race_context(memory: &Memory) -> Option<RaceContext> {
     // USA 1.2's RootSystem and engine-holder chain. Engine pointers are XOR-keyed.
-    let scene_manager = read_pointer(memory, ROOT_SYSTEM.checked_add(0x04)?)?;
-    let game_scene = read_pointer(memory, scene_manager.checked_add(0x04)?)?;
+    let game_scene = game_scene(memory)?;
     let encoded_engine = read_u32(memory, game_scene.checked_add(0x1E4)?)?;
     let character_engine = encoded_engine ^ ENGINE_KEY;
     if !is_guest_pointer(character_engine) {
@@ -647,18 +690,19 @@ mod tests {
 
     #[test]
     fn cup_record_bits_match_the_researched_gold_trophy_mask() {
-        assert!(is_gold_record(0x30));
         assert!(is_gold_record(0x31));
-        assert!(!is_gold_record(0x20)); // silver
-        assert!(!is_gold_record(0x10)); // bronze
+        assert!(!is_gold_record(0x30)); // gold trophy bits, but not completed
+        assert!(!is_gold_record(0x21)); // silver
+        assert!(!is_gold_record(0x11)); // bronze
+        assert!(!is_gold_record(0x00)); // empty record
     }
 
     #[test]
     fn three_star_record_matches_the_researched_rank_mask() {
-        assert!(is_three_star_record(0x0C));
         assert!(is_three_star_record(0x0D));
-        assert!(!is_three_star_record(0x0A));
+        assert!(!is_three_star_record(0x0C)); // rank bits alone are not a completed result
         assert!(!is_three_star_record(0x0B));
+        assert!(!is_three_star_record(0x09));
     }
 
     #[test]
@@ -722,14 +766,17 @@ mod tests {
     }
 }
 
+fn is_completed_record(record: u8) -> bool {
+    record & 1 != 0
+}
+
 fn is_gold_record(record: u8) -> bool {
-    // Research-verified trophy bits 4-5 are 3 for gold.
-    (record >> 4) & 3 == 3
+    // GrandPrixOneData: completed:1, record:3, trophy:2, unknown:2.
+    is_completed_record(record) && (record >> 4) & 3 == 3
 }
 
 fn is_three_star_record(record: u8) -> bool {
-    // Research-verified rank bits 1-3 are 6 for a three-star result.
-    (record >> 1) & 7 == 6
+    is_completed_record(record) && (record >> 1) & 7 == 6
 }
 
 fn player_item_hit(previous_reaction: u8, reaction: u8, item: u32, hit_by: u32) -> bool {
