@@ -141,16 +141,18 @@ pub enum TopShape {
     Console,
     Wide16x9,
     Wide21x9,
+    Wide32x9,
 }
 
 impl TopShape {
-    pub const ALL: [TopShape; 3] = [TopShape::Console, TopShape::Wide16x9, TopShape::Wide21x9];
+    pub const ALL: [TopShape; 4] = [TopShape::Console, TopShape::Wide16x9, TopShape::Wide21x9, TopShape::Wide32x9];
 
     pub fn name(self) -> &'static str {
         match self {
             TopShape::Console => "The console's, 5:3",
             TopShape::Wide16x9 => "16:9",
             TopShape::Wide21x9 => "21:9",
+            TopShape::Wide32x9 => "32:9",
         }
     }
 
@@ -160,6 +162,7 @@ impl TopShape {
             TopShape::Console => 400.0,
             TopShape::Wide16x9 => 240.0 * 16.0 / 9.0,
             TopShape::Wide21x9 => 560.0,
+            TopShape::Wide32x9 => 240.0 * 32.0 / 9.0,
         }
     }
 }
@@ -1132,6 +1135,14 @@ mod tests {
         let encoded = toml::to_string_pretty(&settings).unwrap();
         let decoded: Settings = toml::from_str(&encoded).unwrap();
         assert_eq!(decoded.wheel, settings.wheel);
+    }
+
+    #[test]
+    fn 32_by_9_top_shape_uses_the_requested_aspect_ratio() {
+        let shape = TopShape::Wide32x9;
+        assert_eq!(shape.name(), "32:9");
+        assert!((shape.width() / 240.0 - 32.0 / 9.0).abs() < 0.001);
+        assert!(TopShape::ALL.contains(&shape));
     }
 
     #[test]
