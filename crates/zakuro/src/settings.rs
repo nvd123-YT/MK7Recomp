@@ -1138,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn 32_by_9_top_shape_uses_the_requested_aspect_ratio() {
+    fn wide_32_by_9_top_shape_uses_the_requested_aspect_ratio() {
         let shape = TopShape::Wide32x9;
         assert_eq!(shape.name(), "32:9");
         assert!((shape.width() / 240.0 - 32.0 / 9.0).abs() < 0.001);
