@@ -34,7 +34,7 @@
     ],
     "label": "Recompiling Mario Kart 7's code on your PC",
     "done": [
-      "{data}/prepared-1.2.5"
+              "{data}/prepared-1.2.6"
     ]
   },
   "config": [
@@ -71,7 +71,7 @@
         "mute_sound_effects": "false",
         "show_fps": "false",
         "network_provider": "\"off\"",
-        "auto_repair_uidhmac": "false",
+        "auto_repair_uidhmac": "true",
         "vsync": "true",
         "unlocked_fps": "false"
       }
@@ -1009,7 +1009,7 @@
       "id": "auto_repair_uidhmac",
       "label": "Repair UID-HMAC automatically",
       "group": "Online",
-      "help": "Legacy Pretendo-only option. Use only when the imported Friends account's eight-character UID-HMAC is missing or rejected. Opt-in: sends its PrincipalID and 16-character NEX password to api.pretendo.cc over HTTPS. Pretendo must already have the matching NEX account; this endpoint only regenerates its UID-HMAC and does not create an account. The local record is backed up before it is modified. Off by default.",
+      "help": "Repairs the imported Friends account's eight-character UID-HMAC through api.pretendo.cc over HTTPS. Sends its PrincipalID and 16-character NEX password. Pretendo must already have the matching NEX account; this endpoint only regenerates its UID-HMAC and does not create an account. The local record is backed up first. On by default; legacy code 153 is also repaired automatically when this is off.",
       "choices": [
         {
           "label": "Off (use imported HMAC)",
@@ -1025,7 +1025,7 @@
         }
       ],
       "defaults": {
-        "auto_repair_uidhmac": "false"
+        "auto_repair_uidhmac": "true"
       }
     }
   ],

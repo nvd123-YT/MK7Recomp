@@ -1,13 +1,12 @@
 //! http:C, the guest HTTP client used by NASC and Nintendo Network.
 //!
 //! Requests execute on host worker threads: an HTTP round trip must never
-//! block the emulator's instruction or IPC thread. The implementation uses
-//! the host curl executable for HTTP/TLS and only exposes the guest IPC
-//! subset needed for ordinary GET/POST flows.
+//! block the emulator's instruction or IPC thread. All requests use
+//! in-process Rustls HTTP/1.1, so no host curl executable is needed, and only
+//! the guest IPC subset needed for ordinary GET/POST flows is exposed.
 
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
-use std::process::{Command, Stdio};
+use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -778,88 +777,24 @@ fn perform_request(request: RequestToRun) -> Result<HttpResponse, String> {
     };
     if body.len() > MAX_BODY { return Err("HTTP request body exceeds 16 MiB".to_owned()); }
 
-    // Schannel's stock Windows curl build does not accept the split DER
-    // certificate/key pair used by the old implementation. Use the shared
-    // in-memory Rustls identity for every guest mTLS request on every OS.
-    if request.use_client_certificate {
-        return perform_request_with_rustls(
-            &request.url,
-            method,
-            &request.headers,
-            &body,
-            content_type.as_deref(),
-        );
-    }
-
-    let directory = std::env::temp_dir().join(format!("mk7recomp-http-{}-{id}", std::process::id()));
-    std::fs::create_dir_all(&directory).map_err(|error| format!("could not create HTTP temp directory: {error}"))?;
-    let body_path = directory.join("response.bin");
-    let header_path = directory.join("headers.txt");
-
-    let result = (|| {
-        let mut command = Command::new("curl");
-        command.args([
-            "--silent", "--show-error",
-            "--proto", "=http,https",
-            "--connect-timeout", "12", "--max-time", "35",
-            "--dump-header", header_path.to_str().ok_or_else(|| "invalid HTTP header output path".to_owned())?,
-            "--output", body_path.to_str().ok_or_else(|| "invalid HTTP body output path".to_owned())?,
-            "--write-out", "%{http_code}",
-            "--request", method,
-        ]);
-        for (name, value) in &request.headers {
-            command.arg("--header").arg(format!("{name}: {value}"));
-        }
-        if let Some(content_type) = &content_type {
-            if !request.headers.iter().any(|(name, _)| name.eq_ignore_ascii_case("content-type")) {
-                command.arg("--header").arg(format!("Content-Type: {content_type}"));
-            }
-        }
-        if method == "POST" || method == "PUT" {
-            command.arg("--data-binary").arg("@-").stdin(Stdio::piped());
-        } else {
-            command.stdin(Stdio::null());
-        }
-        command.args(["--location", "--proto-redir", "=https"]);
-        command.arg(&request.url).stdout(Stdio::piped()).stderr(Stdio::piped());
-
-        let mut child = command.spawn().map_err(|error| format!("could not start curl: {error}"))?;
-        if method == "POST" || method == "PUT" {
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(&body).map_err(|error| format!("could not send HTTP request body: {error}"))?;
-            }
-        }
-        let output = child.wait_with_output().map_err(|error| format!("curl failed: {error}"))?;
-        if !output.status.success() {
-            let message = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-            return Err(if message.is_empty() { format!("curl exited with {}", output.status) } else { message });
-        }
-        let status_text = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        let status = status_text.parse::<u32>().map_err(|_| format!("curl returned an invalid HTTP status: {status_text}"))?;
-        let body_size = std::fs::metadata(&body_path).map_err(|error| format!("could not inspect HTTP response body: {error}"))?.len();
-        if body_size > MAX_BODY as u64 { return Err("HTTP response body exceeds 16 MiB".to_owned()); }
-        let header_size = std::fs::metadata(&header_path).map(|metadata| metadata.len()).unwrap_or(0);
-        if header_size > 1024 * 1024 { return Err("HTTP response headers exceed 1 MiB".to_owned()); }
-        let response_body = std::fs::read(&body_path).map_err(|error| format!("could not read HTTP response body: {error}"))?;
-        let response_headers = std::fs::read_to_string(&header_path).unwrap_or_default();
-        let (version, reason, headers) = parse_response_headers(&response_headers);
-        Ok(HttpResponse { status, version, reason, headers, body: response_body })
-    })();
-
-    let _ = std::fs::remove_dir_all(&directory);
-    result
+    perform_http_request(
+        &request.url,
+        method,
+        &request.headers,
+        &body,
+        content_type.as_deref(),
+        request.use_client_certificate,
+    )
 }
 
-fn perform_request_with_rustls(
+fn perform_http_request(
     url: &str,
     method: &str,
     request_headers: &[(String, String)],
     body: &[u8],
     content_type: Option<&str>,
+    use_client_certificate: bool,
 ) -> Result<HttpResponse, String> {
-    let pem = crate::services::ctr_common::client_identity_pem();
-    let identity = reqwest::Identity::from_pem(&pem)
-        .map_err(|error| format!("could not initialize the built-in 3DS HTTP client identity: {error}"))?;
     let mut headers = reqwest::header::HeaderMap::new();
     for (name, value) in request_headers {
         let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
@@ -876,16 +811,21 @@ fn perform_request_with_rustls(
         }
     }
 
-    let client = reqwest::blocking::Client::builder()
-        .identity(identity)
+    let mut builder = reqwest::blocking::Client::builder()
         .http1_only()
         .connect_timeout(Duration::from_secs(12))
-        .timeout(Duration::from_secs(35))
-        // The old mTLS path deliberately did not follow redirects: do not
-        // forward the console's client certificate to another hostname.
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| format!("could not create guest mTLS HTTP client: {error}"))?;
+        .timeout(Duration::from_secs(35));
+    builder = if use_client_certificate {
+        let pem = crate::services::ctr_common::client_identity_pem();
+        let identity = reqwest::Identity::from_pem(&pem)
+            .map_err(|error| format!("could not initialize the built-in 3DS HTTP client identity: {error}"))?;
+        // Never forward the console's client certificate to another hostname.
+        builder.identity(identity).redirect(reqwest::redirect::Policy::none())
+    } else {
+        builder.redirect(reqwest::redirect::Policy::limited(10))
+    };
+    let client = builder.build()
+        .map_err(|error| format!("could not create guest HTTP client: {error}"))?;
     let method = reqwest::Method::from_bytes(method.as_bytes())
         .map_err(|error| format!("invalid guest HTTP method: {error}"))?;
     let mut request = client.request(method.clone(), url).headers(headers);
@@ -894,7 +834,7 @@ fn perform_request_with_rustls(
     }
 
     let response = request.send()
-        .map_err(|error| format!("guest mTLS HTTP request failed: {error}"))?;
+        .map_err(|error| format!("guest HTTP request failed: {error}"))?;
     let status = u32::from(response.status().as_u16());
     let version = match response.version() {
         reqwest::Version::HTTP_09 => "HTTP/0.9",
@@ -918,7 +858,7 @@ fn perform_request_with_rustls(
     let mut limited = response.take(MAX_BODY as u64 + 1);
     let mut response_body = Vec::new();
     limited.read_to_end(&mut response_body)
-        .map_err(|error| format!("could not read guest mTLS HTTP response: {error}"))?;
+        .map_err(|error| format!("could not read guest HTTP response: {error}"))?;
     if response_body.len() > MAX_BODY {
         return Err("HTTP response body exceeds 16 MiB".to_owned());
     }
@@ -931,6 +871,7 @@ fn perform_request_with_rustls(
     })
 }
 
+#[allow(dead_code)]
 fn parse_response_headers(raw: &str) -> (String, String, BTreeMap<String, String>) {
     let mut version = "HTTP/1.1".to_owned();
     let mut reason = String::new();
@@ -950,6 +891,7 @@ fn parse_response_headers(raw: &str) -> (String, String, BTreeMap<String, String
     (version, reason, headers)
 }
 
+#[allow(dead_code)]
 fn parse_headers(raw: &str) -> BTreeMap<String, String> {
     parse_response_headers(raw).2
 }

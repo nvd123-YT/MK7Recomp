@@ -143,6 +143,15 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
     if let Some(dir) = &data_dir {
         report::to_file(dir);
         bring_saves(dir);
+        if settings.mii.record_hex.is_none() {
+            if let Some(console_mii) = zakuro_core::services::mii_selector::load_personal_mii_from_shared_extdata(dir) {
+                if !console_mii.uses_virtual_console_identity() {
+                    log::info!("loaded the console's personal Mii from shared extdata CFL_DB.dat");
+                    settings.mii = console_mii;
+                    settings.save();
+                }
+            }
+        }
     }
 
     let playtime = playtime::Tracker::load(data_dir.as_deref());
@@ -2423,16 +2432,36 @@ impl App {
                     .add_filter("3DS NAND backup", &["zip", "bin"])
                     .pick_file();
                 if let Some(path) = selected {
-                    match &self.data_dir {
-                        Some(data_dir) => match zakuro_core::nand_import::import_nand_backup(&path, data_dir) {
+                    let data_dir = self.data_dir.clone();
+                    match data_dir {
+                        Some(data_dir) => match zakuro_core::nand_import::import_nand_backup(&path, &data_dir) {
                             Ok(report) => {
-                                let extracted = if report.friends_save_imported && report.mii_resources_imported {
-                                    "Device identity, the Friends account/mydata records, and Mii component resources were extracted locally."
-                                } else if report.friends_save_imported {
-                                    "Device identity and the Friends account/mydata records were extracted locally. The Mii component resource could not be extracted from this CTRNAND."
+                                let mut extracted = String::from("Device identity was extracted locally.");
+                                if report.friends_save_imported {
+                                    extracted.push_str(" The Friends account/mydata records were extracted.");
+                                }
+                                if report.mii_resources_imported {
+                                    extracted.push_str(" The Mii component resource CFL_Res.dat was extracted.");
+                                }
+                                if report.mii_database_imported {
+                                    extracted.push_str(" Your personal Mii and shared Mii database CFL_DB.dat were imported.");
+                                } else if zakuro_core::services::mii_selector::load_personal_mii_from_shared_extdata(&data_dir)
+                                    .is_some_and(|mii| !mii.uses_virtual_console_identity())
+                                {
+                                    extracted.push_str(" The existing personal Mii database was kept.");
+                                } else if report.mii_resources_imported {
+                                    extracted.push_str(" The personal Mii database was not imported; include the matching console's nand.fat16.xorpad or CFL_DB.dat in the ZIP.");
                                 } else {
-                                    "To extract the Friends account and Mii resources automatically, put the matching console's nand.fat16.xorpad (generated on that 3DS) alongside the NAND image inside the same ZIP and import that ZIP. No separate file picker is needed."
-                                };
+                                    extracted.push_str(" To extract Friends, Mii resources, and the personal Mii automatically, put the matching console's nand.fat16.xorpad (generated on that 3DS) or CFL_DB.dat inside the same ZIP and import it again.");
+                                }
+                                if report.mii_database_imported {
+                                    if let Some(console_mii) = zakuro_core::services::mii_selector::load_personal_mii_from_shared_extdata(&data_dir) {
+                                        if !console_mii.uses_virtual_console_identity() {
+                                            self.settings.mii = console_mii;
+                                            self.apply_settings();
+                                        }
+                                    }
+                                }
                                 self.menus.message = Some(format!(
                                     "NAND import completed: {} · {} · {}. {extracted} This completes the local import only; Pretendo must still accept the signed device identity and a real NEX session must establish before a race is considered ready.",
                                     report.console_model, report.region, report.image_name

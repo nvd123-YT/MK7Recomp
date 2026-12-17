@@ -455,6 +455,45 @@ pub fn extract_mii_archive<R: Read + Seek>(image: R) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
+/// Locate and extract the shared-extdata Mii database at
+/// /data/<ID0>/extdata/00048000/f000000b/user/CFL_DB.dat. The ID0 folder is
+/// discovered so the same extraction works for every console.
+pub fn extract_mii_database<R: Read + Seek>(image: R) -> Result<Vec<u8>, String> {
+    let mut fat = Fat16::new(image)?;
+    let root = fat.root_entries()?;
+    let data_dir = root.into_iter()
+        .find(|entry| entry.attributes & 0x10 != 0 && short_name_matches(&entry.name, "data"))
+        .ok_or_else(|| "CTRNAND has no /data directory".to_owned())?;
+
+    for id0 in fat.directory_entries(data_dir.first_cluster)? {
+        if id0.attributes & 0x10 == 0 {
+            continue;
+        }
+        let Ok(children) = fat.directory_entries(id0.first_cluster) else { continue };
+        let Some(extdata) = children.into_iter().find(|entry| {
+            entry.attributes & 0x10 != 0 && short_name_matches(&entry.name, "extdata")
+        }) else { continue };
+        let Ok(children) = fat.directory_entries(extdata.first_cluster) else { continue };
+        let Some(shared) = children.into_iter().find(|entry| {
+            entry.attributes & 0x10 != 0 && short_name_matches(&entry.name, "00048000")
+        }) else { continue };
+        let Ok(children) = fat.directory_entries(shared.first_cluster) else { continue };
+        let Some(title) = children.into_iter().find(|entry| {
+            entry.attributes & 0x10 != 0 && short_name_matches(&entry.name, "f000000b")
+        }) else { continue };
+        let Ok(children) = fat.directory_entries(title.first_cluster) else { continue };
+        let Some(user) = children.into_iter().find(|entry| {
+            entry.attributes & 0x10 != 0 && short_name_matches(&entry.name, "user")
+        }) else { continue };
+        let Ok(children) = fat.directory_entries(user.first_cluster) else { continue };
+        let Some(file) = children.into_iter().find(|entry| {
+            entry.attributes & 0x10 == 0 && short_name_matches(&entry.name, "CFL_DB.dat")
+        }) else { continue };
+        return fat.read_file(file);
+    }
+    Err("CTRNAND has no shared-extdata Mii database (f000000b/user/CFL_DB.dat)".to_owned())
+}
+
 fn parse_directory(bytes: &[u8]) -> Vec<FatEntry> {
     let mut entries = Vec::new();
     for raw in bytes.chunks_exact(32) {
@@ -542,7 +581,7 @@ mod tests {
 
         // Mark all directory and file clusters end-of-chain in both FATs.
         for fat_start in [SECTOR, 33 * SECTOR] {
-            for cluster in 2u16..=11 {
+            for cluster in 2u16..=16 {
                 let offset = fat_start + cluster as usize * 2;
                 image[offset..offset + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
             }
@@ -560,6 +599,8 @@ mod tests {
             .copy_from_slice(&directory_entry("A1B2C3D4", "", 0x10, 3, 0));
         image[DATA_START + SECTOR..DATA_START + SECTOR + 32]
             .copy_from_slice(&directory_entry("SYSDATA", "", 0x10, 4, 0));
+        image[DATA_START + SECTOR + 32..DATA_START + SECTOR + 64]
+            .copy_from_slice(&directory_entry("EXTDATA", "", 0x10, 12, 0));
         image[DATA_START + 2 * SECTOR..DATA_START + 2 * SECTOR + 32]
             .copy_from_slice(&directory_entry("00010032", "", 0x10, 5, 0));
         image[DATA_START + 3 * SECTOR..DATA_START + 3 * SECTOR + 32]
@@ -579,6 +620,18 @@ mod tests {
         image[DATA_START + 9 * SECTOR + 0x100..DATA_START + 9 * SECTOR + 0x104]
             .copy_from_slice(b"NCCH");
 
+        // Shared extdata Mii database /data/<ID0>/extdata/00048000/f000000b/user/CFL_DB.dat.
+        image[DATA_START + 10 * SECTOR..DATA_START + 10 * SECTOR + 32]
+            .copy_from_slice(&directory_entry("00048000", "", 0x10, 13, 0));
+        image[DATA_START + 11 * SECTOR..DATA_START + 11 * SECTOR + 32]
+            .copy_from_slice(&directory_entry("F000000B", "", 0x10, 14, 0));
+        image[DATA_START + 12 * SECTOR..DATA_START + 12 * SECTOR + 32]
+            .copy_from_slice(&directory_entry("USER", "", 0x10, 15, 0));
+        image[DATA_START + 13 * SECTOR..DATA_START + 13 * SECTOR + 32]
+            .copy_from_slice(&directory_entry("CFL_DB", "DAT", 0x20, 16, 16));
+        image[DATA_START + 14 * SECTOR..DATA_START + 14 * SECTOR + 16]
+            .copy_from_slice(b"MII-DB-TEST-DATA");
+
         image
     }
 
@@ -593,6 +646,12 @@ mod tests {
         let archive = extract_mii_archive(Cursor::new(synthetic_friends_fat16())).unwrap();
         assert_eq!(archive.len(), 0x200);
         assert_eq!(&archive[0x100..0x104], b"NCCH");
+    }
+
+    #[test]
+    fn finds_shared_mii_database_at_the_documented_extdata_path() {
+        let database = extract_mii_database(Cursor::new(synthetic_friends_fat16())).unwrap();
+        assert_eq!(database, b"MII-DB-TEST-DATA");
     }
 
     #[test]

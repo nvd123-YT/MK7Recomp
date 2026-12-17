@@ -2081,7 +2081,7 @@ impl Menus {
                         self.mii_editor_open = true;
                     }
                 });
-                ui.label(RichText::new("This Mii is used by Mario Kart 7 even without an imported NAND. It is saved with your settings.").weak().small());
+                ui.label(RichText::new("This Mii is used by Mario Kart 7 even without an imported NAND. It is saved with your settings. Importing a NAND backup loads the personal Mii from CFL_DB.dat and keeps its console identity when you edit it.").weak().small());
                 egui::ComboBox::from_label("Cameras").selected_text(settings.camera.name()).show_ui(ui, |ui| {
                     for source in CameraSource::ALL {
                         ui.selectable_value(&mut settings.camera, source, source.name());
@@ -2123,13 +2123,13 @@ impl Menus {
                         ui.selectable_value(&mut settings.network_provider, zakuro_core::NetworkProvider::Pretendo, "Pretendo (experimental routing)");
                     });
                 ui.label(
-                    RichText::new("Pretendo mode enables guest DNS/HTTP and peer UDP routing. A complete NAND import is required, and its PID/password must belong to an existing Pretendo NEX account with a valid UID-HMAC. UID-HMAC repair only fixes an existing account; it cannot create one. The NASC and NEX steps are still experimental, and online races are not yet validated.")
+                    RichText::new("Pretendo mode enables guest DNS/HTTP, FRD/NASC and peer UDP routing. Import your own NAND backup first. A clean NAND can register a new Pretendo Friends/NEX account; an imported account keeps its PID and password. Legacy UID-HMAC code 153 is repaired automatically with a backup. NASC and NEX are still experimental, and online races are not yet validated.")
                         .weak()
                         .small(),
                 );
-                ui.checkbox(&mut settings.auto_repair_uidhmac, "Repair Pretendo UID-HMAC automatically");
+                ui.checkbox(&mut settings.auto_repair_uidhmac, "Repair Pretendo UID-HMAC before login");
                 ui.label(
-                    RichText::new("Opt-in: sends the imported Friends account PrincipalID and 16-character NEX password to api.pretendo.cc over HTTPS. Pretendo must already have that PID/password account; this endpoint only regenerates its UID-HMAC. The original account record is backed up first.")
+                    RichText::new("On by default. Sends the imported Friends account PrincipalID and 16-character NEX password to api.pretendo.cc over HTTPS to regenerate its UID-HMAC. Pretendo must already have that PID/password account; this does not create one. The original account record is backed up first. Code 153 is also repaired automatically when this is off.")
                         .weak()
                         .small(),
                 );

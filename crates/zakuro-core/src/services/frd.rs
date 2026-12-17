@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
-use std::process::{Command, Stdio};
 use chrono::{Datelike, Timelike};
 use std::path::PathBuf;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
@@ -163,43 +162,17 @@ fn form_encode_component(value: &str) -> String {
     encoded
 }
 
-/// Fetch a fresh eight-character UID-HMAC from Pretendo's repair endpoint.
-/// The NEX password is sent to curl through stdin, not exposed in argv.
-fn request_uidhmac(principal_id: u32, password: &str) -> Result<String, String> {
-    let body = format!("pid={}&password={}", principal_id, form_encode_component(password));
-    let mut child = Command::new("curl")
-        .args([
-            "--silent", "--show-error",
-            "--connect-timeout", "8", "--max-time", "15",
-            "--request", "POST",
-            "--header", "Content-Type: application/x-www-form-urlencoded",
-            "--data-binary", "@-",
-            "https://api.pretendo.cc/v1/repair-uidhmac",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|error| format!("could not start the UID-HMAC repair request: {error}"))?;
-
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(body.as_bytes())
-            .map_err(|error| format!("could not send the UID-HMAC repair request: {error}"))?;
-    }
-    let output = child.wait_with_output()
-        .map_err(|error| format!("could not read the UID-HMAC repair response: {error}"))?;
-    if !output.status.success() {
-        let detail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-        return Err(if detail.is_empty() {
-            format!("UID-HMAC repair client exited with {}", output.status)
-        } else {
-            detail
-        });
-    }
-
-    let response: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| format!("Pretendo returned invalid UID-HMAC JSON: {error}"))?;
-    if response.get("status").and_then(serde_json::Value::as_i64) != Some(200) {
+fn parse_uidhmac_repair_response(status: u16, body: &[u8]) -> Result<String, String> {
+    let response: serde_json::Value = match serde_json::from_slice(body) {
+        Ok(response) => response,
+        Err(error) if !(200..300).contains(&status) => {
+            return Err(format!(
+                "Pretendo's UID-HMAC repair endpoint returned HTTP {status} with an unreadable response: {error}"
+            ));
+        }
+        Err(error) => return Err(format!("Pretendo returned invalid UID-HMAC JSON: {error}")),
+    };
+    if status != 200 || response.get("status").and_then(serde_json::Value::as_i64) != Some(200) {
         let detail = response.get("error")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("unknown repair API error");
@@ -215,34 +188,45 @@ fn request_uidhmac(principal_id: u32, password: &str) -> Result<String, String> 
     Ok(hmac.to_owned())
 }
 
-/// Repair only when explicitly enabled. The original Friends account record
-/// is preserved as a one-time backup, and the password is never logged.
-fn repair_uidhmac_if_enabled(system: &System) -> Result<(), String> {
-    if !system.config.auto_repair_uidhmac
-        || system.config.network_provider != NetworkProvider::Pretendo
-    {
-        return Ok(());
-    }
+/// Fetch a fresh eight-character UID-HMAC from Pretendo's repair endpoint.
+/// The NEX password goes only in the HTTPS request body, never in argv or logs.
+fn request_uidhmac(principal_id: u32, password: &str) -> Result<String, String> {
+    let body = format!("pid={}&password={}", principal_id, form_encode_component(password));
+    let client = reqwest::blocking::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|error| format!("could not create the UID-HMAC repair HTTPS client: {error}"))?;
+    let response = client
+        .post("https://api.pretendo.cc/v1/repair-uidhmac")
+        .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .map_err(|error| format!("the UID-HMAC repair request failed: {error}"))?;
+    let status = response.status().as_u16();
+    let bytes = response
+        .bytes()
+        .map_err(|error| format!("could not read the UID-HMAC repair response: {error}"))?;
+    parse_uidhmac_repair_response(status, &bytes)
+}
 
-    let account_path = friend_account_path(system);
-    let mut bytes = std::fs::read(&account_path)
+/// Persist a fresh UID-HMAC in the Friends account record, keeping a one-time
+/// backup of the original file.
+fn install_repaired_uidhmac(account_path: &std::path::Path, principal_id: u32, hmac: &str) -> Result<(), String> {
+    if hmac.len() != 8 || !hmac.is_ascii() {
+        return Err("Pretendo returned a malformed UID-HMAC".to_owned());
+    }
+    let mut bytes = std::fs::read(account_path)
         .map_err(|error| format!("could not read the imported Friends account: {error}"))?;
     let account = parse_friend_account(&bytes)
         .ok_or_else(|| "the imported Friends account file is invalid or truncated".to_owned())?;
-    if account.principal_id == 0 || account.password.is_empty() {
-        return Err("the imported Friends account has no PrincipalID or NEX password".to_owned());
+    if account.principal_id != principal_id {
+        return Err("the Friends account changed during UID-HMAC repair; refusing to overwrite it".to_owned());
     }
-
-    let marker_path = account_path.with_file_name("pretendo-uidhmac.marker");
-    let marker = format!("{}:{}", account.principal_id, account.uidhmac);
-    if std::fs::read_to_string(&marker_path).ok().is_some_and(|saved| saved.trim() == marker) {
-        return Ok(());
-    }
-
-    let hmac = request_uidhmac(account.principal_id, &account.password)?;
     let backup_path = account_path.with_file_name("account.pretendo-backup");
     if !backup_path.exists() {
-        std::fs::copy(&account_path, &backup_path)
+        std::fs::copy(account_path, &backup_path)
             .map_err(|error| format!("could not back up the original Friends account: {error}"))?;
     }
 
@@ -266,11 +250,56 @@ fn repair_uidhmac_if_enabled(system: &System) -> Result<(), String> {
         file.sync_all()
             .map_err(|error| format!("could not sync the repaired Friends account: {error}"))?;
     }
-    std::fs::rename(&temporary, &account_path)
+    let mut install_result = std::fs::rename(&temporary, account_path);
+    if install_result.is_err() {
+        // Windows cannot rename over an existing file. The original account
+        // is already backed up, so replace it and restore the backup on error.
+        if std::fs::remove_file(account_path).is_ok() {
+            install_result = std::fs::rename(&temporary, account_path);
+        }
+        if install_result.is_err() {
+            let _ = std::fs::copy(&backup_path, account_path);
+        }
+    }
+    install_result
         .map_err(|error| format!("could not install the repaired Friends account: {error}"))?;
-    std::fs::write(marker_path, format!("{}:{hmac}\n", account.principal_id))
+    let marker_path = account_path.with_file_name("pretendo-uidhmac.marker");
+    std::fs::write(marker_path, format!("{principal_id}:{hmac}\n"))
         .map_err(|error| format!("could not record the UID-HMAC repair state: {error}"))?;
     Ok(())
+}
+
+/// Repair only when explicitly enabled. The original Friends account record
+/// is preserved as a one-time backup, and the password is never logged.
+fn repair_uidhmac_if_enabled(system: &System) -> Result<(), String> {
+    if !system.config.auto_repair_uidhmac
+        || system.config.network_provider != NetworkProvider::Pretendo
+    {
+        return Ok(());
+    }
+
+    let account_path = friend_account_path(system);
+    let bytes = match std::fs::read(&account_path) {
+        Ok(bytes) => bytes,
+        // A clean NAND has no Friends account yet; Login will register one.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("could not read the imported Friends account: {error}")),
+    };
+    let Some(account) = parse_friend_account(&bytes) else {
+        return Ok(());
+    };
+    if account.principal_id == 0 || account.password.is_empty() {
+        return Ok(());
+    }
+
+    let marker_path = account_path.with_file_name("pretendo-uidhmac.marker");
+    let marker = format!("{}:{}", account.principal_id, account.uidhmac);
+    if std::fs::read_to_string(&marker_path).ok().is_some_and(|saved| saved.trim() == marker) {
+        return Ok(());
+    }
+
+    let hmac = request_uidhmac(account.principal_id, &account.password)?;
+    install_repaired_uidhmac(&account_path, account.principal_id, &hmac)
 }
 
 fn reply_static_bytes(
@@ -339,9 +368,24 @@ struct NascDeviceConfig {
 fn default_fpd_version() -> u16 { 0x0010 }
 
 struct NascJob {
+    fields: Vec<(String, Vec<u8>)>,
     body: String,
     fpd_version: u16,
     game_id: String,
+}
+
+impl NascJob {
+    fn new(fields: Vec<(String, Vec<u8>)>, fpd_version: u16, game_id: String) -> Self {
+        let body = nasc_form_body(&fields);
+        Self { fields, body, fpd_version, game_id }
+    }
+
+    fn replace_uidhmac(&mut self, hmac: &str) {
+        if let Some((_, value)) = self.fields.iter_mut().find(|(name, _)| name == "uidhmac") {
+            *value = hmac.as_bytes().to_vec();
+        }
+        self.body = nasc_form_body(&self.fields);
+    }
 }
 
 const MK7_NEX_SERVER_ID: u32 = 0x0001_DB00;
@@ -798,11 +842,7 @@ fn make_nasc_registration_job(
         ("passwd".into(), password.as_bytes().to_vec()),
         ("action".into(), b"LOGIN".to_vec()),
     ];
-    Ok(NascJob {
-        body: nasc_form_body(&fields),
-        fpd_version: device.fpd_version,
-        game_id: FRIENDS_GAME_ID.to_owned(),
-    })
+    Ok(NascJob::new(fields, device.fpd_version, FRIENDS_GAME_ID.to_owned()))
 }
 
 fn generate_nex_password() -> Result<String, String> {
@@ -928,7 +968,7 @@ fn start_friend_account_registration(
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
         let result = (|| {
-            let (status, fields) = perform_nasc_http(job)?;
+            let (status, fields) = perform_nasc_http(&job)?;
             let response = parse_game_auth(&fields, status);
             if response.nasc_result != 1 {
                 return Err(format!(
@@ -1061,14 +1101,10 @@ fn make_nasc_job(
         fields.push(((*name).to_owned(), value.clone()));
     }
 
-    Ok(NascJob {
-        body: nasc_form_body(&fields),
-        fpd_version: device.fpd_version,
-        game_id: format!("{MK7_NEX_SERVER_ID:08X}"),
-    })
+    Ok(NascJob::new(fields, device.fpd_version, format!("{MK7_NEX_SERVER_ID:08X}")))
 }
 
-fn perform_nasc_http(job: NascJob) -> Result<(u32, BTreeMap<String, String>), String> {
+fn perform_nasc_http(job: &NascJob) -> Result<(u32, BTreeMap<String, String>), String> {
     // Use Rustls rather than the host's curl executable. In particular, the
     // stock Windows Schannel curl backend does not load separate DER cert/key
     // files; reqwest parses the bundled PEM identity consistently everywhere.
@@ -1107,7 +1143,7 @@ fn perform_nasc_http(job: NascJob) -> Result<(u32, BTreeMap<String, String>), St
     let response = client
         .post(NASC_URL)
         .headers(headers)
-        .body(job.body)
+        .body(job.body.clone())
         .send()
         .map_err(|error| format!("NASC HTTPS request failed: {error}"))?;
     let status = u32::from(response.status().as_u16());
@@ -1118,6 +1154,27 @@ fn perform_nasc_http(job: NascJob) -> Result<(u32, BTreeMap<String, String>), St
     let fields = parse_nasc_form(&body)
         .ok_or_else(|| "NASC returned a malformed custom-base64 form response".to_owned())?;
     Ok((status, fields))
+}
+
+/// Send NASC LOGIN/SVCLOC, and if Pretendo reports the legacy UID-HMAC code
+/// 153, repair the account once and retry the same request. The original
+/// account file is backed up before the repaired HMAC is written.
+fn perform_nasc_request_with_repair(
+    job: &mut NascJob,
+    account_path: &std::path::Path,
+    principal_id: u32,
+    password: &str,
+) -> Result<(u32, BTreeMap<String, String>), String> {
+    let (status, fields) = perform_nasc_http(job)?;
+    if parse_return_code(&fields) != 153 {
+        return Ok((status, fields));
+    }
+    log::info!("frd:u NASC returned 153 (legacy UID-HMAC); repairing the account and retrying");
+    let hmac = request_uidhmac(principal_id, password)
+        .map_err(|error| format!("NASC returned 153 (legacy UID-HMAC) and automatic repair failed: {error}"))?;
+    install_repaired_uidhmac(account_path, principal_id, &hmac)?;
+    job.replace_uidhmac(&hmac);
+    perform_nasc_http(job)
 }
 
 /// Convert NASC return codes into the Result returned by FRD's
@@ -1226,6 +1283,22 @@ fn parse_service_locator(fields: &BTreeMap<String, String>, status: u32) -> Serv
     data
 }
 
+const INVALID_FRIEND_CODE: u32 = 0xD8A0_C4E9;
+
+fn mii_screen_name_words(name: &str) -> Vec<u32> {
+    let mut bytes = [0u8; 24];
+    for (index, unit) in name.encode_utf16().take(10).enumerate() {
+        bytes[index * 2..index * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    bytes.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect()
+}
+
+fn valid_friend_code(friend_code: u64) -> bool {
+    friend_code != 0
+        && (friend_code >> 32) <= 127
+        && crate::nex_bootstrap::local_friend_code_from_pid(friend_code as u32) == friend_code
+}
+
 fn static_output(system: &mut System, buffer: &CommandBuffer, command: u16, bytes: &[u8]) {
     let tls = system.kernel.current().map_or(0, |thread| thread.tls);
     let (pointer, capacity) = buffer.static_buffer(&mut system.memory, tls, 0);
@@ -1273,7 +1346,9 @@ fn start_game_auth(
     if server_id != MK7_NEX_SERVER_ID {
         return Err(format!("unexpected NEX server ID 0x{server_id:08X} for Mario Kart 7"));
     }
-    repair_uidhmac_if_enabled(system)?;
+    if let Err(error) = repair_uidhmac_if_enabled(system) {
+        log::warn!("frd:u UID-HMAC repair failed; continuing with the existing account: {error}");
+    }
     let account = load_friend_account(system).ok_or_else(|| "no valid imported Friends account is available".to_owned())?;
     let data_dir = system.config.data_dir.as_ref().ok_or_else(|| "application data directory is unavailable".to_owned())?;
     let device: NascDeviceConfig = serde_json::from_slice(
@@ -1289,9 +1364,14 @@ fn start_game_auth(
     let job = make_nasc_job(
         system, &account, &device, &fcdcert, "LOGIN", sdk_major, sdk_minor, &extra
     )?;
+    let account_path = friend_account_path(system);
+    let principal_id = account.principal_id;
+    let password = account.password.clone();
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
-        let result = perform_nasc_http(job).map(|(status, fields)| parse_game_auth(&fields, status));
+        let mut job = job;
+        let result = perform_nasc_request_with_repair(&mut job, &account_path, principal_id, &password)
+            .map(|(status, fields)| parse_game_auth(&fields, status));
         let _ = send.send(result);
     });
     Ok(PendingNasc { receiver: receive, event })
@@ -1328,7 +1408,9 @@ fn start_service_locator(
     if server_id != MK7_NEX_SERVER_ID {
         return Err(format!("unexpected NEX server ID 0x{server_id:08X} for Mario Kart 7"));
     }
-    repair_uidhmac_if_enabled(system)?;
+    if let Err(error) = repair_uidhmac_if_enabled(system) {
+        log::warn!("frd:u UID-HMAC repair failed; continuing with the existing account: {error}");
+    }
     let account = load_friend_account(system).ok_or_else(|| "no valid imported Friends account is available".to_owned())?;
     let data_dir = system.config.data_dir.as_ref().ok_or_else(|| "application data directory is unavailable".to_owned())?;
     let device: NascDeviceConfig = serde_json::from_slice(
@@ -1344,9 +1426,14 @@ fn start_service_locator(
     let job = make_nasc_job(
         system, &account, &device, &fcdcert, "SVCLOC", sdk_major, sdk_minor, &extra
     )?;
+    let account_path = friend_account_path(system);
+    let principal_id = account.principal_id;
+    let password = account.password.clone();
     let (send, receive) = mpsc::channel();
     thread::spawn(move || {
-        let result = perform_nasc_http(job).map(|(status, fields)| parse_service_locator(&fields, status));
+        let mut job = job;
+        let result = perform_nasc_request_with_repair(&mut job, &account_path, principal_id, &password)
+            .map(|(status, fields)| parse_service_locator(&fields, status));
         let _ = send.send(result);
     });
     Ok(PendingNasc { receiver: receive, event })
@@ -1557,14 +1644,17 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
             } else if system.services.frd.pending_registration.is_some() {
                 Err("a first-time Pretendo Friends account registration is already running".to_owned())
             } else if load_friend_account(system).is_some() {
-                repair_uidhmac_if_enabled(system).and_then(|()| {
-                    let account = load_friend_account(system)
-                        .ok_or_else(|| "the existing Friends account could not be loaded after UID-HMAC repair".to_owned())?;
-                    if account.uidhmac.len() != 8 {
-                        return Err("the existing Friends account has no valid eight-character UID-HMAC; enable UID-HMAC repair or import a repaired account".to_owned());
-                    }
-                    Ok(())
-                })
+                if let Err(error) = repair_uidhmac_if_enabled(system) {
+                    log::warn!("frd:u UID-HMAC repair failed; continuing with the existing account: {error}");
+                }
+                load_friend_account(system)
+                    .ok_or_else(|| "the existing Friends account could not be loaded".to_owned())
+                    .and_then(|account| {
+                        if account.uidhmac.len() != 8 {
+                            return Err("the existing Friends account has no valid eight-character UID-HMAC; enable UID-HMAC repair or import a repaired account".to_owned());
+                        }
+                        Ok(())
+                    })
             } else {
                 match start_friend_account_registration(system, event.unwrap()) {
                     Ok(pending) => {
@@ -1602,9 +1692,7 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
         // GetMyFriendKey: PrincipalID, padding, and the 64-bit local friend code.
         0x0005 => {
             if let Err(error) = repair_uidhmac_if_enabled(system) {
-                log::warn!("frd:u UID-HMAC repair failed: {error}");
-                buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
-                return true;
+                log::warn!("frd:u UID-HMAC repair failed; continuing with the existing account: {error}");
             }
             let result = load_friend_account(system).map(|account| [
                 account.principal_id,
@@ -1648,14 +1736,9 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
             }
             static_output(system, buffer, command, &bytes);
         }
-        // GetMyScreenName, the user's name in eleven UTF-16 units
+        // GetMyScreenName returns the personal Mii's name in UTF-16 units.
         0x0009 => {
-            let mut name = [0u8; 24];
-            let username: String = system.config.username.chars().take(10).collect();
-            for (i, unit) in username.encode_utf16().enumerate() {
-                name[i * 2..i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
-            }
-            let words: Vec<u32> = name.as_chunks::<4>().0.iter().map(|&w| u32::from_le_bytes(w)).collect();
+            let words = mii_screen_name_words(&system.config.mii.name);
             buffer.reply(&mut system.memory, command, &words);
         }
         // GetMyMii returns the 0x60-byte checksummed Mii store record.
@@ -1730,9 +1813,7 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
         // stores the 16-character NEX password as UTF-16 at offset 0x20.
         0x0010 => {
             if let Err(error) = repair_uidhmac_if_enabled(system) {
-                log::warn!("frd:u UID-HMAC repair failed: {error}");
-                reply_static_bytes(system, buffer, command, errors::NOT_CONNECTED.0, &[]);
-                return true;
+                log::warn!("frd:u UID-HMAC repair failed; continuing with the existing account: {error}");
             }
             let requested = buffer.get(&mut system.memory, 1) as usize;
             match load_friend_account(system) {
@@ -1755,6 +1836,20 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
         0x0012..=0x001A => buffer.reply(&mut system.memory, command, &[]),
         // IsIncludedInFriendList
         0x001B => buffer.reply(&mut system.memory, command, &[0]),
+        // UnscrambleLocalFriendCode: scrambled codes come from local wireless
+        // node information. This console has no friends, so every output code
+        // is zero, matching the documented empty-friend-list result.
+        0x001C => {
+            let count = buffer.get(&mut system.memory, 1);
+            let tls = system.kernel.current().map_or(0, |thread| thread.tls);
+            let (_, capacity) = buffer.static_buffer(&mut system.memory, tls, 1);
+            if count > 0x1000 || capacity < count.saturating_mul(12) {
+                buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+            } else {
+                let bytes = vec![0u8; count as usize * 8];
+                static_output(system, buffer, command, &bytes);
+            }
+        }
         // RequestGameAuthentication(server ID, UTF-16 in-game name, SDK version,
         // process ID, completion event). The request runs off-thread and signals
         // the event only after NASC has returned.
@@ -1995,6 +2090,38 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
                 buffer.reply_error(&mut system.memory, command, result);
             }
         }
+        // PrincipalIdToFriendCode: ((sha1(pid_le)[0] >> 1) << 32) | pid.
+        0x0024 => {
+            let principal_id = buffer.get(&mut system.memory, 1);
+            let friend_code = crate::nex_bootstrap::local_friend_code_from_pid(principal_id);
+            buffer.reply(&mut system.memory, command, &[friend_code as u32, (friend_code >> 32) as u32]);
+        }
+        // FriendCodeToPrincipalId validates the checksum nibble first.
+        0x0025 => {
+            let friend_code = buffer.get(&mut system.memory, 1) as u64
+                | (buffer.get(&mut system.memory, 2) as u64) << 32;
+            if valid_friend_code(friend_code) {
+                buffer.reply(&mut system.memory, command, &[friend_code as u32]);
+            } else {
+                buffer.reply_error(&mut system.memory, command, INVALID_FRIEND_CODE);
+            }
+        }
+        // IsValidFriendCode: nonzero, checksum nibble <= 127, and checksum matches.
+        0x0026 => {
+            let friend_code = buffer.get(&mut system.memory, 1) as u64
+                | (buffer.get(&mut system.memory, 2) as u64) << 32;
+            buffer.reply(&mut system.memory, command, &[u32::from(valid_friend_code(friend_code))]);
+        }
+        // GetFriendComment: no friends, so every returned comment is empty.
+        0x0031 => {
+            let count = buffer.get(&mut system.memory, 2);
+            if count > 0x1000 {
+                buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+            } else {
+                let bytes = vec![0u8; count as usize * 34];
+                static_output(system, buffer, command, &bytes);
+            }
+        }
         // ResultToErrorCode, no code to show
         0x0027 => buffer.reply(&mut system.memory, command, &[0]),
         _ => return false,
@@ -2037,6 +2164,60 @@ mod tests {
         let parsed = parse_nasc_form(&body).unwrap();
         assert_eq!(parsed.get("returncd").map(String::as_str), Some("001"));
         assert_eq!(parsed.get("token").map(String::as_str), Some(token.as_str()));
+    }
+
+    #[test]
+    fn screen_name_uses_the_personal_mii_name_and_stays_null_terminated() {
+        let words = mii_screen_name_words("MiiName");
+        let mut bytes = Vec::new();
+        for word in words { bytes.extend_from_slice(&word.to_le_bytes()); }
+        let units: Vec<u16> = bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect();
+        assert_eq!(&units[..7], &[77, 105, 105, 78, 97, 109, 101]);
+        assert!(units[7..].iter().all(|unit| *unit == 0));
+        let long = mii_screen_name_words("1234567890extra");
+        assert_eq!(long.len(), 6);
+        assert_eq!(long[4], u32::from_le_bytes([b'9', 0, b'0', 0]));
+        assert_eq!(long[5], 0);
+    }
+
+    #[test]
+    fn friend_code_conversion_matches_pretendo_formula_and_validates_checksum() {
+        let principal_id = 0x1234_5678;
+        let friend_code = crate::nex_bootstrap::local_friend_code_from_pid(principal_id);
+        assert_eq!(friend_code as u32, principal_id);
+        assert!(valid_friend_code(friend_code));
+        assert!(!valid_friend_code(0));
+        assert!(!valid_friend_code(friend_code ^ (1u64 << 32)));
+        assert!(!valid_friend_code(friend_code | (128u64 << 32)));
+    }
+
+    #[test]
+    fn uidhmac_repair_response_parses_success_and_errors() {
+        assert_eq!(
+            parse_uidhmac_repair_response(200, br#"{"status":200,"data":{"uidhmac":"Ab12Cd34"}}"#).unwrap(),
+            "Ab12Cd34"
+        );
+        let error = parse_uidhmac_repair_response(400, br#"{"status":400,"error":"Invalid NEX account"}"#)
+            .unwrap_err();
+        assert!(error.contains("Invalid NEX account"));
+        assert!(parse_uidhmac_repair_response(500, b"not json").unwrap_err().contains("HTTP 500"));
+        assert!(parse_uidhmac_repair_response(200, br#"{"status":200,"data":{"uidhmac":"short"}}"#).is_err());
+    }
+
+    #[test]
+    fn nasc_job_replaces_uidhmac_for_legacy_repair_retry() {
+        let mut job = NascJob::new(
+            vec![
+                ("uidhmac".into(), b"OLDHMAC1".to_vec()),
+                ("userid".into(), b"123".to_vec()),
+            ],
+            0x10,
+            "0001DB00".into(),
+        );
+        job.replace_uidhmac("NEWHMAC2");
+        let fields = parse_nasc_form(&job.body).unwrap();
+        assert_eq!(fields.get("uidhmac").map(String::as_str), Some("NEWHMAC2"));
+        assert_eq!(fields.get("userid").map(String::as_str), Some("123"));
     }
 
     #[test]

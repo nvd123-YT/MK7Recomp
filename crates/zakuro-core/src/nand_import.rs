@@ -34,12 +34,16 @@ pub struct NandBackupReport {
     /// True when CTRNAND was decrypted and its shared Mii title supplied a
     /// usable CFL_Res.dat component resource.
     pub mii_resources_imported: bool,
+    /// True when the console's shared-extdata CFL_DB.dat supplied a valid
+    /// personal Mii database and it is installed (or already installed).
+    pub mii_database_imported: bool,
 }
 
 #[derive(Default)]
 struct SystemDataExtraction {
     friend_records: Option<crate::nand_disa::FriendRecords>,
     mii_resource: Option<Vec<u8>>,
+    mii_database: Option<Vec<u8>>,
 }
 
 /// Inspect a raw NAND image or a ZIP containing exactly one recognized NAND
@@ -273,6 +277,7 @@ fn parse_prefix(image_name: &str, image_size: u64, prefix: &[u8]) -> Result<Nand
         serial_number,
         friends_save_imported: false,
         mii_resources_imported: false,
+        mii_database_imported: false,
     })
 }
 
@@ -288,6 +293,7 @@ pub fn import_nand_backup(path: &Path, data_dir: &Path) -> Result<NandBackupRepo
     let extraction = extract_system_data_from_zip(path, &report)?;
     let friend_records = extraction.friend_records;
     let mii_resource = extraction.mii_resource;
+    let mii_database = extraction.mii_database;
     report.friends_save_imported = friend_records.is_some();
     report.mii_resources_imported = mii_resource.is_some();
     let prefix = read_prefix_again(path, &report.image_name)?;
@@ -342,15 +348,50 @@ pub fn import_nand_backup(path: &Path, data_dir: &Path) -> Result<NandBackupRepo
         outputs.push((account_dir.join("account"), records.account.as_slice()));
         outputs.push((account_dir.join("mydata"), records.mydata.as_slice()));
     }
+    let mii_database_target = crate::services::mii_selector::shared_mii_database_path(data_dir);
+    if let Some(database) = mii_database.as_deref() {
+        let personal = crate::services::mii_selector::personal_mii_from_database(database)
+            .map_err(|error| format!("the imported Mii database is invalid: {error}"))?;
+        if personal.name.is_empty() {
+            log::warn!("NAND import: the extracted personal Mii has an empty name");
+        }
+        match fs::read(&mii_database_target) {
+            Ok(existing) if existing == database => {}
+            Ok(existing) => {
+                let existing_is_real = crate::services::mii_selector::personal_mii_from_database(&existing)
+                    .is_ok_and(|mii| !mii.uses_virtual_console_identity());
+                if existing_is_real {
+                    log::info!("NAND import: keeping the existing shared Mii database with a saved console Mii");
+                } else {
+                    // Replace a virtual-console or blank database, not a real one.
+                    outputs.push((mii_database_target.clone(), database));
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                outputs.push((mii_database_target.clone(), database));
+            }
+            Err(error) => return Err(format!("could not inspect existing {}: {error}", mii_database_target.display())),
+        }
+    }
     // Permit a user to repeat the import after first importing a plain NAND
     // image and later adding the XORpad to the ZIP. Existing identity files
     // must be byte-identical; nasc.json is intentionally kept stable so its
     // generated per-install adapter value is never rotated on a retry.
     let mut pending_outputs = Vec::new();
     for (target, bytes) in outputs {
+        let is_mii_database = target == mii_database_target;
         match fs::read(&target) {
             Ok(_existing) if target.file_name().is_some_and(|name| name == "nasc.json") => {}
             Ok(existing) if existing == bytes => {}
+            Ok(existing) if is_mii_database => {
+                // A database that appeared with a real console Mii during the
+                // import is user data. Keep it instead of overwriting it.
+                let existing_is_real = crate::services::mii_selector::personal_mii_from_database(&existing)
+                    .is_ok_and(|mii| !mii.uses_virtual_console_identity());
+                if !existing_is_real {
+                    pending_outputs.push((target, bytes));
+                }
+            }
             Ok(_) => {
                 return Err(format!(
                     "{} already contains different system data; refusing to mix console identities",
@@ -361,6 +402,17 @@ pub fn import_nand_backup(path: &Path, data_dir: &Path) -> Result<NandBackupRepo
                 pending_outputs.push((target, bytes));
             }
             Err(error) => return Err(format!("could not inspect existing {}: {error}", target.display())),
+        }
+    }
+
+    for (target, _) in &pending_outputs {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|error| format!("could not create the import folder {}: {error}", parent.display()))?;
+            if target == &mii_database_target {
+                set_private_directory_permissions(parent)
+                    .map_err(|error| format!("could not secure the shared Mii folder: {error}"))?;
+            }
         }
     }
 
@@ -378,7 +430,15 @@ pub fn import_nand_backup(path: &Path, data_dir: &Path) -> Result<NandBackupRepo
     }
 
     for (temporary, target) in &staged {
-        if let Err(error) = fs::rename(temporary, target) {
+        let mut install_result = fs::rename(temporary, target);
+        if install_result.is_err() && target.as_path() == mii_database_target.as_path() {
+            // Windows cannot rename over an existing file. The target here is
+            // only a virtual-console or blank Mii database, never a saved one.
+            if fs::remove_file(target).is_ok() {
+                install_result = fs::rename(temporary, target);
+            }
+        }
+        if let Err(error) = install_result {
             for (_, committed) in &staged {
                 let _ = fs::remove_file(committed);
             }
@@ -387,6 +447,10 @@ pub fn import_nand_backup(path: &Path, data_dir: &Path) -> Result<NandBackupRepo
             }
             return Err(format!("could not install imported system data: {error}"));
         }
+    }
+    if let Some(database) = mii_database.as_deref() {
+        report.mii_database_imported = fs::read(&mii_database_target)
+            .is_ok_and(|installed| installed == database);
     }
 
     Ok(report)
@@ -445,6 +509,7 @@ fn extract_system_data_from_zip(
         .map_err(|error| format!("NAND.zip is not a readable ZIP archive: {error}"))?;
 
     let mut xorpad_index = None;
+    let mut mii_database_entry = None;
     for index in 0..archive.len() {
         let entry = archive.by_index(index)
             .map_err(|error| format!("could not inspect ZIP entry {index}: {error}"))?;
@@ -459,10 +524,18 @@ fn extract_system_data_from_zip(
                 return Err("NAND.zip contains more than one CTRNAND XORpad".to_owned());
             }
         }
+        if basename.eq_ignore_ascii_case("CFL_DB.dat") {
+            if mii_database_entry.replace((index, entry.size())).is_some() {
+                return Err("NAND.zip contains more than one CFL_DB.dat file".to_owned());
+            }
+        }
     }
 
     let Some((xorpad_index, xorpad_size)) = xorpad_index else {
-        return Ok(SystemDataExtraction::default());
+        return Ok(SystemDataExtraction {
+            mii_database: read_zip_mii_database(path, mii_database_entry)?,
+            ..SystemDataExtraction::default()
+        });
     };
     let layout = crate::nand_crypto::ctrnand_layout(is_new_3ds, xorpad_size)
         .map_err(|error| format!("{error}. Generate CTRNAND Padgen on the same 3DS and place nand.fat16.xorpad inside NAND.zip"))?;
@@ -518,7 +591,69 @@ fn extract_system_data_from_zip(
     // reading the decrypted CTRNAND filesystem.
     drop(pad_guard);
 
-    extract_ctrnand_system_data(&fat_guard.0)
+    let mut extraction = extract_ctrnand_system_data(&fat_guard.0)?;
+    if extraction.mii_database.is_none() {
+        extraction.mii_database = read_zip_mii_database(path, mii_database_entry)?;
+    }
+    Ok(extraction)
+}
+
+fn read_zip_mii_database(
+    path: &Path,
+    index: Option<(usize, u64)>,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some((index, size)) = index else { return Ok(None) };
+    if size != crate::services::mii_selector::DATABASE_SIZE as u64 {
+        log::warn!(
+            "NAND import: ignoring CFL_DB.dat in the ZIP because its size is {size:#X}, expected {:#X}",
+            crate::services::mii_selector::DATABASE_SIZE
+        );
+        return Ok(None);
+    }
+    let archive_file = File::open(path)
+        .map_err(|error| format!("could not reopen the ZIP for CFL_DB.dat: {error}"))?;
+    let mut archive = zip::ZipArchive::new(archive_file)
+        .map_err(|error| format!("the ZIP is not readable for CFL_DB.dat: {error}"))?;
+    let mut entry = archive.by_index(index)
+        .map_err(|error| format!("could not open CFL_DB.dat in the ZIP: {error}"))?;
+    let mut database = vec![0u8; size as usize];
+    entry.read_exact(&mut database)
+        .map_err(|error| format!("could not read CFL_DB.dat from the ZIP: {error}"))?;
+    match crate::services::mii_selector::personal_mii_from_database(&database) {
+        Ok(_) => {
+            log::info!("NAND import: using the bundled CFL_DB.dat Mii database");
+            Ok(Some(database))
+        }
+        Err(error) => {
+            log::warn!("NAND import: ignoring the bundled CFL_DB.dat because it is not usable: {error}");
+            Ok(None)
+        }
+    }
+}
+
+fn read_sibling_mii_database(nand_path: &Path) -> Option<Vec<u8>> {
+    let parent = nand_path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let path = parent.join("CFL_DB.dat");
+    let database = match fs::read(&path) {
+        Ok(database) => database,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => {
+            log::warn!("NAND import: could not read sibling CFL_DB.dat: {error}");
+            return None;
+        }
+    };
+    match crate::services::mii_selector::personal_mii_from_database(&database) {
+        Ok(_) => {
+            log::info!("NAND import: using the sibling CFL_DB.dat Mii database");
+            Some(database)
+        }
+        Err(error) => {
+            log::warn!("NAND import: ignoring the sibling CFL_DB.dat because it is not usable: {error}");
+            None
+        }
+    }
 }
 
 fn extract_ctrnand_system_data(fat_path: &Path) -> Result<SystemDataExtraction, String> {
@@ -528,13 +663,43 @@ fn extract_ctrnand_system_data(fat_path: &Path) -> Result<SystemDataExtraction, 
         let disa = crate::nand_crypto::extract_friends_disa(file)?;
         Some(crate::nand_disa::extract_friend_records(&disa)?)
     };
-    // The Mii component archive is optional for identity/Friends import; a
-    // missing or damaged shared title must not block the rest of the import.
+    // The Mii component archive and shared Mii database are optional for
+    // identity/Friends import; missing or damaged Mii data must not block the
+    // rest of the import.
     let mii_resource = extract_mii_resource_from_ctrnand(fat_path);
+    let mii_database = extract_mii_database_from_ctrnand(fat_path);
     Ok(SystemDataExtraction {
         friend_records: friends,
         mii_resource,
+        mii_database,
     })
+}
+
+fn extract_mii_database_from_ctrnand(fat_path: &Path) -> Option<Vec<u8>> {
+    let file = match File::open(fat_path) {
+        Ok(file) => file,
+        Err(error) => {
+            log::warn!("NAND import: could not reopen decrypted CTRNAND for the Mii database: {error}");
+            return None;
+        }
+    };
+    let database = match crate::nand_crypto::extract_mii_database(file) {
+        Ok(database) => database,
+        Err(error) => {
+            log::warn!("NAND import: could not extract the shared Mii database: {error}");
+            return None;
+        }
+    };
+    match crate::services::mii_selector::personal_mii_from_database(&database) {
+        Ok(_) => {
+            log::info!("NAND import: extracted the shared Mii database CFL_DB.dat");
+            Some(database)
+        }
+        Err(error) => {
+            log::warn!("NAND import: extracted CFL_DB.dat is not usable: {error}");
+            None
+        }
+    }
 }
 
 fn extract_mii_resource_from_ctrnand(fat_path: &Path) -> Option<Vec<u8>> {
@@ -578,7 +743,10 @@ fn extract_system_data_from_raw(
     let xorpad_size = match fs::metadata(&xorpad_path) {
         Ok(metadata) => metadata.len(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(SystemDataExtraction::default())
+            return Ok(SystemDataExtraction {
+                mii_database: read_sibling_mii_database(path),
+                ..SystemDataExtraction::default()
+            })
         }
         Err(error) => return Err(format!("could not inspect nand.fat16.xorpad: {error}")),
     };
@@ -600,7 +768,11 @@ fn extract_system_data_from_raw(
     drop(xorpad);
     drop(nand);
 
-    extract_ctrnand_system_data(&fat_guard.0)
+    let mut extraction = extract_ctrnand_system_data(&fat_guard.0)?;
+    if extraction.mii_database.is_none() {
+        extraction.mii_database = read_sibling_mii_database(path);
+    }
+    Ok(extraction)
 }
 
 fn read_prefix_again(path: &Path, image_name: &str) -> Result<Vec<u8>, String> {
@@ -1038,6 +1210,7 @@ mod tests {
         assert_eq!(report.serial_number, "CTR1234567");
         assert!(!report.friends_save_imported);
         assert!(!report.mii_resources_imported);
+        assert!(!report.mii_database_imported);
         let sysdata = data_dir.join("sysdata");
         assert_eq!(fs::metadata(sysdata.join("LocalFriendCodeSeed_B")).unwrap().len(), 0x110);
         assert_eq!(fs::metadata(sysdata.join("SecureInfo_A")).unwrap().len(), 0x111);
@@ -1057,6 +1230,77 @@ mod tests {
         ];
         assert!(PRETENDO_NINTENDO_OUIS.iter().any(|oui| compact_mac.starts_with(oui)));
         assert!(!sysdata.join("NAND.bin").exists());
+
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    fn crc16_test(bytes: &[u8]) -> u16 {
+        bytes.iter().fold(0, |crc, &byte| {
+            (0..8).fold(crc ^ (byte as u16) << 8, |crc, _| {
+                if crc & 0x8000 != 0 { crc << 1 ^ 0x1021 } else { crc << 1 }
+            })
+        })
+    }
+
+    fn console_database(name: &str, console_byte: u8) -> Vec<u8> {
+        let mut bytes = crate::services::mii_selector::Mii {
+            name: name.into(),
+            ..Default::default()
+        }.store_data();
+        bytes[0x01] = 1;
+        bytes[0x02] = 0x10;
+        bytes[0x03] = 0x30;
+        bytes[0x04..0x0C].fill(console_byte);
+        bytes[0x0C..0x10].copy_from_slice(&[0x12, 0x34, 0x56, console_byte]);
+        bytes[0x10..0x16].copy_from_slice(&[0x18, 0x2A, 0x7B, 0xAA, 0xBB, console_byte]);
+        let crc = crc16_test(&bytes[..0x5E]);
+        bytes[0x5E..0x60].copy_from_slice(&crc.to_be_bytes());
+        let mii = crate::services::mii_selector::Mii::from_store_data(&bytes).unwrap();
+        assert!(!mii.uses_virtual_console_identity());
+        mii.database_data()
+    }
+
+    fn nand_zip_with_database(directory: &Path, name: &str, database: &[u8]) -> PathBuf {
+        use std::io::Cursor;
+        use zip::write::SimpleFileOptions;
+
+        let zip_path = directory.join(name);
+        let mut nand = fake_nand_prefix();
+        set_declared_ncsd_sectors(&mut nand, 0x40);
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("NAND.bin", options.clone()).unwrap();
+        writer.write_all(&nand).unwrap();
+        writer.start_file("CFL_DB.dat", options).unwrap();
+        writer.write_all(database).unwrap();
+        fs::write(&zip_path, writer.finish().unwrap().into_inner()).unwrap();
+        zip_path
+    }
+
+    #[test]
+    fn imports_shared_mii_database_from_zip_and_preserves_a_real_console_database() {
+        let directory = temp_dir();
+        let data_dir = directory.join("appdata");
+        fs::create_dir_all(&data_dir).unwrap();
+        let target = data_dir.join("user/extdata/shared/00000000F000000B/CFL_DB.dat");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        // Simulate a database created by an earlier virtual-console launch.
+        fs::write(&target, crate::services::mii_selector::Mii::default().database_data()).unwrap();
+
+        let first = console_database("FirstMii", 0x11);
+        let zip_path = nand_zip_with_database(&directory, "first.zip", &first);
+        let report = import_nand_backup(&zip_path, &data_dir).unwrap();
+        assert!(report.mii_database_imported);
+        assert_eq!(fs::read(&target).unwrap(), first);
+        let personal = crate::services::mii_selector::personal_mii_from_database(&fs::read(&target).unwrap()).unwrap();
+        assert_eq!(personal.name, "FirstMii");
+
+        // A second NAND import must not overwrite a real saved console Mii database.
+        let second = console_database("SecondMii", 0x22);
+        let zip_path = nand_zip_with_database(&directory, "second.zip", &second);
+        let report = import_nand_backup(&zip_path, &data_dir).unwrap();
+        assert!(!report.mii_database_imported);
+        assert_eq!(fs::read(&target).unwrap(), first);
 
         fs::remove_dir_all(directory).unwrap();
     }

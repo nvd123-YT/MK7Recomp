@@ -719,7 +719,7 @@ pub struct Settings {
     /// online network provider; Pretendo enables guest IPv4 sockets, HTTP, FRD/NASC, NAT probes and AC reachability while NEX racing awaits live validation.
     #[serde(default)]
     pub network_provider: zakuro_core::NetworkProvider,
-    /// opt-in account repair; sends the imported FRD ID and password to Pretendo over HTTPS.
+    /// repair the imported account's UID-HMAC through Pretendo over HTTPS.
     #[serde(default)]
     pub auto_repair_uidhmac: bool,
     /// the console's system language, which titles pick their localised
@@ -822,7 +822,7 @@ impl Default for Settings {
         Settings {
             games: None,
             network_provider: zakuro_core::NetworkProvider::Off,
-            auto_repair_uidhmac: false,
+            auto_repair_uidhmac: true,
             language: Language::English,
             renderer: Renderer::Vulkan,
             hardware_rasterizer: true,

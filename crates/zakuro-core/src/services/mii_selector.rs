@@ -1,10 +1,16 @@
 //! the Mii selector applet and the console's persistent user Mii.
 
+use std::path::{Path, PathBuf};
+
 use crate::memory::config::MAC_ADDRESS;
 use crate::services::cfg::CONSOLE_HASH;
 
 /// the Mii selector's two applet ids, as a system applet and as a title starts it.
 pub const APPLET_IDS: [u32; 2] = [0x202, 0x402];
+/// the fixed size of the 3DS shared-extdata Mii database CFL_DB.dat.
+pub const DATABASE_SIZE: usize = 0x4BD20;
+/// identity used only when this virtual console has no imported console Mii.
+const VIRTUAL_MII_ID: u32 = 0x9000_0000 | (421 * 86_400 / 2);
 
 /// A user-editable 3DS Mii profile. Appearance values use the native 3DS Mii
 /// field ranges; identity and checksum are generated for this virtual console.
@@ -62,6 +68,11 @@ pub struct Mii {
     pub mole_scale: u8,
     pub mole_x: u8,
     pub mole_y: u8,
+    /// Hex-encoded 0x5C-byte MiiData record from a real console .mii file or
+    /// CFL_DB.dat. It keeps the console's identity bytes (flags, system ID,
+    /// Mii ID and MAC) when the profile is edited and stored again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record_hex: Option<String>,
 }
 
 impl Default for Mii {
@@ -118,6 +129,7 @@ impl Default for Mii {
             mole_scale: 4,
             mole_x: 2,
             mole_y: 20,
+            record_hex: None,
         }
     }
 }
@@ -204,17 +216,23 @@ impl Mii {
         self.mole_y = pick(30);
     }
 
-    /// creates a native 3DS Mii record with this virtual console's identity.
+    /// Creates a native 3DS Mii StoreData record. A profile loaded from a
+    /// console Mii file or CFL_DB.dat keeps that record's real identity bytes;
+    /// a profile created here uses this virtual console's identity.
     pub fn store_data(&self) -> [u8; STORE_DATA_SIZE] {
         let mut mii = [0u8; STORE_DATA_SIZE];
-        mii[0x00] = 3;
-        mii[0x01] = 1; // allow copying
-        mii[0x02] = 0x10; // standard Mii selector slot
-        mii[0x03] = 3 << 4; // made on a 3DS
-        mii[0x04..0x0C].copy_from_slice(&CONSOLE_HASH.to_be_bytes());
-        const MII_ID: u32 = 0x9000_0000 | (421 * 86_400 / 2);
-        mii[0x0C..0x10].copy_from_slice(&MII_ID.to_be_bytes());
-        mii[0x10..0x16].copy_from_slice(&MAC_ADDRESS);
+        if let Some(record) = self.record_hex.as_deref().and_then(decode_record_hex) {
+            mii[..record.len()].copy_from_slice(&record);
+            mii[0x00] = 3;
+        } else {
+            mii[0x00] = 3;
+            mii[0x01] = 1; // allow copying
+            mii[0x02] = 0x10; // standard Mii selector slot
+            mii[0x03] = 3 << 4; // made on a 3DS
+            mii[0x04..0x0C].copy_from_slice(&CONSOLE_HASH.to_be_bytes());
+            mii[0x0C..0x10].copy_from_slice(&VIRTUAL_MII_ID.to_be_bytes());
+            mii[0x10..0x16].copy_from_slice(&MAC_ADDRESS);
+        }
 
         let details = pack(&[
             (u32::from(self.female), 1),
@@ -267,7 +285,6 @@ impl Mii {
     /// console's personal Mii. CFL_DB.dat stores the raw 0x5C-byte MiiData
     /// records (not the 0x60-byte checksummed StoreData records).
     pub fn database_data(&self) -> Vec<u8> {
-        const DATABASE_SIZE: usize = 0x4BD20;
         const MII_RECORDS_OFFSET: usize = 0x08;
         const MII_RECORD_SIZE: usize = 0x5C;
         const MII_LIST_HEADER: usize = 0x23F8;
@@ -334,8 +351,8 @@ impl Mii {
         database
     }
 
-    /// imports a native, checksummed 0x60-byte 3DS Mii store record.
-    /// Console identity is deliberately regenerated for this installation.
+    /// imports a native, checksummed 0x60-byte 3DS Mii store record and keeps
+    /// its console identity bytes for later edits and exports.
     pub fn from_store_data(bytes: &[u8]) -> Result<Self, String> {
         if bytes.len() != STORE_DATA_SIZE {
             return Err(format!("A 3DS .mii file must be exactly {STORE_DATA_SIZE:#X} bytes; got {:#X}.", bytes.len()));
@@ -414,8 +431,131 @@ impl Mii {
             mole_scale: ((mole >> 1) & 0x0F).min(8) as u8,
             mole_x: ((mole >> 5) & 0x1F).min(16) as u8,
             mole_y: ((mole >> 10) & 0x1F).min(30) as u8,
+            record_hex: Some(encode_record_hex(&bytes[..0x5C])),
         })
     }
+
+    /// True when this profile still uses the synthesized identity of this
+    /// virtual console rather than a real console record.
+    pub fn uses_virtual_console_identity(&self) -> bool {
+        let record = self.store_data();
+        record[0x04..0x0C] == CONSOLE_HASH.to_be_bytes()
+            && record[0x0C..0x10] == VIRTUAL_MII_ID.to_be_bytes()
+            && record[0x10..0x16] == MAC_ADDRESS
+    }
+}
+
+fn encode_record_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn decode_record_hex(hex: &str) -> Option<[u8; 0x5C]> {
+    if hex.len() != 0x5C * 2 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut record = [0u8; 0x5C];
+    for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+        let pair = std::str::from_utf8(pair).ok()?;
+        record[index] = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(record)
+}
+
+/// Parse and validate a shared-extdata CFL_DB.dat file and return the first
+/// saved Mii, which is the console's personal Mii. Azahar/Citra never read
+/// this real database, which is why their Mii selector showed only the
+/// default fallback Mii.
+pub fn personal_mii_from_database(database: &[u8]) -> Result<Mii, String> {
+    const MII_RECORDS_OFFSET: usize = 0x08;
+    const MII_RECORD_SIZE: usize = 0x5C;
+    const MII_RECORD_COUNT: usize = 100;
+    const MAIN_CHECKSUM_OFFSET: usize = 0xC81E;
+    const INVITATIONS_OFFSET: usize = 0xC820;
+    const INVITATIONS_CHECKSUM_OFFSET: usize = 0xE4BE;
+
+    if database.len() != DATABASE_SIZE {
+        return Err(format!(
+            "CFL_DB.dat must be exactly {DATABASE_SIZE:#X} bytes; got {:#X}",
+            database.len()
+        ));
+    }
+    if &database[..4] != b"CFOG" {
+        return Err("CFL_DB.dat does not have the CFOG header".to_owned());
+    }
+    if u32::from_le_bytes(database[4..8].try_into().unwrap()) != 0x100 {
+        return Err("CFL_DB.dat has an unsupported version".to_owned());
+    }
+    let expected_main = u16::from_le_bytes(
+        database[MAIN_CHECKSUM_OFFSET..MAIN_CHECKSUM_OFFSET + 2].try_into().unwrap()
+    );
+    if crc16(&database[..MAIN_CHECKSUM_OFFSET]) != expected_main {
+        return Err("CFL_DB.dat's main checksum is invalid or the file is damaged".to_owned());
+    }
+    if &database[INVITATIONS_OFFSET..INVITATIONS_OFFSET + 4] != b"CFRA" {
+        return Err("CFL_DB.dat does not have its CFRA invitations section".to_owned());
+    }
+    let expected_invitations = u16::from_le_bytes(
+        database[INVITATIONS_CHECKSUM_OFFSET..INVITATIONS_CHECKSUM_OFFSET + 2]
+            .try_into().unwrap()
+    );
+    if crc16(&database[INVITATIONS_OFFSET..INVITATIONS_CHECKSUM_OFFSET]) != expected_invitations {
+        return Err("CFL_DB.dat's invitations checksum is invalid or the file is damaged".to_owned());
+    }
+
+    for index in 0..MII_RECORD_COUNT {
+        let offset = MII_RECORDS_OFFSET + index * MII_RECORD_SIZE;
+        let record = &database[offset..offset + MII_RECORD_SIZE];
+        let mii_id = u32::from_be_bytes(record[0x0C..0x10].try_into().unwrap());
+        if mii_id == 0 || record[0] != 3 {
+            continue;
+        }
+        let mut store_data = [0u8; STORE_DATA_SIZE];
+        store_data[..MII_RECORD_SIZE].copy_from_slice(record);
+        let checksum = crc16(&store_data[..CHECKSUM]);
+        store_data[CHECKSUM..].copy_from_slice(&checksum.to_be_bytes());
+        return Mii::from_store_data(&store_data)
+            .map_err(|error| format!("CFL_DB.dat contains an invalid personal Mii: {error}"));
+    }
+    Err("CFL_DB.dat has no saved personal Mii".to_owned())
+}
+
+/// Path of the shared-extdata Mii database used by the emulated console.
+pub fn shared_mii_database_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("user/extdata/shared/00000000F000000B/CFL_DB.dat")
+}
+
+/// Read the console's personal Mii from this data directory's shared extdata.
+/// Also accepts an Azahar/Citra-style NAND layout under `nand/data`. Missing
+/// or invalid files return None so the settings Mii remains the fallback.
+pub fn load_personal_mii_from_shared_extdata(data_dir: &Path) -> Option<Mii> {
+    let mut candidates = vec![shared_mii_database_path(data_dir)];
+    for root in [data_dir.join("nand/data"), data_dir.join("user/nand/data")] {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let path = entry.path().join("extdata/00048000/f000000b/user/CFL_DB.dat");
+                if path.is_file() {
+                    candidates.push(path);
+                }
+            }
+        }
+    }
+    for path in candidates {
+        let database = match std::fs::read(&path) {
+            Ok(database) => database,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                log::warn!("Mii database {} could not be read: {error}", path.display());
+                continue;
+            }
+        };
+        match personal_mii_from_database(&database) {
+            Ok(mii) => return Some(mii),
+            Err(error) => {
+                log::warn!("Mii database {} is not usable: {error}", path.display());
+            }
+        }
+    }
+    None
 }
 
 fn get_name(bytes: &[u8]) -> Result<String, String> {
@@ -546,7 +686,11 @@ mod tests {
         };
         let bytes = original.store_data();
         let imported = Mii::from_store_data(&bytes).unwrap();
-        assert_eq!(imported, original);
+        assert_eq!(imported.name, original.name);
+        assert_eq!(imported.author, original.author);
+        assert_eq!(imported.eye_style, original.eye_style);
+        assert_eq!(imported.mole_y, original.mole_y);
+        assert!(imported.record_hex.is_some());
         assert_eq!(imported.store_data(), bytes);
 
         let mut damaged = bytes;
@@ -620,6 +764,81 @@ mod tests {
             u16::from_le_bytes(database[INVITATIONS_CHECKSUM..INVITATIONS_CHECKSUM + 2].try_into().unwrap()),
             crc16(&database[INVITATIONS..INVITATIONS_CHECKSUM])
         );
+    }
+
+    #[test]
+    fn imported_mii_keeps_console_identity_when_its_appearance_is_edited() {
+        let mut bytes = Mii::default().store_data();
+        bytes[0x01] = 0x03;
+        bytes[0x02] = 0x21;
+        bytes[0x03] = 0x30;
+        bytes[0x04..0x0C].copy_from_slice(&0x1122_3344_5566_7788u64.to_be_bytes());
+        bytes[0x0C..0x10].copy_from_slice(&0xABCD_EF01u32.to_be_bytes());
+        bytes[0x10..0x16].copy_from_slice(&[0x18, 0x2A, 0x7B, 0x44, 0x55, 0x66]);
+        let checksum = crc16(&bytes[..CHECKSUM]);
+        bytes[CHECKSUM..].copy_from_slice(&checksum.to_be_bytes());
+
+        let mut mii = Mii::from_store_data(&bytes).unwrap();
+        assert!(!mii.uses_virtual_console_identity());
+        assert_eq!(mii.store_data(), bytes);
+        mii.name = "NewName".into();
+        mii.hair_style = 12;
+        let edited = mii.store_data();
+        assert_eq!(&edited[..0x18], &bytes[..0x18]);
+        assert_ne!(edited, bytes);
+        assert_eq!(Mii::from_store_data(&edited).unwrap().name, "NewName");
+    }
+
+    #[test]
+    fn personal_mii_database_parsing_returns_first_saved_mii_and_validates_file() {
+        let profile = Mii {
+            name: "ConsoleMii".into(),
+            author: "Player".into(),
+            hair_style: 45,
+            favorite: true,
+            ..Mii::default()
+        };
+        let mut database = profile.database_data();
+        let parsed = personal_mii_from_database(&database).unwrap();
+        assert_eq!(parsed.name, "ConsoleMii");
+        assert_eq!(parsed.author, "Player");
+        assert_eq!(parsed.hair_style, 45);
+        assert_eq!(parsed.store_data()[..0x5C], profile.store_data()[..0x5C]);
+        assert_eq!(
+            u16::from_le_bytes(database[0xC81E..0xC820].try_into().unwrap()),
+            crc16(&database[..0xC81E])
+        );
+
+        let mut damaged = database.clone();
+        damaged[0x08 + 0x35] ^= 0x40;
+        assert!(personal_mii_from_database(&damaged).unwrap_err().contains("checksum"));
+
+        // A blank but structurally valid database has no personal Mii.
+        database[0x08 + 0x0C..0x08 + 0x10].fill(0);
+        let checksum = crc16(&database[..0xC81E]);
+        database[0xC81E..0xC820].copy_from_slice(&checksum.to_le_bytes());
+        assert!(personal_mii_from_database(&database).unwrap_err().contains("no saved personal Mii"));
+        assert!(personal_mii_from_database(&database[..0x100]).is_err());
+    }
+
+    #[test]
+    fn shared_extdata_and_azahar_layouts_load_the_personal_mii() {
+        let root = std::env::temp_dir().join(format!("zakuro-mii-load-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profile = Mii { name: "ConsoleMii".into(), ..Mii::default() };
+        let database = profile.database_data();
+
+        let shared = shared_mii_database_path(&root);
+        std::fs::create_dir_all(shared.parent().unwrap()).unwrap();
+        std::fs::write(&shared, &database).unwrap();
+        assert_eq!(load_personal_mii_from_shared_extdata(&root).unwrap().name, "ConsoleMii");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        let azahar = root.join("nand/data/00000000000000000000000000000000/extdata/00048000/f000000b/user/CFL_DB.dat");
+        std::fs::create_dir_all(azahar.parent().unwrap()).unwrap();
+        std::fs::write(&azahar, &database).unwrap();
+        assert_eq!(load_personal_mii_from_shared_extdata(&root).unwrap().name, "ConsoleMii");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

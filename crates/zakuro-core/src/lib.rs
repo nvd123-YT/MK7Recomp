@@ -66,7 +66,7 @@ pub struct Config {
     pub region: u8,
     /// hostnames are routed to Pretendo when selected; this does not imply that all game online services are implemented.
     pub network_provider: NetworkProvider,
-    /// explicitly opt in to sending imported FRD credentials to Pretendo's UID-HMAC repair endpoint.
+    /// repair an existing imported Friends account through Pretendo's UID-HMAC endpoint before login.
     pub auto_repair_uidhmac: bool,
     pub language: u8,
     pub slider_3d: f32,

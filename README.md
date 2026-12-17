@@ -21,7 +21,7 @@ The application expects a legally obtained, decrypted dump of the game. It does 
 
 ## One-NAND online setup and native network development
 
-The desktop importer now contains a local extraction path for a single `NAND.zip`: one NAND image, its embedded/attached `essential.exefs`, and the matching same-console `nand.fat16.xorpad`. It extracts the signed device data, the Friends FPAC/FPMD records, and the console's shared Mii component resource (`CFL_Res.dat` from title `0004009B/00010202`) into the local locations used by FRD and Mii rendering. A plain NAND image without the matching pad is only a partial identity import. Automatic Boot9-key decryption from a bare NAND image is not implemented; the Mii extraction path still needs validation against a real console dump. The Wi-Fi MAC is stored outside ordinary NAND files, so the importer currently creates a stable virtual adapter address; Pretendo acceptance of that value has not been confirmed. The signed friend-code seed and serial are never changed.
+The desktop importer now contains a local extraction path for a single `NAND.zip`: one NAND image, its embedded/attached `essential.exefs`, and the matching same-console `nand.fat16.xorpad`. It extracts the signed device data, the Friends FPAC/FPMD records, the console's shared Mii component resource (`CFL_Res.dat` from title `0004009B/00010202`), and the personal Mii database (`CFL_DB.dat` from shared extdata `f000000b`) into the local locations used by FRD and Mii rendering. A ZIP or raw NAND can also supply `CFL_DB.dat` directly (or beside the NAND) without the XORpad. A plain NAND image without the matching pad is only a partial identity import. Automatic Boot9-key decryption from a bare NAND image is not implemented; real-console Mii rendering and the live Pretendo path still need validation on real hardware. The Wi-Fi MAC is stored outside ordinary NAND files, so the importer currently creates a stable virtual adapter address; Pretendo acceptance of that value has not been confirmed. The signed friend-code seed and serial are never changed.
 
 Separately, the optional MK7Recomp Network service is planned to provide native account-only matchmaking without requiring Pretendo credentials. Initial per-install identity storage is implemented, but the independent account/NEX/matchmaking service and full two-client race path are not yet available. See [the network architecture and milestone tracker](docs/mk7recomp-network.md).
 
@@ -128,8 +128,17 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.5 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.6 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.6 changes
+
+- Imports the console's real personal Mii from shared-extdata `CFL_DB.dat` during NAND import (CTRNAND, a bundled `CFL_DB.dat` in the ZIP, a sibling file, or an Azahar-style NAND layout). The CFOG header, version, record checksums and invitations checksum are validated before use. This fixes the Mii issue where the selector and FRD only used a synthesized fallback Mii; Azahar/Citra's selector reads `CFL_DB.dat` but its default frontend still returned the standard fallback Mii.
+- Loads the imported personal Mii into the Mii selector and FRD `GetMyMii`; FRD `GetMyScreenName` now returns the personal Mii's name. Preserves the real console identity bytes (flags, system ID, Mii ID and MAC) when the Mii is edited, randomized or exported. A virtual-console or blank Mii database is replaced by the imported one; an existing real saved Mii database is kept.
+- Replaces the external `curl` helper for UID-HMAC repair and all remaining `http:C` requests with in-process Rustls HTTPS. No host `curl` executable is needed for Pretendo or guest HTTP.
+- Automatically repairs Pretendo's legacy UID-HMAC response code 153 once, with a backup of the original Friends account, and retries NASC LOGIN/SVCLOC. UID-HMAC repair is on by default for new installs and RecompLauncher configurations; the online settings text now matches clean-NAND registration and existing-account behavior.
+- Updates the network documentation and milestone list with the remaining unfinished Pretendo items (live NASC/NEX validation, friend-list/invitation service, unsupported SOC commands, AC reachability probe, Boot9 auto-decrypt, independent LocalFriendCodeSeed signature check, virtual MAC acceptance, and the MK7Recomp Network backend).
+- Bumps the Rust workspace to version 1.2.6.
+
 ## Version 1.2.5 changes
 
 - Extracts the console's shared Mii component resource (`CFL_Res.dat`) from title `0004009B/00010202` during NAND import, and accepts user-dumped decrypted `.app`/`.app.romfs` archives in `sysdata` or the Azahar NAND layout. This supplies the console's own Mii geometry and textures instead of relying only on the bundled fallback.
@@ -221,8 +230,9 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 
 - Open **Settings → Mii Profile → Edit Mii** to create the console's Mii without importing a NAND.
 - Customize identity, gender, birthday, shirt color, height/build, face, hairstyle, eyes, eyebrows, nose, mouth, facial hair, glasses and mole. The profile is saved in `settings.toml`.
-- Import/export checksummed 0x60-byte `.mii` records. Damaged or unsupported records are rejected before replacing the current profile.
+- Import/export checksummed 0x60-byte `.mii` records. Damaged or unsupported records are rejected before replacing the current profile. Imported records keep their real console identity bytes when edited or exported.
 - Mario Kart 7 receives the Mii through the 3DS Mii selector applet and FRD `GetMyMii`. Changes apply on the next Mii request without restarting the game.
+- Importing a NAND backup extracts the console's personal Mii from shared-extdata `CFL_DB.dat` and loads it into the Mii editor, selector and FRD. A `CFL_DB.dat` in the ZIP, beside the NAND, or in an Azahar-style `nand/data` layout is also accepted. The real database is validated before installation, and an existing real saved Mii database is never overwritten.
 - The user's own extracted `sysdata/CFL_Res.dat`, or a decrypted Mii `.app`/`.app.romfs` archive, takes priority; importing a NAND with the matching XORpad extracts `CFL_Res.dat` automatically. Otherwise the runtime uses the attributed open-source component archive bundled with this PR.
 
 ## Attribution and legal notes
