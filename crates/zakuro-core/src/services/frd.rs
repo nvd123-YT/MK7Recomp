@@ -330,7 +330,9 @@ struct NascDeviceConfig {
     serial_number: String,
     #[serde(default = "default_fpd_version")]
     fpd_version: u16,
-    /// The raw 17-byte cartridge ROM ID, represented as 34 hex digits.
+    /// Optional raw 17-byte cartridge ROM ID, represented as 34 hex digits.
+    /// Pretendo's current NASC validator ignores this field, so cartridge
+    /// logins omit it unless the user explicitly supplies a valid value.
     #[serde(default)]
     romid_hex: Option<String>,
 }
@@ -970,6 +972,17 @@ fn start_friend_account_registration(
     Ok(PendingNasc { receiver: receive, event })
 }
 
+fn optional_cartridge_romid(value: Option<&str>) -> Result<Option<Vec<u8>>, String> {
+    let Some(hex) = value else { return Ok(None) };
+    if hex.is_empty() {
+        return Ok(None);
+    }
+    let bytes = decode_hex_bytes(hex)
+        .filter(|bytes| bytes.len() == 17)
+        .ok_or_else(|| "romid_hex must contain exactly 34 hexadecimal digits (17 bytes) when provided".to_owned())?;
+    Ok(Some(bytes))
+}
+
 fn make_nasc_job(
     system: &System,
     account: &FriendAccount,
@@ -982,12 +995,7 @@ fn make_nasc_job(
 ) -> Result<NascJob, String> {
     let title = system.title.as_ref().ok_or_else(|| "no game title is loaded for NASC".to_owned())?;
     let romid = if title.media_type == 2 {
-        let hex = device.romid_hex.as_deref().filter(|value| !value.is_empty())
-            .ok_or_else(|| "this cartridge image needs its 17-byte ROM ID as 34 hex digits in sysdata/nasc.json".to_owned())?;
-        let bytes = decode_hex_bytes(hex)
-            .filter(|bytes| bytes.len() == 17)
-            .ok_or_else(|| "romid_hex must contain exactly 34 hexadecimal digits (17 bytes)".to_owned())?;
-        Some(bytes)
+        optional_cartridge_romid(device.romid_hex.as_deref())?
     } else {
         None
     };
@@ -2167,6 +2175,78 @@ mod tests {
         let bytes = decode_hex_bytes(hex).unwrap();
         assert_eq!(bytes.len(), 17);
         assert_eq!(nasc_base64_encode(&bytes), "KJJ3Tnsrdw0qZH0UZQX-VDg*");
+    }
+
+    #[test]
+    fn optional_romid_accepts_absent_or_valid_and_rejects_malformed() {
+        assert_eq!(optional_cartridge_romid(None).unwrap(), None);
+        assert_eq!(optional_cartridge_romid(Some("")).unwrap(), None);
+        let bytes = optional_cartridge_romid(Some("2892774E7B2B770D2A647D146505FF5438"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(bytes.len(), 17);
+        assert!(optional_cartridge_romid(Some("1234")).is_err());
+    }
+
+    #[test]
+    fn cartridge_nasc_login_omits_romid_when_nasc_json_has_no_romid() {
+        use zakuro_fs::testing::{ncch, write};
+
+        const PROGRAM_ID: u64 = 0x0004_0000_0003_0700;
+        let content = ncch(PROGRAM_ID, Some(&[0xE3, 0x20, 0x00, 0x00, 0x1E, 0xFF, 0x2F, 0xE1]), &[]);
+        let mut image = vec![0u8; 0x200];
+        image[0x100..0x104].copy_from_slice(b"NCSD");
+        image[0x104..0x108].copy_from_slice(
+            &(((0x200 + content.len()) / 0x200) as u32).to_le_bytes(),
+        );
+        image[0x120..0x124].copy_from_slice(&1u32.to_le_bytes());
+        image[0x124..0x128].copy_from_slice(
+            &(content.len() as u32).div_ceil(0x200).to_le_bytes(),
+        );
+        image.extend_from_slice(&content);
+        let path = write("frd-cartridge-nasc", "game.3ds", &image);
+        let title = zakuro_fs::Title::load(&path).unwrap();
+        assert_eq!(title.media_type, 2);
+
+        let (mut system, _) = crate::services::tests::system_with_thread();
+        system.title = Some(title);
+        let account = parse_friend_account(&account_bytes()).unwrap();
+        let certificate = [0x5A; 0x110];
+        let device = |romid_hex: Option<&str>| NascDeviceConfig {
+            mac_address: "18:2A:7B:11:22:33".to_owned(),
+            bssid: "18:2A:7B:11:22:33".to_owned(),
+            apinfo: "01:0000000000".to_owned(),
+            device_name: "MK7 Recomp".to_owned(),
+            serial_number: "CTR1234567".to_owned(),
+            fpd_version: 0x0010,
+            romid_hex: romid_hex.map(str::to_owned),
+        };
+
+        let job = make_nasc_job(
+            &system, &account, &device(None), &certificate, "LOGIN", 0, 0, &[],
+        ).unwrap();
+        let fields = parse_nasc_form(&job.body).unwrap();
+        assert_eq!(fields.get("mediatype").map(String::as_str), Some("2"));
+        assert!(!job.body.split('&').any(|field| field.starts_with("romid=")));
+
+        let romid_hex = "2892774E7B2B770D2A647D146505FF5438";
+        let job = make_nasc_job(
+            &system, &account, &device(Some(romid_hex)), &certificate, "LOGIN", 0, 0, &[],
+        ).unwrap();
+        let encoded = job.body.split('&')
+            .find_map(|field| field.strip_prefix("romid="))
+            .unwrap();
+        let encoded = String::from_utf8(percent_decode(encoded).unwrap()).unwrap();
+        assert_eq!(
+            nasc_base64_decode(&encoded).unwrap(),
+            decode_hex_bytes(romid_hex).unwrap()
+        );
+        assert!(make_nasc_job(
+            &system, &account, &device(Some("1234")), &certificate, "LOGIN", 0, 0, &[],
+        ).is_err());
+
+        drop(system);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

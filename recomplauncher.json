@@ -34,7 +34,7 @@
     ],
     "label": "Recompiling Mario Kart 7's code on your PC",
     "done": [
-      "{data}/prepared-1.2.4"
+      "{data}/prepared-1.2.5"
     ]
   },
   "config": [
@@ -262,13 +262,13 @@
     {
       "id": "open_online_data",
       "label": "Legacy: Open extracted Pretendo device data",
-      "help": "Fallback for the previous manual workflow only. The new Import NAND action in the game UI extracts the signed seed and serial from a raw NAND.bin or NAND.zip with embedded GodMode9 essential.exefs and generates nasc.json locally. The importer does not yet decrypt Friends account saves.",
+      "help": "Fallback for the previous manual workflow only. The Import NAND action in the game UI extracts the signed seed and serial from a raw NAND.bin or NAND.zip with embedded GodMode9 essential.exefs and generates nasc.json locally. With the matching nand.fat16.xorpad in the same ZIP, it also decrypts and imports the Friends account and Mii component resource.",
       "open": "online_data"
     },
     {
       "id": "open_friends_account",
       "label": "Legacy: Open extracted Pretendo Friends data",
-      "help": "Fallback for the previous manual workflow only. The NAND-only importer still needs CTRNAND/DISA extraction to populate the Friends account and mydata records automatically.",
+      "help": "Fallback for the previous manual workflow only. Include the matching nand.fat16.xorpad in NAND.zip so Import NAND can populate the Friends account, mydata records, and Mii component resource automatically.",
       "open": "friends_account"
     },
     {

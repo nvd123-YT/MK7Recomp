@@ -1,6 +1,9 @@
 //! stand-ins for the console's shared data archives.
 
+use std::path::{Path, PathBuf};
+
 use zakuro_fs::romfs_build::{self, BuildFile};
+use zakuro_fs::{NcchHeader, RomFs};
 
 /// regions the country archive is partitioned by, as their directory names.
 const REGIONS: [&str; 6] = ["CN", "EU", "JP", "KR", "TW", "US"];
@@ -78,6 +81,22 @@ const MII_RESOURCE_PATHS: &[&str] = &[
     "CFL_Res.dat",
     "CFL_Res.data",
 ];
+
+/// decrypted Mii component archives accepted directly from the user. Both
+/// Azahar/Citra `.app.romfs` overrides and native `00000000.app` NCCH files
+/// are supported.
+const MII_ARCHIVE_PATHS: &[&str] = &[
+    "sysdata/mii.app",
+    "sysdata/mii.app.romfs",
+    "sysdata/CFL_Res.app",
+    "sysdata/CFL_Res.app.romfs",
+    "sysdata/00000000.app",
+    "sysdata/00000000.app.romfs",
+    "nand/00000000000000000000000000000000/title/0004009b/00010202/content/00000000.app",
+    "nand/00000000000000000000000000000000/title/0004009b/00010202/content/00000000.app.romfs",
+    "user/nand/00000000000000000000000000000000/title/0004009b/00010202/content/00000000.app",
+    "user/nand/00000000000000000000000000000000/title/0004009b/00010202/content/00000000.app.romfs",
+];
 const MIN_CFL_RES_SIZE: usize = 0x1000;
 
 /// Open-source replacement RomFS used by Azahar/Citra when the console's
@@ -86,14 +105,92 @@ const MIN_CFL_RES_SIZE: usize = 0x1000;
 const MII_FALLBACK_ROMFS: &[u8] =
     include_bytes!("../../../../assets/mii/mii.app.romfs");
 
-/// serves the Mii component archive. A user's own extracted CFL_Res.dat
-/// always takes priority; otherwise the bundled open-source archive ensures
-/// Miis still have drawable heads without a NAND/system-title installation.
-pub fn mii_data(data_dir: Option<&std::path::Path>) -> Vec<u8> {
-    let dumped = MII_RESOURCE_PATHS
+fn mii_candidate_paths(data_dir: Option<&Path>, relative: &[&str]) -> Vec<PathBuf> {
+    relative
         .iter()
-        .map(std::path::PathBuf::from)
-        .chain(MII_RESOURCE_PATHS.iter().filter_map(|path| Some(data_dir?.join(path))))
+        .map(PathBuf::from)
+        .chain(relative.iter().filter_map(|path| Some(data_dir?.join(path))))
+        .collect()
+}
+
+fn cfl_resource_from_romfs(image: &[u8], romfs: &RomFs) -> Result<Option<Vec<u8>>, String> {
+    for name in ["CFL_Res.dat", "CFL_Res.data"] {
+        let Ok(entry) = romfs.lookup(name) else { continue };
+        let start = usize::try_from(romfs.file_data_offset(&entry))
+            .map_err(|_| format!("the RomFS offset of {name} is too large"))?;
+        let size = usize::try_from(entry.data_size)
+            .map_err(|_| format!("the RomFS size of {name} is too large"))?;
+        let end = start
+            .checked_add(size)
+            .ok_or_else(|| format!("the RomFS range of {name} overflows"))?;
+        let bytes = image
+            .get(start..end)
+            .ok_or_else(|| format!("{name} extends beyond its RomFS image"))?;
+        if bytes.len() < MIN_CFL_RES_SIZE {
+            return Err(format!(
+                "the Mii resource {name} is incomplete ({} bytes, expected at least {MIN_CFL_RES_SIZE})",
+                bytes.len()
+            ));
+        }
+        return Ok(Some(bytes.to_vec()));
+    }
+    Ok(None)
+}
+
+/// Extracts `CFL_Res.dat` from a decrypted Mii title NCCH (`00000000.app`),
+/// a full IVFC RomFS image, or a level-3 `.app.romfs` override archive.
+pub fn extract_mii_resource(archive: &[u8]) -> Result<Vec<u8>, String> {
+    if NcchHeader::detect(archive) {
+        let ncch = NcchHeader::parse(archive)
+            .map_err(|error| format!("invalid Mii NCCH header: {error}"))?;
+        if !ncch.is_decrypted() && ncch.crypto_method() != 0 {
+            return Err(format!(
+                "the Mii NCCH is encrypted (crypto method 0x{:02X}); dump it decrypted",
+                ncch.crypto_method()
+            ));
+        }
+        if !ncch.has_romfs() {
+            return Err("the Mii NCCH has no RomFS partition".to_owned());
+        }
+        let romfs_end = ncch.romfs_offset
+            .checked_add(ncch.romfs_size)
+            .ok_or_else(|| "the Mii NCCH RomFS range overflows".to_owned())?;
+        if romfs_end > archive.len() as u64 {
+            return Err("the Mii NCCH RomFS extends beyond the file".to_owned());
+        }
+        let romfs = RomFs::parse(archive, ncch.romfs_offset)
+            .map_err(|error| format!("could not parse the Mii NCCH RomFS: {error}"))?;
+        return cfl_resource_from_romfs(archive, &romfs)?
+            .ok_or_else(|| "the Mii NCCH RomFS has no CFL_Res.dat or CFL_Res.data".to_owned());
+    }
+
+    let mut errors = Vec::new();
+    match RomFs::parse_level3(archive, 0) {
+        Ok(romfs) => match cfl_resource_from_romfs(archive, &romfs) {
+            Ok(Some(resource)) => return Ok(resource),
+            Ok(None) => errors.push("level-3 RomFS has no CFL_Res.dat or CFL_Res.data".to_owned()),
+            Err(error) => return Err(error),
+        },
+        Err(error) => errors.push(format!("not a level-3 RomFS: {error}")),
+    }
+    match RomFs::parse(archive, 0) {
+        Ok(romfs) => match cfl_resource_from_romfs(archive, &romfs) {
+            Ok(Some(resource)) => return Ok(resource),
+            Ok(None) => errors.push("IVFC RomFS has no CFL_Res.dat or CFL_Res.data".to_owned()),
+            Err(error) => return Err(error),
+        },
+        Err(error) => errors.push(format!("not an IVFC RomFS: {error}")),
+    }
+    Err(format!("not a usable Mii archive ({})", errors.join("; ")))
+}
+
+/// serves the Mii component archive. A user's own extracted CFL_Res.dat or
+/// decrypted `.app`/`.app.romfs` takes priority; otherwise the bundled
+/// open-source archive ensures Miis still have drawable heads without a
+/// NAND/system-title installation.
+pub fn mii_data(data_dir: Option<&std::path::Path>) -> Vec<u8> {
+    let dumped = mii_candidate_paths(data_dir, MII_RESOURCE_PATHS)
+        .into_iter()
         .find_map(|path| match std::fs::read(&path) {
             Ok(data) if data.len() >= MIN_CFL_RES_SIZE => Some(data),
             Ok(data) if !data.is_empty() => {
@@ -105,6 +202,34 @@ pub fn mii_data(data_dir: Option<&std::path::Path>) -> Vec<u8> {
                 None
             }
             _ => None,
+        })
+        .or_else(|| {
+            mii_candidate_paths(data_dir, MII_ARCHIVE_PATHS)
+                .into_iter()
+                .find_map(|path| {
+                    let bytes = match std::fs::read(&path) {
+                        Ok(bytes) if !bytes.is_empty() => bytes,
+                        Ok(_) => {
+                            log::warn!("ignoring empty Mii archive at {}", path.display());
+                            return None;
+                        }
+                        Err(_) => return None,
+                    };
+                    match extract_mii_resource(&bytes) {
+                        Ok(resource) => {
+                            log::info!(
+                                "using the user's Mii archive at {} ({} KiB CFL_Res)",
+                                path.display(),
+                                resource.len() / 1024
+                            );
+                            Some(resource)
+                        }
+                        Err(error) => {
+                            log::warn!("ignoring unusable Mii archive at {}: {error}", path.display());
+                            None
+                        }
+                    }
+                })
         });
 
     match dumped {
@@ -318,6 +443,65 @@ mod tests {
         let entry = romfs.lookup("CFL_Res.dat").expect("the fallback resource should exist");
         assert!(entry.data_size as usize > MIN_CFL_RES_SIZE);
 
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn extracts_cfl_res_from_ncch_and_romfs_archives() {
+        let resource: Vec<u8> = (0..0x2000u32).map(|i| ((i * 13) % 251) as u8).collect();
+        let app = zakuro_fs::testing::ncch(
+            0x0004_009B_0001_0202,
+            None,
+            &[("CFL_Res.dat", &resource)],
+        );
+        assert_eq!(extract_mii_resource(&app).unwrap(), resource);
+
+        let level3 = romfs_build::build(&[BuildFile {
+            path: "CFL_Res.dat".into(),
+            data: resource.clone(),
+        }]);
+        assert_eq!(extract_mii_resource(&level3).unwrap(), resource);
+
+        let mut full_ivfc = vec![0u8; 0x60];
+        full_ivfc[..4].copy_from_slice(b"IVFC");
+        full_ivfc[4..8].copy_from_slice(&0x0001_0000u32.to_le_bytes());
+        full_ivfc[0x4C] = 4;
+        full_ivfc.extend_from_slice(&level3);
+        assert_eq!(extract_mii_resource(&full_ivfc).unwrap(), resource);
+    }
+
+    #[test]
+    fn mii_data_uses_a_user_ncch_archive_and_rejects_an_encrypted_archive() {
+        let dir = std::env::temp_dir().join(format!("zakuro-mii-archive-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let resource: Vec<u8> = (0..0x2000u32).map(|i| ((i * 17) % 253) as u8).collect();
+        let app = zakuro_fs::testing::ncch(
+            0x0004_009B_0001_0202,
+            None,
+            &[("CFL_Res.dat", &resource)],
+        );
+        let archive_path = dir.join(
+            "nand/00000000000000000000000000000000/title/0004009b/00010202/content/00000000.app",
+        );
+        std::fs::create_dir_all(archive_path.parent().unwrap()).unwrap();
+        std::fs::write(&archive_path, &app).unwrap();
+
+        let image = mii_data(Some(&dir));
+        let romfs = RomFs::parse_level3(&image, 0).expect("the extracted archive should parse");
+        let entry = romfs.lookup("CFL_Res.dat").expect("CFL_Res.dat should exist");
+        let start = romfs.file_data_offset(&entry) as usize;
+        assert_eq!(&image[start..start + entry.data_size as usize], resource.as_slice());
+
+        std::fs::remove_file(&archive_path).unwrap();
+        std::fs::create_dir_all(dir.join("sysdata")).unwrap();
+        let mut encrypted = app;
+        encrypted[0x18B] = 1;
+        encrypted[0x18F] = 0;
+        std::fs::write(dir.join("sysdata/mii.app"), &encrypted).unwrap();
+        assert_eq!(
+            mii_data(Some(&dir)).as_slice(),
+            include_bytes!("../../../../assets/mii/mii.app.romfs")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

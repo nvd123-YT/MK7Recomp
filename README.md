@@ -21,7 +21,7 @@ The application expects a legally obtained, decrypted dump of the game. It does 
 
 ## One-NAND online setup and native network development
 
-The desktop importer now contains a local extraction path for a single `NAND.zip`: one NAND image, its embedded/attached `essential.exefs`, and the matching same-console `nand.fat16.xorpad`. It extracts the signed device data and the Friends FPAC/FPMD records into the locations consumed by FRD. A plain NAND image without the matching pad is only a partial identity import. Automatic Boot9-key decryption from a bare NAND image is not implemented, and the new extraction path still needs CI and real-device validation. The Wi-Fi MAC is stored outside ordinary NAND files, so the importer currently creates a stable virtual adapter address; Pretendo acceptance of that value has not been confirmed. The signed friend-code seed and serial are never changed.
+The desktop importer now contains a local extraction path for a single `NAND.zip`: one NAND image, its embedded/attached `essential.exefs`, and the matching same-console `nand.fat16.xorpad`. It extracts the signed device data, the Friends FPAC/FPMD records, and the console's shared Mii component resource (`CFL_Res.dat` from title `0004009B/00010202`) into the local locations used by FRD and Mii rendering. A plain NAND image without the matching pad is only a partial identity import. Automatic Boot9-key decryption from a bare NAND image is not implemented; the Mii extraction path still needs validation against a real console dump. The Wi-Fi MAC is stored outside ordinary NAND files, so the importer currently creates a stable virtual adapter address; Pretendo acceptance of that value has not been confirmed. The signed friend-code seed and serial are never changed.
 
 Separately, the optional MK7Recomp Network service is planned to provide native account-only matchmaking without requiring Pretendo credentials. Initial per-install identity storage is implemented, but the independent account/NEX/matchmaking service and full two-client race path are not yet available. See [the network architecture and milestone tracker](docs/mk7recomp-network.md).
 
@@ -128,8 +128,15 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.4 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.5 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.5 changes
+
+- Extracts the console's shared Mii component resource (`CFL_Res.dat`) from title `0004009B/00010202` during NAND import, and accepts user-dumped decrypted `.app`/`.app.romfs` archives in `sysdata` or the Azahar NAND layout. This supplies the console's own Mii geometry and textures instead of relying only on the bundled fallback.
+- Stops requiring `romid_hex` for cartridge NASC LOGIN/SVCLOC requests. The optional 17-byte cartridge ROM ID is validated and sent only when explicitly configured, matching Pretendo's current NASC handling.
+- Updates the RecompLauncher legacy help text to match automatic Friends-save and Mii extraction, and separates `romid_hex` from the required example configuration.
+- Bumps the Rust workspace to version 1.2.5.
+
 ## Version 1.2.4 changes
 
 - Fixes Mario Kart 7 cup achievement detection by resolving the active SystemSaveData through the researched GameScene → SystemEngine → SaveDataManager object chain instead of a stale hard-coded save pointer.
@@ -216,7 +223,7 @@ For a normal user, the prebuilt packages on the Releases page are the easiest op
 - Customize identity, gender, birthday, shirt color, height/build, face, hairstyle, eyes, eyebrows, nose, mouth, facial hair, glasses and mole. The profile is saved in `settings.toml`.
 - Import/export checksummed 0x60-byte `.mii` records. Damaged or unsupported records are rejected before replacing the current profile.
 - Mario Kart 7 receives the Mii through the 3DS Mii selector applet and FRD `GetMyMii`. Changes apply on the next Mii request without restarting the game.
-- The user's own extracted `sysdata/CFL_Res.dat` takes priority; otherwise the runtime uses the attributed open-source component archive bundled with this PR.
+- The user's own extracted `sysdata/CFL_Res.dat`, or a decrypted Mii `.app`/`.app.romfs` archive, takes priority; importing a NAND with the matching XORpad extracts `CFL_Res.dat` automatically. Otherwise the runtime uses the attributed open-source component archive bundled with this PR.
 
 ## Attribution and legal notes
 

@@ -347,7 +347,7 @@ impl<R: Read + Seek> Fat16<R> {
 
     fn read_file(&mut self, entry: FatEntry) -> Result<Vec<u8>, String> {
         if entry.size as u64 > MAX_SYSTEM_SAVE_BYTES {
-            return Err("the Friends system-save file is larger than the supported limit".to_owned());
+            return Err("the FAT16 file is larger than the supported 64 MiB limit".to_owned());
         }
         if entry.size == 0 {
             return Ok(Vec::new());
@@ -414,6 +414,43 @@ pub fn extract_friends_disa<R: Read + Seek>(image: R) -> Result<Vec<u8>, String>
     let bytes = fat.read_file(save_file)?;
     if bytes.len() < 0x200 || &bytes[0x100..0x104] != b"DISA" {
         return Err("the Friends system-save file is not a valid DISA archive".to_owned());
+    }
+    Ok(bytes)
+}
+
+/// Locate and extract the shared Mii component NCCH at
+/// /title/0004009b/00010202/content/00000000.app. The FAT16 volume is the
+/// decrypted CTRNAND image already used for Friends-save extraction.
+pub fn extract_mii_archive<R: Read + Seek>(image: R) -> Result<Vec<u8>, String> {
+    let mut fat = Fat16::new(image)?;
+    let root = fat.root_entries()?;
+    let title = root.into_iter()
+        .find(|entry| entry.attributes & 0x10 != 0 && short_name_matches(&entry.name, "title"))
+        .ok_or_else(|| "CTRNAND has no /title directory".to_owned())?;
+
+    let mut parent = title.first_cluster;
+    let mut path = String::from("/title");
+    for name in ["0004009b", "00010202", "content"] {
+        path.push('/');
+        path.push_str(name);
+        let next = fat.directory_entries(parent)?
+            .into_iter()
+            .find(|entry| {
+                entry.attributes & 0x10 != 0 && short_name_matches(&entry.name, name)
+            })
+            .ok_or_else(|| format!("CTRNAND has no {path} directory"))?;
+        parent = next.first_cluster;
+    }
+
+    let archive = fat.directory_entries(parent)?
+        .into_iter()
+        .find(|entry| {
+            entry.attributes & 0x10 == 0 && short_name_matches(&entry.name, "00000000.app")
+        })
+        .ok_or_else(|| format!("CTRNAND has no {path}/00000000.app archive"))?;
+    let bytes = fat.read_file(archive)?;
+    if bytes.len() <= 0x104 || &bytes[0x100..0x104] != b"NCCH" {
+        return Err("the shared Mii title 00000000.app is not an NCCH archive".to_owned());
     }
     Ok(bytes)
 }
@@ -505,7 +542,7 @@ mod tests {
 
         // Mark all directory and file clusters end-of-chain in both FATs.
         for fat_start in [SECTOR, 33 * SECTOR] {
-            for cluster in 2u16..=6 {
+            for cluster in 2u16..=11 {
                 let offset = fat_start + cluster as usize * 2;
                 image[offset..offset + 2].copy_from_slice(&0xFFFFu16.to_le_bytes());
             }
@@ -513,6 +550,8 @@ mod tests {
 
         image[ROOT_START..ROOT_START + 32]
             .copy_from_slice(&directory_entry("DATA", "", 0x10, 2, 0));
+        image[ROOT_START + 32..ROOT_START + 64]
+            .copy_from_slice(&directory_entry("TITLE", "", 0x10, 7, 0));
         image[DATA_START..DATA_START + 32]
             .copy_from_slice(&directory_entry(".", "", 0x10, 2, 0));
         image[DATA_START + 32..DATA_START + 64]
@@ -528,6 +567,18 @@ mod tests {
         image[DATA_START + 4 * SECTOR + 0x100..DATA_START + 4 * SECTOR + 0x104]
             .copy_from_slice(b"DISA");
 
+        // Shared Mii component title /title/0004009b/00010202/content/00000000.app.
+        image[DATA_START + 5 * SECTOR..DATA_START + 5 * SECTOR + 32]
+            .copy_from_slice(&directory_entry("0004009B", "", 0x10, 8, 0));
+        image[DATA_START + 6 * SECTOR..DATA_START + 6 * SECTOR + 32]
+            .copy_from_slice(&directory_entry("00010202", "", 0x10, 9, 0));
+        image[DATA_START + 7 * SECTOR..DATA_START + 7 * SECTOR + 32]
+            .copy_from_slice(&directory_entry("CONTENT", "", 0x10, 10, 0));
+        image[DATA_START + 8 * SECTOR..DATA_START + 8 * SECTOR + 32]
+            .copy_from_slice(&directory_entry("00000000", "APP", 0x20, 11, 0x200));
+        image[DATA_START + 9 * SECTOR + 0x100..DATA_START + 9 * SECTOR + 0x104]
+            .copy_from_slice(b"NCCH");
+
         image
     }
 
@@ -535,6 +586,13 @@ mod tests {
     fn finds_friends_disa_without_hard_coding_console_id0() {
         let disa = extract_friends_disa(Cursor::new(synthetic_friends_fat16())).unwrap();
         assert_eq!(&disa[0x100..0x104], b"DISA");
+    }
+
+    #[test]
+    fn finds_shared_mii_archive_at_the_documented_title_path() {
+        let archive = extract_mii_archive(Cursor::new(synthetic_friends_fat16())).unwrap();
+        assert_eq!(archive.len(), 0x200);
+        assert_eq!(&archive[0x100..0x104], b"NCCH");
     }
 
     #[test]

@@ -2426,17 +2426,17 @@ impl App {
                     match &self.data_dir {
                         Some(data_dir) => match zakuro_core::nand_import::import_nand_backup(&path, data_dir) {
                             Ok(report) => {
-                                self.menus.message = Some(if report.friends_save_imported {
-                                    format!(
-                                        "NAND import completed: {} · {} · {}. Device identity and the Friends account/mydata records were extracted locally. This completes the local import only; Pretendo must still accept the signed device identity and a real NEX session must establish before a race is considered ready.",
-                                        report.console_model, report.region, report.image_name
-                                    )
+                                let extracted = if report.friends_save_imported && report.mii_resources_imported {
+                                    "Device identity, the Friends account/mydata records, and Mii component resources were extracted locally."
+                                } else if report.friends_save_imported {
+                                    "Device identity and the Friends account/mydata records were extracted locally. The Mii component resource could not be extracted from this CTRNAND."
                                 } else {
-                                    format!(
-                                        "NAND identity imported: {} · {} · {}. To extract the Friends account automatically, put the matching console's nand.fat16.xorpad (generated on that 3DS) alongside the NAND image inside the same ZIP and import that ZIP. No separate file picker is needed. This import alone is not online-ready.",
-                                        report.console_model, report.region, report.image_name
-                                    )
-                                });
+                                    "To extract the Friends account and Mii resources automatically, put the matching console's nand.fat16.xorpad (generated on that 3DS) alongside the NAND image inside the same ZIP and import that ZIP. No separate file picker is needed."
+                                };
+                                self.menus.message = Some(format!(
+                                    "NAND import completed: {} · {} · {}. {extracted} This completes the local import only; Pretendo must still accept the signed device identity and a real NEX session must establish before a race is considered ready.",
+                                    report.console_model, report.region, report.image_name
+                                ));
                             }
                             Err(error) => {
                                 self.menus.message = Some(format!("NAND import failed: {error}"));
