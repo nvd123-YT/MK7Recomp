@@ -1,11 +1,14 @@
-//! CTRNAND XORpad and FAT16 extraction for a user's own NAND backup.
+//! CTRNAND decryption (supplied XORpad or user-supplied Boot9) and FAT16
+//! extraction for a user's own NAND backup.
 //!
-//! A NAND image does not contain the boot-ROM-generated NAND keystream. The
-//! owner must include the CTRNAND XORpad generated on that same console in
-//! the selected NAND.zip. This module only applies that supplied keystream;
-//! it does not attempt to derive or manufacture console keys.
+//! The owner can include the CTRNAND XORpad generated on the same console,
+//! or a Boot9 dump for an Old 3DS console. The OTP record is read from that
+//! console's NAND essentials and is never stored or redistributed.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
+
+mod crypto;
+pub use crypto::{crtnand_ctr_counter, derive_ctrnand_key, verify_lfcs_seed};
 
 const O3DS_FAT16_OFFSET: u64 = 0x0B95_CA00;
 const N3DS_FAT16_OFFSET: u64 = 0x0B95_AE00;
@@ -90,6 +93,50 @@ pub fn decrypt_ctrnand<RN: Read, RX: Read, WO: Write>(
             *byte ^= *key;
         }
         output.write_all(&encrypted[..count])
+            .map_err(|error| format!("could not write the decrypted CTRNAND image: {error}"))?;
+        remaining -= count as u64;
+    }
+    output.flush()
+        .map_err(|error| format!("could not flush the decrypted CTRNAND image: {error}"))
+}
+
+/// Decrypt the fixed-offset FAT16 region directly with an Old 3DS CTRNAND
+/// normal key derived from the user's Boot9 and NAND OTP record.
+pub fn ctrnand_boot9_layout(is_new_3ds: bool) -> Result<CtrNandLayout, String> {
+    if is_new_3ds {
+        return Err("Boot9 CTRNAND decryption is not available for New 3DS consoles; include the matching nand.fat16.xorpad".to_owned());
+    }
+    Ok(CtrNandLayout {
+        nand_offset: O3DS_FAT16_OFFSET,
+        xorpad_offset: 0,
+        size: O3DS_XORPAD_SIZE,
+    })
+}
+
+pub fn decrypt_ctrnand_with_boot9<RN: Read, WO: Write>(
+    nand: &mut RN,
+    output: &mut WO,
+    layout: CtrNandLayout,
+    key: &[u8; 16],
+    nand_cid: &[u8],
+) -> Result<(), String> {
+    let mut skip = layout.nand_offset;
+    let mut discard = vec![0u8; 64 * 1024];
+    while skip > 0 {
+        let count = usize::try_from(skip.min(discard.len() as u64)).unwrap();
+        nand.read_exact(&mut discard[..count])
+            .map_err(|error| format!("NAND image ended before the CTRNAND partition: {error}"))?;
+        skip -= count as u64;
+    }
+    let mut counter = crtnand_ctr_counter(nand_cid, layout.nand_offset)?;
+    let mut buffer = vec![0u8; IO_CHUNK];
+    let mut remaining = layout.size;
+    while remaining > 0 {
+        let count = usize::try_from(remaining.min(IO_CHUNK as u64)).unwrap();
+        nand.read_exact(&mut buffer[..count])
+            .map_err(|error| format!("NAND image is truncated inside CTRNAND: {error}"))?;
+        crypto::aes128_ctr_xor(key, &mut counter, &mut buffer[..count]);
+        output.write_all(&buffer[..count])
             .map_err(|error| format!("could not write the decrypted CTRNAND image: {error}"))?;
         remaining -= count as u64;
     }

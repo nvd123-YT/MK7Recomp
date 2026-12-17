@@ -2437,6 +2437,12 @@ impl App {
                         Some(data_dir) => match zakuro_core::nand_import::import_nand_backup(&path, &data_dir) {
                             Ok(report) => {
                                 let mut extracted = String::from("Device identity was extracted locally.");
+                                if report.boot9_decryption_used {
+                                    extracted.push_str(" CTRNAND was decrypted locally with your Boot9 dump.");
+                                }
+                                if !report.friend_code_seed_signature_valid {
+                                    extracted.push_str(" WARNING: the LocalFriendCodeSeed_B RSA signature could not be verified.");
+                                }
                                 if report.friends_save_imported {
                                     extracted.push_str(" The Friends account/mydata records were extracted.");
                                 }
@@ -2450,9 +2456,9 @@ impl App {
                                 {
                                     extracted.push_str(" The existing personal Mii database was kept.");
                                 } else if report.mii_resources_imported {
-                                    extracted.push_str(" The personal Mii database was not imported; include the matching console's nand.fat16.xorpad or CFL_DB.dat in the ZIP.");
+                                    extracted.push_str(" The personal Mii database was not imported; include the matching console's nand.fat16.xorpad, a Boot9 dump (Old 3DS only), or CFL_DB.dat in the ZIP.");
                                 } else {
-                                    extracted.push_str(" To extract Friends, Mii resources, and the personal Mii automatically, put the matching console's nand.fat16.xorpad (generated on that 3DS) or CFL_DB.dat inside the same ZIP and import it again.");
+                                    extracted.push_str(" To extract Friends, Mii resources, and the personal Mii automatically, put the matching console's nand.fat16.xorpad (generated on that 3DS), an Old 3DS Boot9 dump, or CFL_DB.dat inside the same ZIP and import it again.");
                                 }
                                 if report.mii_database_imported {
                                     if let Some(console_mii) = zakuro_core::services::mii_selector::load_personal_mii_from_shared_extdata(&data_dir) {

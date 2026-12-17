@@ -128,8 +128,15 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.6 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.7 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.7 changes
+
+- Adds a Boot9-derived CTRNAND decryption path for Old 3DS-family NAND backups. A `boot9.bin` or `boot9_prot.bin` dump can be placed inside `NAND.zip` or beside a raw NAND image. The importer reads the encrypted OTP and NAND CID from that backup's embedded `essential.exefs`, validates the OTP, derives the console's CTRNAND normal key locally, and decrypts the FAT16 region. It never copies, installs or redistributes the Boot9 dump or derived keys. New 3DS consoles still use the matching `nand.fat16.xorpad`, because their CTRNAND keyY is set by NATIVE_FIRM rather than Boot9.
+- Independently verifies the `LocalFriendCodeSeed_B` RSA-2048 PKCS#1 v1.5 SHA-256 signature against Nintendo's public key during NAND inspection. The import result reports and warns when the seed signature cannot be verified instead of presenting that identity as trusted.
+- Updates the network documentation and checklist. Live Pretendo NASC/NEX/matchmaking/race validation, server-side Friends friend-list/presence/invitations, Approach Context commands, virtual MAC acceptance, and the independent MK7Recomp Network backend remain unfinished and unvalidated.
+- Bumps the Rust workspace to version 1.2.7.
+
 ## Version 1.2.6 changes
 
 - Imports the console's real personal Mii from shared-extdata `CFL_DB.dat` during NAND import (CTRNAND, a bundled `CFL_DB.dat` in the ZIP, a sibling file, or an Azahar-style NAND layout). The CFOG header, version, record checksums and invitations checksum are validated before use. This fixes the Mii issue where the selector and FRD only used a synthesized fallback Mii; Azahar/Citra's selector reads `CFL_DB.dat` but its default frontend still returned the standard fallback Mii.
