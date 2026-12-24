@@ -1,7 +1,8 @@
 //! game controllers, any the system knows, read through gilrs, and the
-//! Switch's Pro Controller on macOS read from its reports, see
+//! Switch's Pro Controller on macOS and Windows read from its reports, see
 //! pro_controller.
 
+use std::collections::HashMap;
 use gilrs::{Axis, Button, EventType, Gamepad, Gilrs};
 use gilrs::ev::Code;
 use zakuro_core::services::hid::{InputState, PadState};
@@ -53,11 +54,14 @@ pub struct Gamepads {
     button_event: Option<RawButtonInput>,
     /// Latest unmapped axis direction suitable for a digital binding.
     raw_axis_event: Option<RawAxisInput>,
-    /// Pro Controllers read from their own reports, on macOS.
+    /// Pro Controllers read from their own reports, on macOS and Windows.
     pro: Controllers,
     /// the buttons they held at the last poll, to tell the ones pressed
     /// since.
     pro_held: Vec<Button>,
+    /// Learned rest value for each wheel pedal axis, so Auto works for axes
+    /// that rest at -1, 0, or +1 and press toward the opposite end.
+    pedal_rest: HashMap<([u8; 16], Code), Option<f32>>,
 }
 
 /// whether gilrs's reading of a controller is left out, a Pro Controller's
@@ -80,6 +84,7 @@ impl Gamepads {
             raw_axis_event: None,
             pro: Controllers::new(),
             pro_held: Vec::new(),
+            pedal_rest: HashMap::new(),
         }
     }
 
@@ -199,7 +204,7 @@ impl Gamepads {
     }
 
     /// what the controllers hold down, over what the keyboard does.
-    pub fn apply(&self, mut state: InputState, wheel: &WheelSettings) -> InputState {
+    pub fn apply(&mut self, mut state: InputState, wheel: &WheelSettings) -> InputState {
         let reports = self.pro.reports();
         for report in &reports {
             for (button, bound) in self.buttons.map() {
@@ -251,7 +256,7 @@ impl Gamepads {
             sticks(&mut state, left, right);
 
             if wheel.enabled {
-                apply_wheel(&mut state, &pad, wheel);
+                apply_wheel(&mut state, &pad, wheel, &mut self.pedal_rest);
             }
         }
         state
@@ -262,19 +267,35 @@ fn raw_axis_pressed(value: f32, direction: i8) -> bool {
     value.clamp(-1.0, 1.0) * f32::from(direction.signum()) >= 0.5
 }
 
-fn pedal_value(raw: f32, range: PedalAxisRange) -> f32 {
+fn pedal_value(raw: f32, range: PedalAxisRange, rest: &mut Option<f32>, inverted: bool) -> f32 {
+    let raw = raw.clamp(-1.0, 1.0);
+    // Inversion flips the axis before the range maps rest to zero, so an
+    // inverted pedal does not read as pressed while it rests.
+    let raw = if inverted { -raw } else { raw };
     match range {
-        // Auto is deliberately safe for zero-rest wheel axes: negative
-        // drift and an idle value of zero cannot apply throttle or brake.
-        // Select Bipolar explicitly for an axis whose rest is -1.0.
-        PedalAxisRange::Auto => raw.max(0.0),
+        PedalAxisRange::Auto => {
+            let center = *rest.get_or_insert(raw);
+            let press = if center > 0.2 {
+                (center - raw) / (center + 1.0)
+            } else if center < -0.2 {
+                (raw - center) / (1.0 - center)
+            } else {
+                raw.abs()
+            };
+            press.clamp(0.0, 1.0)
+        }
         PedalAxisRange::ZeroToOne => raw.max(0.0),
         PedalAxisRange::Bipolar => (raw + 1.0) * 0.5,
         PedalAxisRange::ZeroToNegativeOne => (-raw).max(0.0),
     }
 }
 
-fn apply_wheel(state: &mut InputState, pad: &Gamepad, wheel: &WheelSettings) {
+fn apply_wheel(
+    state: &mut InputState,
+    pad: &Gamepad,
+    wheel: &WheelSettings,
+    pedal_rest: &mut HashMap<([u8; 16], Code), Option<f32>>,
+) {
     let device_id = pad.uuid();
     let uses_device = |specific: Option<&[u8; 16]>| {
         specific.or(wheel.device_id.as_ref()) == Some(&device_id)
@@ -296,14 +317,14 @@ fn apply_wheel(state: &mut InputState, pad: &Gamepad, wheel: &WheelSettings) {
         }
     }
 
-    let pedal_pressed = |code: Option<Code>, inverted: bool| -> bool {
+    let mut pedal_pressed = |code: Option<Code>, inverted: bool| -> bool {
         let Some(code) = code else { return false };
-        let raw = pad.state().value(code).clamp(-1.0, 1.0);
-        let mut value = pedal_value(raw, wheel.pedal_axis_range);
-        if inverted {
-            value = 1.0 - value;
-        }
-        value >= 0.5
+        // Wait for real axis data before learning the rest value. A missing
+        // axis must not look pressed through a range's default zero value.
+        let Some(data) = pad.state().axis_data(code) else { return false };
+        let raw = data.value();
+        let rest = pedal_rest.entry((device_id, code)).or_insert(None);
+        pedal_value(raw, wheel.pedal_axis_range, rest, inverted) >= 0.5
     };
     if uses_device(wheel.accelerator_device_id.as_ref())
         && pedal_pressed(wheel.accelerator, wheel.accelerator_inverted)
@@ -398,26 +419,47 @@ mod tests {
     }
 
     #[test]
-    fn automatic_pedals_treat_zero_and_negative_drift_as_rest() {
-        assert_eq!(pedal_value(-0.25, PedalAxisRange::Auto), 0.0);
-        assert_eq!(pedal_value(0.0, PedalAxisRange::Auto), 0.0);
-        assert_eq!(pedal_value(0.25, PedalAxisRange::Auto), 0.25);
-        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto), 1.0);
+    fn automatic_pedals_learn_rest_at_either_end_and_center() {
+        let mut rest = None;
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto, &mut rest, false), 0.0);
+        assert_eq!(rest, Some(1.0));
+        assert_eq!(pedal_value(0.0, PedalAxisRange::Auto, &mut rest, false), 0.5);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::Auto, &mut rest, false), 1.0);
+
+        let mut rest = None;
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::Auto, &mut rest, false), 0.0);
+        assert_eq!(pedal_value(0.0, PedalAxisRange::Auto, &mut rest, false), 0.5);
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto, &mut rest, false), 1.0);
+
+        let mut rest = None;
+        assert_eq!(pedal_value(0.0, PedalAxisRange::Auto, &mut rest, false), 0.0);
+        assert_eq!(pedal_value(-0.25, PedalAxisRange::Auto, &mut rest, false), 0.25);
+        assert_eq!(pedal_value(0.25, PedalAxisRange::Auto, &mut rest, false), 0.25);
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto, &mut rest, false), 1.0);
     }
 
     #[test]
     fn bipolar_pedals_require_the_explicit_bipolar_range() {
-        assert_eq!(pedal_value(-1.0, PedalAxisRange::Auto), 0.0);
-        assert_eq!(pedal_value(0.0, PedalAxisRange::Auto), 0.0);
-        assert_eq!(pedal_value(-1.0, PedalAxisRange::Bipolar), 0.0);
-        assert_eq!(pedal_value(0.0, PedalAxisRange::Bipolar), 0.5);
-        assert_eq!(pedal_value(1.0, PedalAxisRange::Bipolar), 1.0);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::Bipolar, &mut None, false), 0.0);
+        assert_eq!(pedal_value(0.0, PedalAxisRange::Bipolar, &mut None, false), 0.5);
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Bipolar, &mut None, false), 1.0);
     }
 
     #[test]
     fn reverse_polarity_pedals_have_an_explicit_range() {
-        assert_eq!(pedal_value(0.0, PedalAxisRange::ZeroToNegativeOne), 0.0);
-        assert_eq!(pedal_value(-1.0, PedalAxisRange::ZeroToNegativeOne), 1.0);
+        assert_eq!(pedal_value(0.0, PedalAxisRange::ZeroToNegativeOne, &mut None, false), 0.0);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::ZeroToNegativeOne, &mut None, false), 1.0);
+    }
+
+    #[test]
+    fn inverted_pedals_flip_the_axis_before_range_mapping() {
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Bipolar, &mut None, true), 0.0);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::Bipolar, &mut None, true), 1.0);
+        assert_eq!(pedal_value(0.0, PedalAxisRange::ZeroToOne, &mut None, true), 0.0);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::ZeroToOne, &mut None, true), 1.0);
+        let mut rest = None;
+        assert_eq!(pedal_value(1.0, PedalAxisRange::Auto, &mut rest, true), 0.0);
+        assert_eq!(pedal_value(-1.0, PedalAxisRange::Auto, &mut rest, true), 1.0);
     }
 
     #[test]
@@ -428,7 +470,7 @@ mod tests {
 
     #[test]
     fn no_controller_leaves_the_keyboard_alone() {
-        let gamepads = Gamepads::new(PadButtons::default());
+        let mut gamepads = Gamepads::new(PadButtons::default());
         if gamepads.gilrs.as_ref().is_some_and(|gilrs| gilrs.gamepads().next().is_some()) {
             return;
         }

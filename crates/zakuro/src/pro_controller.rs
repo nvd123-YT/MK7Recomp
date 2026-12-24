@@ -1,13 +1,13 @@
 //! the Switch's Pro Controller, and the ones made like it, in the mode
-//! macOS puts it in. its full reports, 0x30 and the like, are not what its
+//! macOS puts it in, and Steam on Windows. its full reports, 0x30 and the like, are not what its
 //! HID descriptor says, and reading them by it takes the report's timer for
 //! buttons, which then count up on their own, and leans the left stick up.
-//! on macOS such a controller is read here, straight from its reports, and
+//! on both such a controller is read here, straight from its reports, and
 //! gilrs's reading of it is left out while they come. nothing is sent to
 //! it, the system goes on driving it.
 
-// the reports are read on macOS alone, elsewhere only the tests parse them
-#![cfg_attr(not(target_os = "macos"), allow(dead_code))]
+// the reports are read on macOS and Windows, elsewhere only the tests parse them
+#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
 use gilrs::Button;
 
@@ -45,8 +45,15 @@ const BUTTONS: [(usize, u8, Button); 17] = [
     (5, 0x80, Button::LeftTrigger2),
 ];
 
-/// a stick at rest, in the 12 bits each of its axes takes.
+/// about where a stick rests, in the 12 bits each of its axes takes. real
+/// ones rest a hundred or more off, past the deadzone, so where each does is
+/// learnt from its first reports.
 const CENTER: f32 = 2048.0;
+/// how far from CENTER a stick can lie and still be at rest.
+const REST: f32 = 350.0;
+/// how many reports in a row a stick lies still for to be at rest, and how
+/// far it may move meanwhile.
+const STILL: (u32, u16) = (30, 40);
 /// how far a stick is taken to go until it is seen to go further, short of
 /// any controller's, so that a full push reaches the edge.
 const FIRST_REACH: f32 = 1000.0;
@@ -65,17 +72,38 @@ pub struct Report {
 #[derive(Debug, Clone)]
 pub struct Calibration {
     reach: [f32; 4],
+    /// where each axis rests, once known.
+    center: [Option<f32>; 4],
+    /// the lowest and highest each axis read while it lay still, and for how
+    /// many reports.
+    still: [(u16, u16, u32); 4],
 }
 
 impl Default for Calibration {
     fn default() -> Self {
-        Calibration { reach: [FIRST_REACH; 4] }
+        Calibration { reach: [FIRST_REACH; 4], center: [None; 4], still: [(u16::MAX, 0, 0); 4] }
     }
 }
 
 impl Calibration {
     fn axis(&mut self, index: usize, raw: u16) -> f32 {
-        let offset = raw as f32 - CENTER;
+        if self.center[index].is_none() {
+            let near = (raw as f32 - CENTER).abs() <= REST;
+            let (low, high, count) = self.still[index];
+            let (low, high) = (low.min(raw), high.max(raw));
+            if !near || high - low > STILL.1 {
+                self.still[index] = (raw, raw, 0);
+            } else if count + 1 < STILL.0 {
+                self.still[index] = (low, high, count + 1);
+            } else {
+                self.center[index] = Some((low as f32 + high as f32) / 2.0);
+            }
+            if near && self.center[index].is_none() {
+                // not known yet, taken to be at rest
+                return 0.0;
+            }
+        }
+        let offset = raw as f32 - self.center[index].unwrap_or(CENTER);
         let reach = &mut self.reach[index];
         *reach = reach.max(offset.abs());
         (offset / *reach).clamp(-1.0, 1.0)
@@ -107,7 +135,7 @@ pub fn parse(report: &[u8], calibration: &mut Calibration) -> Option<Report> {
 /// the Pro Controllers read from their reports, the latest of each.
 #[derive(Default)]
 pub struct Controllers {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(windows, target_os = "macos"))]
     latest: std::sync::Arc<std::sync::Mutex<std::collections::BTreeMap<String, (std::sync::Arc<Report>, std::time::Instant)>>>,
 }
 
@@ -118,10 +146,10 @@ impl Controllers {
         controllers
     }
 
-    /// starts looking for them, on macOS only, where the system puts them
-    /// in the mode gilrs cannot read.
+    /// starts looking for them, on macOS and Windows, where the system or
+    /// Steam puts them in the mode gilrs cannot read.
     fn watch(&self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             let latest = self.latest.clone();
             if let Err(error) = std::thread::Builder::new().name("pro controllers".into()).spawn(move || reader::watch(&latest)) {
@@ -132,7 +160,7 @@ impl Controllers {
 
     /// the latest report of each controller sending full reports now.
     pub fn reports(&self) -> Vec<std::sync::Arc<Report>> {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             // a controller whose reports stopped, gone or back to the
             // simple mode gilrs reads, is gilrs's again
@@ -145,7 +173,7 @@ impl Controllers {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(windows, target_os = "macos"))]
 mod reader {
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -268,11 +296,24 @@ mod tests {
     #[test]
     fn sticks_lean_the_way_they_are_pushed() {
         let mut calibration = Calibration::default();
+        for timer in 0..STILL.0 as u8 {
+            parse(&report(timer, [0; 3], (2048, 2048), (2048, 2048)), &mut calibration).unwrap();
+        }
         let parsed = parse(&report(0, [0; 3], (2048 + 500, 2048 + 1000), (2048 - 1000, 2048)), &mut calibration).unwrap();
         assert_eq!(parsed.left, [0.5, 1.0]);
         assert_eq!(parsed.right, [-1.0, 0.0]);
         let parsed = parse(&report(1, [0; 3], (2048 + 1500, 2048 + 750), (2048, 2048)), &mut calibration).unwrap();
         assert_eq!(parsed.left, [1.0, 0.75]);
+    }
+
+    /// a stick that rests off the middle, as real ones do, reads at rest.
+    #[test]
+    fn sticks_rest_where_they_lie() {
+        let mut calibration = Calibration::default();
+        for timer in 0..=255 {
+            let parsed = parse(&report(timer, [0; 3], (2145, 1922), (2139, 1930)), &mut calibration).unwrap();
+            assert_eq!(parsed, Report::default(), "timer {timer}");
+        }
     }
 
     /// the simple mode's reports are gilrs's to read.

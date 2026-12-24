@@ -863,7 +863,7 @@ impl ApplicationHandler for App {
             return;
         }
 
-        let size = self.window_size();
+        let size = self.initial_window_size(event_loop);
         let attributes = Window::default_attributes().with_title("Mario Kart 7").with_inner_size(size);
         let renderer = self.options.renderer.unwrap_or(match self.settings.renderer {
             Renderer::Vulkan => RendererKind::Vulkan,
@@ -2123,6 +2123,27 @@ impl App {
         winit::dpi::LogicalSize::new(width * self.scale, height * self.scale).into()
     }
 
+    /// The first window fits the monitor, so a screen shorter than the default
+    /// stacked layout still shows the whole application including the library bar.
+    fn initial_window_size(&self, event_loop: &ActiveEventLoop) -> winit::dpi::LogicalSize<f64> {
+        let (width, height) = self.layout.screens().size(self.top_shape.width());
+        let (width, height) = match self.orientation.screen_orientation().is_portrait() {
+            true => (height, width),
+            false => (width, height)
+        };
+        let width = f64::from(width) * f64::from(self.scale);
+        let height = f64::from(height) * f64::from(self.scale);
+        let monitor = event_loop.primary_monitor().or_else(|| event_loop.available_monitors().next());
+        let Some(monitor) = monitor else {
+            return winit::dpi::LogicalSize::new(width, height);
+        };
+        let logical = monitor.size().to_logical::<f64>(monitor.scale_factor());
+        winit::dpi::LogicalSize::new(
+            width.min((logical.width - 24.0).max(320.0)),
+            height.min((logical.height - 96.0).max(240.0)),
+        )
+    }
+
     /// what to recompile with: the computer's C compiler, or the Zig Zakuro
     /// downloaded, or else, when the player said yes to it, Zig downloaded
     /// first. with none of those there is none, it asks whether to download
@@ -2375,6 +2396,18 @@ impl App {
                     self.settings.plugins_3gx_enabled = true;
                     self.settings.save();
                     self.menus.toast = Some(("Enabled 3GX plugin loading for CTGP-7. Restart Mario Kart 7 to load its character packs.".into(), Instant::now()));
+                }
+            }
+            Action::OpenSdCardFolder => {
+                match self.data_dir.as_deref() {
+                    Some(data_dir) => {
+                        let folder = data_dir.join("user").join("sdmc");
+                        match std::fs::create_dir_all(&folder) {
+                            Ok(()) => show_folder(&folder),
+                            Err(error) => self.menus.message = Some(format!("The SD-card folder can't be opened: {error}")),
+                        }
+                    }
+                    None => self.menus.message = Some("The application data folder isn't available on this system.".into()),
                 }
             }
             Action::OpenCtgpChpackFolder => {
@@ -2906,7 +2939,10 @@ impl App {
         let Some(game) = &mut self.game else { return };
         let input = match &mut game.replay {
             Some(replay) => replay.input(game.frame),
-            None => self.gamepads.apply(self.keyboard.state(), &self.settings.wheel),
+            None => {
+                let keyboard = self.keyboard.state();
+                self.gamepads.apply(keyboard, &self.settings.wheel)
+            }
         };
         game.frame += 1;
         if let Some(recorder) = &mut game.recorder {

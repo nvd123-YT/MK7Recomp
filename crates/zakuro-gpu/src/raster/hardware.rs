@@ -2789,6 +2789,11 @@ impl Hardware {
         {
             Some(index) => index,
             None => {
+                // a new image goes into its layout behind a barrier, which
+                // Vulkan has no place for inside a rendering. the last draw's
+                // can still be open here
+                self.begin()?;
+                self.end_rendering();
                 let (format, usage, aspect) = surface_image(kind, self.depth_format);
                 let image = self.image(width * self.scale, height * self.scale, format, usage, aspect)?;
                 let native = match self.scale {
@@ -2796,7 +2801,9 @@ impl Hardware {
                     // scaled on the CPU on its way to and from memory
                     _ if matches!(kind, Kind::Depth(_)) && !self.depth_blits => None,
                     _ => {
-                        let usage = vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
+                        // sampled for the view every image is made with, which
+                        // one only for transfers can't have
+                        let usage = vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::SAMPLED;
                         Some(self.image(width, height, format, usage, aspect)?)
                     }
                 };
@@ -4666,6 +4673,13 @@ impl Hardware {
                 *slot = Some([vk::Handle::as_raw(info.buffer), info.offset, info.range]);
             }
         }
+        // all of them again when any changed. a push keeps the bindings it
+        // leaves out, but Intel's Arc driver on Windows (101.9261) loses the
+        // uniform buffer when one does, and the GPU hangs on what the shader
+        // reads in its place
+        if bound.iter().zip(&self.pushed).any(|(key, pushed)| key.is_some() && key != pushed) {
+            self.pushed = [None; BINDINGS];
+        }
         let mut writes = [vk::WriteDescriptorSet::default(); BINDINGS];
         let mut count = 0;
         for (binding, (key, pushed)) in bound.into_iter().zip(self.pushed.iter_mut()).enumerate() {
@@ -6485,6 +6499,8 @@ pub(crate) fn render_device(
     // the cache control, to make a pipeline only when the cache on disk
     // has it, every Vulkan 1.3 device does
     let mut features13 = vk::PhysicalDeviceVulkan13Features::default()
+        // what the fragment shaders discard with
+        .shader_demote_to_helper_invocation(true)
         .dynamic_rendering(true)
         .synchronization2(true)
         .pipeline_creation_cache_control(true);

@@ -44,6 +44,9 @@ zakuro-fs = { workspace = true, features = ["testing"] }
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-v4l"] }
 
 [target.'cfg(windows)'.dependencies]
+# the Switch's Pro Controller, as on macOS below. Steam puts it in the same
+# mode here
+hidapi = { version = "2.6.7", default-features = false }
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-msmf"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]

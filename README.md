@@ -21,7 +21,7 @@ The application expects a legally obtained, decrypted dump of the game. It does 
 
 ## One-NAND online setup and native network development
 
-The desktop importer now contains a local extraction path for a single `NAND.zip`: one NAND image, its embedded/attached `essential.exefs`, and the matching same-console `nand.fat16.xorpad`. It extracts the signed device data, the Friends FPAC/FPMD records, the console's shared Mii component resource (`CFL_Res.dat` from title `0004009B/00010202`), and the personal Mii database (`CFL_DB.dat` from shared extdata `f000000b`) into the local locations used by FRD and Mii rendering. A ZIP or raw NAND can also supply `CFL_DB.dat` directly (or beside the NAND) without the XORpad. A plain NAND image without the matching pad is only a partial identity import. Automatic Boot9-key decryption from a bare NAND image is not implemented; real-console Mii rendering and the live Pretendo path still need validation on real hardware. The Wi-Fi MAC is stored outside ordinary NAND files, so the importer currently creates a stable virtual adapter address; Pretendo acceptance of that value has not been confirmed. The signed friend-code seed and serial are never changed.
+The desktop importer now contains a local extraction path for a single `NAND.zip`: one NAND image, its embedded/attached `essential.exefs`, and the matching same-console `nand.fat16.xorpad`. It extracts the signed device data, the Friends FPAC/FPMD records, the console's shared Mii component resource (`CFL_Res.dat` from title `0004009B/00010202`), and the personal Mii database (`CFL_DB.dat` from shared extdata `f000000b`) into the local locations used by FRD and Mii rendering. A ZIP or raw NAND can also supply `CFL_DB.dat` directly (or beside the NAND) without the XORpad. An Old 3DS bare NAND can be decrypted when the user supplies a `boot9.bin` or `boot9_prot.bin` dump inside the ZIP or beside the NAND; New 3DS consoles still need the matching same-console `nand.fat16.xorpad`. A plain NAND image without either is only a partial identity import. Real-console Mii rendering and the live Pretendo path still need validation on real hardware. The Wi-Fi MAC is stored outside ordinary NAND files, so the importer currently creates a stable virtual adapter address; Pretendo acceptance of that value has not been confirmed. The signed friend-code seed and serial are never changed.
 
 Separately, the optional MK7Recomp Network service is planned to provide native account-only matchmaking without requiring Pretendo credentials. Initial per-install identity storage is implemented, but the independent account/NEX/matchmaking service and full two-client race path are not yet available. See [the network architecture and milestone tracker](docs/mk7recomp-network.md).
 
@@ -40,7 +40,9 @@ Place an update `.cia` beside its matching base-game dump in the same library fo
 
 For a title-specific plugin, place the `.3gx` file in the emulated SD-card folder `user/sdmc/luma/plugins/<16-digit-title-id>/` inside the application's configured data directory. The runtime also accepts `user/sdmc/plugins/<16-digit-title-id>/` and the older top-level `luma/plugins/<16-digit-title-id>/` or `plugins/<16-digit-title-id>/` layouts. For Mario Kart 7 USA, use title ID `0004000000030800`. A fallback plugin can be placed at `user/sdmc/luma/plugins/default.3gx` or `user/sdmc/plugins/default.3gx`. The CTGP-7 plugin path `user/sdmc/CTGP-7/resources/CTGP-7.3gx` is also searched automatically. Put the complete extracted `CTGP-7` folder in the `user/sdmc` folder inside the application's data directory; `user/sdmc` is the emulator's guest-visible SD-card root, so the plugin and its additional resources are both visible. The plugin is mapped before the game's main thread starts.
 
-The CTGP-7 plugin has not yet been run end-to-end in this build. Its launcher flow, plugin dependencies, sound behavior, and gameplay still need validation against the real CTGP-7 plugin and matching v1.2 update on macOS.
+Open the emulated SD-card folder from **Mods → Open SD card folder** to reach `user/sdmc` directly. By default the application data folder is `%APPDATA%\mario-kart-7` on Windows, `~/Library/Application Support/mario-kart-7` on macOS, and `${XDG_DATA_HOME:-~/.local/share}/mario-kart-7` on Linux, unless RecompLauncher or `--data` sets another folder. Put the complete extracted `CTGP-7` folder at `user/sdmc/CTGP-7` (so `CTGP-7.3gx` is at `user/sdmc/CTGP-7/resources/CTGP-7.3gx`). Do not copy only the `.3gx` file: CTGP-7 also needs its other resources.
+
+Version 1.2.8 fixes an SVC output-register ABI error that made CTGP-7 report an invalid game code checksum during startup. The plugin load path is still experimental and has not been run end-to-end on real hardware in this build. Its launcher flow, plugin dependencies, sound behavior, and gameplay still need validation against the real CTGP-7 plugin and matching v1.2 update.
 
 ## Input recording and replay
 
@@ -128,8 +130,20 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.7 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.8 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.8 changes
+
+- Fixes the CTGP-7 startup check that reported `Invalid game .code checksum`. The kernel SVC return ABI now matches libctru: system, process, thread, handle, ID, and list query calls return their values in r1/r2 instead of overwriting the wrapper's saved output pointer. This was verified with new wrapper-style SVC tests, but a full CTGP-7 boot still needs validation on real hardware with the user's own game and update dumps.
+- Fixes wheel pedals that rest at either end of the axis: `Auto` now learns the resting value for each pedal axis, and the Invert option flips the raw axis before mapping its range. This targets Moza/wheel pedals that were stuck reversing.
+- Applies the Intel Arc Vulkan fixes: end the active rendering pass before replacing surface images, mark native images as sampled, reset cached bindings after a rebind, and enable helper-invocation demotion.
+- Adds Windows Switch Pro Controller HID support and centers sticks at their resting position.
+- Fits the first window inside the monitor's usable area and wraps the library top bar, so small screens such as 1280×800 can reach the Play button.
+- Adds local-only FRD Approach Context commands 0x33–0x35 and local friend-key listing for contexts created by the emulator. These are not compatible with Nintendo's server-side encryption or real consoles, and the Friends server list remains unfinished.
+- Adds an **Open SD card folder** button and clearer CTGP-7 installation paths and steps in the Mods window and README.
+- Updates the network checklist: SOC commands used by libctru are implemented; remaining work is live Pretendo validation, server-side Friends data, the AC infrastructure-connection probe, and the independent MK7Recomp Network backend.
+- Bumps the Rust workspace to version 1.2.8.
+
 ## Version 1.2.7 changes
 
 - Adds a Boot9-derived CTRNAND decryption path for Old 3DS-family NAND backups. A `boot9.bin` or `boot9_prot.bin` dump can be placed inside `NAND.zip` or beside a raw NAND image. The importer reads the encrypted OTP and NAND CID from that backup's embedded `essential.exefs`, validates the OTP, derives the console's CTRNAND normal key locally, and decrypts the FAT16 region. It never copies, installs or redistributes the Boot9 dump or derived keys. New 3DS consoles still use the matching `nand.fat16.xorpad`, because their CTRNAND keyY is set by NATIVE_FIRM rather than Boot9.

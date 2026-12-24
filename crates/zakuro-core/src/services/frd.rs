@@ -1469,6 +1469,10 @@ pub struct FrdState {
     my_presence: Vec<u8>,
     #[serde(skip)]
     game_mode_description: Vec<u8>,
+    /// Friends added through local-only Approach Contexts. This does not contact
+    /// the Friends server and does not interoperate with real consoles.
+    #[serde(skip)]
+    local_friends: Vec<LocalFriend>,
 }
 
 /// Polls asynchronous NASC work on the emulation thread and signals the
@@ -1615,6 +1619,145 @@ pub fn poll(system: &mut System) {
         }
         system.kernel.signal_event(event);
     }
+}
+
+const APPROACH_CONTEXT_SIZE: usize = 0x200;
+const LOCAL_APPROACH_MAGIC: [u8; 16] = *b"MK7R-LOCAL-AC\0\0\0";
+
+#[derive(Clone)]
+struct LocalFriend {
+    key: [u8; 16],
+    profile: [u8; 72],
+    mii: [u8; 0x60],
+    screen_name: [u8; 22],
+    has_mii: bool,
+    profanity_flag: bool,
+}
+
+fn my_profile_bytes(system: &System) -> [u8; 8] {
+    let region = system.config.region;
+    let country: u8 = match region {
+        crate::services::cfg::REGION_JAPAN => 1,
+        REGION_USA => 49,
+        crate::services::cfg::REGION_EUROPE => 110,
+        _ => 49,
+    };
+    [region, country, 0, system.config.language, PLATFORM_CTR as u8, 0, 0, 0]
+}
+
+fn approach_profile_bytes(system: &System, principal_id: u32) -> [u8; 72] {
+    let mut profile = [0u8; 72];
+    profile[..8].copy_from_slice(&my_profile_bytes(system));
+    for (index, word) in current_game_key_words(system).into_iter().enumerate() {
+        profile[8 + index * 4..12 + index * 4].copy_from_slice(&word.to_le_bytes());
+    }
+    profile[24..28].copy_from_slice(&principal_id.to_le_bytes());
+    profile
+}
+
+fn mii_screen_name_bytes(name: &str) -> [u8; 22] {
+    let mut units = [0u16; 11];
+    for (index, unit) in name.encode_utf16().take(10).enumerate() {
+        units[index] = unit;
+    }
+    let mut bytes = [0u8; 22];
+    for (index, unit) in units.iter().enumerate() {
+        bytes[index * 2..index * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+    }
+    bytes
+}
+
+fn local_approach_context(system: &System, account: &FriendAccount) -> [u8; APPROACH_CONTEXT_SIZE] {
+    let mut blob = [0u8; APPROACH_CONTEXT_SIZE];
+    blob[0x04..0x08].copy_from_slice(&account.principal_id.to_le_bytes());
+    blob[0x08..0x10].copy_from_slice(&account.local_friend_code.to_le_bytes());
+    let payload = &mut blob[0x10..0x1F0];
+    payload[..72].copy_from_slice(&approach_profile_bytes(system, account.principal_id));
+    payload[0x48] = 1; // hasMii
+    payload[0x49] = 0; // profanityFlag
+    payload[0x4A] = 0; // characterSet: JPN/USA/EUR
+    let mii = system.config.mii.store_data();
+    payload[0x4B..0x4B + 0x60].copy_from_slice(&mii);
+    payload[0xBB..0xD1].copy_from_slice(&mii_screen_name_bytes(&system.config.mii.name));
+    blob[0x1F0..0x200].copy_from_slice(&LOCAL_APPROACH_MAGIC);
+    blob
+}
+
+fn local_friend_from_approach(blob: &[u8]) -> Option<LocalFriend> {
+    if blob.len() < APPROACH_CONTEXT_SIZE || blob[0x1F0..0x200] != LOCAL_APPROACH_MAGIC {
+        return None;
+    }
+    let principal_id = u32::from_le_bytes(blob[0x04..0x08].try_into().ok()?);
+    let friend_code = u64::from_le_bytes(blob[0x08..0x10].try_into().ok()?);
+    if principal_id == 0 || friend_code == 0 {
+        return None;
+    }
+    let payload = &blob[0x10..0x1F0];
+    let mut key = [0u8; 16];
+    key[..4].copy_from_slice(&principal_id.to_le_bytes());
+    key[8..16].copy_from_slice(&friend_code.to_le_bytes());
+    let mut profile = [0u8; 72];
+    profile.copy_from_slice(&payload[..72]);
+    let mut mii = [0u8; 0x60];
+    mii.copy_from_slice(&payload[0x4B..0x4B + 0x60]);
+    let mut screen_name = [0u8; 22];
+    screen_name.copy_from_slice(&payload[0xBB..0xD1]);
+    Some(LocalFriend {
+        key,
+        profile,
+        mii,
+        screen_name,
+        has_mii: payload[0x48] != 0,
+        profanity_flag: payload[0x49] != 0,
+    })
+}
+
+fn mask_non_ascii_utf16(bytes: &mut [u8]) {
+    for unit in bytes.chunks_exact_mut(2) {
+        let value = u16::from_le_bytes([unit[0], unit[1]]);
+        if value > 0x7F {
+            unit.copy_from_slice(&u16::from(b'?').to_le_bytes());
+        }
+    }
+}
+
+fn decrypted_approach_context(
+    blob: &[u8],
+    friend: &LocalFriend,
+    character_set: u8,
+    mask_non_ascii: bool,
+) -> [u8; APPROACH_CONTEXT_SIZE] {
+    let mut out = [0u8; APPROACH_CONTEXT_SIZE];
+    out[..4].copy_from_slice(&blob[..4]);
+    out[4] = u8::from(friend.has_mii);
+    out[5] = u8::from(friend.profanity_flag);
+    out[6] = character_set;
+    out[7] = 0;
+    out[8..24].copy_from_slice(&friend.key);
+    let mut profile = friend.profile;
+    let mut screen_name = friend.screen_name;
+    if mask_non_ascii {
+        mask_non_ascii_utf16(&mut profile[0x1C..0x3E]);
+        mask_non_ascii_utf16(&mut screen_name);
+    }
+    out[0x18..0x60].copy_from_slice(&profile);
+    out[0x60..0xC0].copy_from_slice(&friend.mii);
+    out[0xC0..0xD6].copy_from_slice(&screen_name);
+    out
+}
+
+/// Reads a static buffer described directly in the command buffer's translate
+/// section at a fixed word index (used by 0x34 and 0x35).
+fn read_translated_static_at(system: &mut System, buffer: &CommandBuffer, index: u32, length: usize) -> Option<Vec<u8>> {
+    let descriptor = Descriptor::parse(buffer.get(&mut system.memory, index));
+    let pointer = buffer.get(&mut system.memory, index + 1);
+    let Descriptor::StaticBuffer { size, .. } = descriptor else { return None };
+    if pointer == 0 || (size as usize) < length {
+        return None;
+    }
+    let mut bytes = vec![0u8; length];
+    system.memory.read_bytes(pointer, &mut bytes);
+    Some(bytes)
 }
 
 pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bool {
@@ -1828,9 +1971,33 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
                 }
             }
         }
-        // GetFriendKeyList reports no local friends (the returned count is
-        // cmdbuf[2]). GetEventNotification returns its event count in cmdbuf[3].
-        0x0011 => buffer.reply(&mut system.memory, command, &[0, 0]),
+        // GetFriendKeyList reports local-only friends added with 0x34. The
+        // returned count is in cmdbuf[2]; GetEventNotification returns its
+        // event count in cmdbuf[3].
+        0x0011 => {
+            let offset = buffer.get(&mut system.memory, 1);
+            let count = buffer.get(&mut system.memory, 2);
+            let tls = system.kernel.current().map_or(0, |thread| thread.tls);
+            let (pointer, capacity) = buffer.static_buffer(&mut system.memory, tls, 0);
+            if count > 0x1000 || capacity < count.saturating_mul(16) {
+                buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+            } else {
+                let (bytes, returned) = {
+                    let friends = &system.services.frd.local_friends;
+                    let start = (offset as usize).min(friends.len());
+                    let end = start.saturating_add(count as usize).min(friends.len());
+                    let mut bytes = Vec::with_capacity((end - start) * 16);
+                    for friend in &friends[start..end] {
+                        bytes.extend_from_slice(&friend.key);
+                    }
+                    (bytes, end - start)
+                };
+                if !bytes.is_empty() {
+                    system.memory.write_bytes(pointer, &bytes);
+                }
+                buffer.reply(&mut system.memory, command, &[returned as u32]);
+            }
+        }
         0x0022 => buffer.reply(&mut system.memory, command, &[0, 0, 0]),
         // lookups on friends the title names, of which it has none to name
         0x0012..=0x001A => buffer.reply(&mut system.memory, command, &[]),
@@ -2124,6 +2291,83 @@ pub fn handle(system: &mut System, buffer: &CommandBuffer, header: Header) -> bo
         }
         // ResultToErrorCode, no code to show
         0x0027 => buffer.reply(&mut system.memory, command, &[0]),
+        // GetMyApproachContext produces a local-only 0x200-byte context. It is
+        // intentionally not compatible with Nintendo's server-side encryption;
+        // 0x34 and 0x35 accept only contexts produced here.
+        0x0033 => {
+            match load_friend_account(system) {
+                Some(account) => {
+                    let blob = local_approach_context(system, &account);
+                    static_output(system, buffer, command, &blob);
+                    log::info!("frd:u GetMyApproachContext returned a local-only approach context");
+                }
+                None => {
+                    log::warn!("frd:u GetMyApproachContext needs an imported Friends account");
+                    buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+                }
+            }
+        }
+        // AddFriendWithApproach adds a local friend from a context made by 0x33.
+        // The unkbuf payload is accepted but not used because no remote console
+        // or Friends server is involved.
+        0x0034 => {
+            let unkbuf_size = buffer.get(&mut system.memory, 1) as usize;
+            let handle_descriptor = Descriptor::parse(buffer.get(&mut system.memory, 2));
+            let handle = buffer.get(&mut system.memory, 3);
+            let event = match handle_descriptor {
+                Descriptor::Handles { count, .. } if count > 0 => system.kernel.handles.resolve(handle),
+                _ => None,
+            };
+            let unkbuf_ok = matches!(
+                Descriptor::parse(buffer.get(&mut system.memory, 6)),
+                Descriptor::StaticBuffer { size, .. } if size as usize >= unkbuf_size.min(0x600)
+            );
+            let context = read_translated_static_at(system, buffer, 4, APPROACH_CONTEXT_SIZE);
+            match (event, context, unkbuf_ok) {
+                (Some(event), Some(blob), true) => match local_friend_from_approach(&blob) {
+                    Some(friend) => {
+                        let principal_id = u32::from_le_bytes(friend.key[..4].try_into().unwrap());
+                        let friends = &mut system.services.frd.local_friends;
+                        if let Some(existing) = friends.iter_mut().find(|existing| existing.key[..4] == friend.key[..4]) {
+                            *existing = friend;
+                        } else {
+                            friends.push(friend);
+                        }
+                        system.kernel.signal_event(event);
+                        log::info!("frd:u AddFriendWithApproach added local-only friend principal_id=0x{principal_id:08X}");
+                        buffer.reply(&mut system.memory, command, &[]);
+                    }
+                    None => {
+                        log::warn!("frd:u AddFriendWithApproach rejected a context not made by this emulator");
+                        buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+                    }
+                },
+                _ => {
+                    log::warn!("frd:u AddFriendWithApproach rejected: event or input buffers are invalid");
+                    buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+                }
+            }
+        }
+        // DecryptApproachContext decodes only contexts produced by 0x33.
+        0x0035 => {
+            let mask_non_ascii = buffer.get(&mut system.memory, 1) != 0;
+            let character_set = buffer.get(&mut system.memory, 2).min(3) as u8;
+            match read_translated_static_at(system, buffer, 3, APPROACH_CONTEXT_SIZE) {
+                Some(blob) => match local_friend_from_approach(&blob) {
+                    Some(friend) => {
+                        let out = decrypted_approach_context(&blob, &friend, character_set, mask_non_ascii);
+                        static_output(system, buffer, command, &out);
+                    }
+                    None => {
+                        log::warn!("frd:u DecryptApproachContext rejected a context not made by this emulator");
+                        buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+                    }
+                },
+                None => {
+                    buffer.reply_error(&mut system.memory, command, errors::NOT_CONNECTED.0);
+                }
+            }
+        }
         _ => return false,
     }
     true
@@ -2855,5 +3099,112 @@ mod tests {
         assert!(parse_friend_mydata(&invalid[..0x13]).is_none());
         invalid[0] = 0;
         assert!(parse_friend_mydata(&invalid).is_none());
+    }
+
+    #[test]
+    fn local_approach_context_round_trips_profile_mii_and_friend_key() {
+        let (system, _) = system_with_thread();
+        let account = parse_friend_account(&account_bytes()).unwrap();
+        let blob = local_approach_context(&system, &account);
+        assert_eq!(blob.len(), 0x200);
+        assert_eq!(&blob[0x1F0..0x200], &LOCAL_APPROACH_MAGIC);
+        assert_eq!(u32::from_le_bytes(blob[0x04..0x08].try_into().unwrap()), account.principal_id);
+        let friend = local_friend_from_approach(&blob).unwrap();
+        assert_eq!(u32::from_le_bytes(friend.key[..4].try_into().unwrap()), account.principal_id);
+        assert_eq!(u64::from_le_bytes(friend.key[8..16].try_into().unwrap()), account.local_friend_code);
+        assert!(friend.has_mii);
+        assert_eq!(&friend.profile[..8], &my_profile_bytes(&system));
+        assert_eq!(u16::from_le_bytes(friend.screen_name[..2].try_into().unwrap()), u16::from(b'Z'));
+        let decrypted = decrypted_approach_context(&blob, &friend, 2, false);
+        assert_eq!(decrypted[4], 1);
+        assert_eq!(decrypted[6], 2);
+        assert_eq!(&decrypted[8..24], &friend.key);
+        assert_eq!(&decrypted[0x60..0xC0], &system.config.mii.store_data());
+        let mut foreign = blob;
+        foreign[0x1FF] ^= 1;
+        assert!(local_friend_from_approach(&foreign).is_none());
+    }
+
+    #[test]
+    fn decrypt_approach_masks_non_ascii_text_when_requested() {
+        let (system, _) = system_with_thread();
+        let account = parse_friend_account(&account_bytes()).unwrap();
+        let blob = local_approach_context(&system, &account);
+        let mut friend = local_friend_from_approach(&blob).unwrap();
+        friend.screen_name[..2].copy_from_slice(&0x3042u16.to_le_bytes());
+        let masked = decrypted_approach_context(&blob, &friend, 0, true);
+        assert_eq!(u16::from_le_bytes(masked[0xC0..0xC2].try_into().unwrap()), u16::from(b'?'));
+        let plain = decrypted_approach_context(&blob, &friend, 0, false);
+        assert_eq!(u16::from_le_bytes(plain[0xC0..0xC2].try_into().unwrap()), 0x3042);
+    }
+
+    #[test]
+    fn decrypt_approach_context_command_writes_decrypted_context_to_static_slot_zero() {
+        use zakuro_common::memory_map::TLS_IPC_STATIC_BUFFERS;
+
+        let (mut system, buffer) = system_with_thread();
+        let account = parse_friend_account(&account_bytes()).unwrap();
+        let blob = local_approach_context(&system, &account);
+        let tls = system.kernel.current().unwrap().tls;
+        let input = tls + 0x400;
+        let output = tls + 0x800;
+        system.memory.write_bytes(input, &blob);
+        system.memory.write_bytes(tls + TLS_IPC_STATIC_BUFFERS, &Descriptor::static_buffer(0x200, 0).to_le_bytes());
+        system.memory.write_bytes(tls + TLS_IPC_STATIC_BUFFERS + 4, &output.to_le_bytes());
+        buffer.set(&mut system.memory, 0, Header::new(0x0035, 2, 2).0);
+        buffer.set(&mut system.memory, 1, 0);
+        buffer.set(&mut system.memory, 2, 0);
+        buffer.set(&mut system.memory, 3, Descriptor::static_buffer(0x200, 3));
+        buffer.set(&mut system.memory, 4, input);
+        let header = buffer.header(&mut system.memory);
+        assert!(handle(&mut system, &buffer, header));
+        assert_eq!(buffer.get(&mut system.memory, 1), 0);
+        let mut out = vec![0u8; 0x200];
+        system.memory.read_bytes(output, &mut out);
+        assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()), account.principal_id);
+        assert_eq!(u64::from_le_bytes(out[16..24].try_into().unwrap()), account.local_friend_code);
+    }
+
+    #[test]
+    fn add_friend_with_approach_registers_a_local_friend_visible_to_key_list() {
+        use zakuro_common::memory_map::TLS_IPC_STATIC_BUFFERS;
+        use crate::kernel::sync::ResetType;
+
+        let (mut system, buffer) = system_with_thread();
+        let account = parse_friend_account(&account_bytes()).unwrap();
+        let blob = local_approach_context(&system, &account);
+        let tls = system.kernel.current().unwrap().tls;
+        let context_pointer = tls + 0x400;
+        let unkbuf_pointer = tls + 0x700;
+        system.memory.write_bytes(context_pointer, &blob);
+        system.memory.write_bytes(unkbuf_pointer, b"TEST");
+        let (_, event_handle) = system.kernel.create_event(ResetType::OneShot, "frd-approach");
+        buffer.set(&mut system.memory, 0, Header::new(0x0034, 1, 6).0);
+        buffer.set(&mut system.memory, 1, 4);
+        buffer.set(&mut system.memory, 2, Descriptor::handles(1));
+        buffer.set(&mut system.memory, 3, event_handle);
+        buffer.set(&mut system.memory, 4, Descriptor::static_buffer(0x200, 3));
+        buffer.set(&mut system.memory, 5, context_pointer);
+        buffer.set(&mut system.memory, 6, Descriptor::static_buffer(4, 4));
+        buffer.set(&mut system.memory, 7, unkbuf_pointer);
+        let header = buffer.header(&mut system.memory);
+        assert!(handle(&mut system, &buffer, header));
+        assert_eq!(buffer.get(&mut system.memory, 1), 0);
+        assert_eq!(system.services.frd.local_friends.len(), 1);
+
+        let key_pointer = tls + 0x900;
+        system.memory.write_bytes(tls + TLS_IPC_STATIC_BUFFERS, &Descriptor::static_buffer(64, 0).to_le_bytes());
+        system.memory.write_bytes(tls + TLS_IPC_STATIC_BUFFERS + 4, &key_pointer.to_le_bytes());
+        buffer.set(&mut system.memory, 0, Header::new(0x0011, 2, 0).0);
+        buffer.set(&mut system.memory, 1, 0);
+        buffer.set(&mut system.memory, 2, 4);
+        let header = buffer.header(&mut system.memory);
+        assert!(handle(&mut system, &buffer, header));
+        assert_eq!(buffer.get(&mut system.memory, 1), 0);
+        assert_eq!(buffer.get(&mut system.memory, 2), 1);
+        let mut key = [0u8; 16];
+        system.memory.read_bytes(key_pointer, &mut key);
+        assert_eq!(u32::from_le_bytes(key[..4].try_into().unwrap()), account.principal_id);
+        assert_eq!(u64::from_le_bytes(key[8..16].try_into().unwrap()), account.local_friend_code);
     }
 }

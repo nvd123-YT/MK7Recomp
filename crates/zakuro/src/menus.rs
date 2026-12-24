@@ -115,6 +115,8 @@ pub enum Action {
     Enable3gxPlugins,
     /// open CTGP-7's MyStuff/Characters folder.
     OpenCtgpChpackFolder,
+    /// open the emulated SD-card root (user/sdmc) for CTGP-7 resources and plugins.
+    OpenSdCardFolder,
     /// remove one installed CTGP-7 character pack.
     RemoveCtgpChpack(String),
     /// browse a page of GameBanana's Mario Kart 7 mod hub.
@@ -447,15 +449,14 @@ impl Menus {
         }
         egui::Panel::top("library bar").show(ui, |ui| {
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.heading("Mario Kart 7 Recomp");
                 ui.separator();
                 match &settings.games {
                     Some(folder) => ui.label(folder.display().to_string()),
                     None => ui.label(RichText::new("no Mario Kart 7 dump folder yet").weak()),
                 };
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Import NAND…").on_hover_text("Import one GodMode9 NAND.zip or NAND.bin backup. The importer validates the embedded essential.exefs and extracts the device identity locally. Friends save decryption is still experimental.").clicked() {
+                if ui.button("Import NAND…").on_hover_text("Import one GodMode9 NAND.zip or NAND.bin backup. The importer validates the embedded essential.exefs and extracts the device identity locally. Friends save decryption is still experimental.").clicked() {
                         actions.push(Action::ImportNand);
                     }
                     if ui.button("Settings").clicked() {
@@ -491,7 +492,6 @@ impl Menus {
                     if !waiting.is_empty() && ui.button(format!("Cancel the {} waiting", waiting.len())).on_hover_text("The game recompiling now carries on.").clicked() {
                         actions.push(Action::CancelWaiting);
                     }
-                });
             });
             ui.add_space(6.0);
         });
@@ -1898,6 +1898,9 @@ impl Menus {
                             }
                             if ui.button("Open Characters folder").clicked() {
                                 actions.push(Action::OpenCtgpChpackFolder);
+                            }
+                            if ui.button("Open SD card folder").on_hover_text("Open user/sdmc inside the application data folder. Put the complete extracted CTGP-7 folder here, including resources/CTGP-7.3gx.").clicked() {
+                                actions.push(Action::OpenSdCardFolder);
                             }
                         });
                         if chpacks.is_empty() {
