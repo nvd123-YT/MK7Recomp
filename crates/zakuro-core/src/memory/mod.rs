@@ -605,8 +605,10 @@ impl Memory {
                 Some(page) => out[done..done + chunk]
                     .copy_from_slice(&page[offset..offset + chunk]),
                 None => {
-                    self.note_fault(addr);
-                    out[done..done + chunk].fill(0);
+                    if !self.read_alias(addr, &mut out[done..done + chunk]) {
+                        self.note_fault(addr);
+                        out[done..done + chunk].fill(0);
+                    }
                 }
             }
             done += chunk;
@@ -624,7 +626,11 @@ impl Memory {
                     page[offset..offset + chunk].copy_from_slice(&data[done..done + chunk]);
                     self.wrote_page(addr);
                 }
-                None => self.note_fault(addr),
+                None => {
+                    if !self.write_alias(addr, &data[done..done + chunk]) {
+                        self.note_fault(addr);
+                    }
+                }
             }
             done += chunk;
         }
@@ -661,6 +667,21 @@ impl Memory {
                 false
             }
         }
+    }
+
+    /// reads through Luma's 0x80000000 physical-memory alias.
+    fn read_alias(&mut self, addr: u32, out: &mut [u8]) -> bool {
+        let Some(paddr) = physical_alias_paddr(addr) else { return false };
+        self.read_physical(paddr, out)
+    }
+
+    /// writes through Luma's 0x80000000 physical-memory alias.
+    fn write_alias(&mut self, addr: u32, data: &[u8]) -> bool {
+        let Some(paddr) = physical_alias_paddr(addr) else { return false };
+        if self.phys.host_slice_mut(paddr, data.len() as u32).is_none() {
+            return false;
+        }
+        self.write_physical(paddr, data)
     }
 
     /// zeroes a physical range, for BSS and freshly allocated pages.
@@ -921,14 +942,24 @@ fn take_guards(guards: &mut BTreeMap<VAddr, VAddr>, addr: VAddr, len: u32) -> Ve
     hit
 }
 
+/// Luma's PA_PTR(addr) adds 0x80000000 to a physical address.
+fn physical_alias_paddr(addr: u32) -> Option<u32> {
+    (addr & 0x8000_0000 != 0).then_some(addr & 0x7FFF_FFFF)
+}
+
 impl Bus for Memory {
     #[inline(always)]
     fn read8(&mut self, addr: u32) -> u8 {
         match self.cpu_page_read(addr, 1) {
             Some(page) => page[(addr & PAGE_MASK) as usize],
             None => {
-                self.note_fault(addr);
-                0
+                let mut byte = [0u8; 1];
+                if self.read_alias(addr, &mut byte) {
+                    byte[0]
+                } else {
+                    self.note_fault(addr);
+                    0
+                }
             }
         }
     }
@@ -940,8 +971,13 @@ impl Bus for Memory {
             match self.cpu_page_read(addr, 2) {
                 Some(page) => u16::from_le_bytes([page[offset], page[offset + 1]]),
                 None => {
-                    self.note_fault(addr);
-                    0
+                    let mut bytes = [0u8; 2];
+                    if self.read_alias(addr, &mut bytes) {
+                        u16::from_le_bytes(bytes)
+                    } else {
+                        self.note_fault(addr);
+                        0
+                    }
                 }
             }
         } else {
@@ -965,8 +1001,13 @@ impl Bus for Memory {
                     page[offset + 3],
                 ]),
                 None => {
-                    self.note_fault(addr);
-                    0
+                    let mut bytes = [0u8; 4];
+                    if self.read_alias(addr, &mut bytes) {
+                        u32::from_le_bytes(bytes)
+                    } else {
+                        self.note_fault(addr);
+                        0
+                    }
                 }
             }
         } else {
@@ -984,7 +1025,11 @@ impl Bus for Memory {
         }
         match self.cpu_page_write(addr, 1) {
             Some(page) => page[(addr & PAGE_MASK) as usize] = value,
-            None => self.note_fault(addr),
+            None => {
+                if !self.write_alias(addr, &[value]) {
+                    self.note_fault(addr);
+                }
+            }
         }
     }
 
@@ -997,7 +1042,11 @@ impl Bus for Memory {
         if offset <= PAGE_SIZE as usize - 2 {
             match self.cpu_page_write(addr, 2) {
                 Some(page) => page[offset..offset + 2].copy_from_slice(&value.to_le_bytes()),
-                None => self.note_fault(addr),
+                None => {
+                    if !self.write_alias(addr, &value.to_le_bytes()) {
+                        self.note_fault(addr);
+                    }
+                }
             }
         } else {
             self.unguard_writes(addr, 2);
@@ -1014,7 +1063,11 @@ impl Bus for Memory {
         if offset <= PAGE_SIZE as usize - 4 {
             match self.cpu_page_write(addr, 4) {
                 Some(page) => page[offset..offset + 4].copy_from_slice(&value.to_le_bytes()),
-                None => self.note_fault(addr),
+                None => {
+                    if !self.write_alias(addr, &value.to_le_bytes()) {
+                        self.note_fault(addr);
+                    }
+                }
             }
         } else {
             self.unguard_writes(addr, 4);
@@ -1127,6 +1180,21 @@ mod tests {
         assert_eq!(drawn.asked, 3);
         assert_eq!(memory.read32(0x1F00_2000), 0xABAB_AB00);
         memory.clear_gpu_sync();
+    }
+
+    #[test]
+    fn the_cpu_reaches_physical_memory_through_the_80000000_alias() {
+        let mut memory = Memory::new(false, 0x0400_0000);
+        let block = memory.phys.allocate(MemoryRegion::Application, PAGE_SIZE).unwrap();
+        memory.map(0x0700_0000, block.addr, PAGE_SIZE, Permission::RW, MemoryState::Private);
+        memory.write32(0x0700_0020, 0x1122_3344);
+        let alias = 0x8000_0000 | (block.addr + 0x20);
+        assert_eq!(memory.read32(alias), 0x1122_3344);
+        memory.write8(alias, 0xAA);
+        assert_eq!(memory.read32(0x0700_0020), 0x1122_33AA);
+        memory.write_bytes(alias + 1, &[0xBB, 0xCC]);
+        assert_eq!(memory.read16(0x0700_0021), 0xCCBB);
+        assert!(memory.fault_summary().is_empty());
     }
 
     /// a watched range stays unchanged until something writes it: the CPU

@@ -82,7 +82,8 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     let dlc = load_dlc(&title, &config.dlc);
 
     let exheader = &title.exheader;
-    let app_bytes = exheader.system_mode.application_memory();
+    let mut app_bytes = exheader.system_mode.application_memory();
+    let mut app_mem_type = exheader.system_mode as u32;
     let region = match exheader.memory_type {
         MemoryType::Application => memory::MemoryRegion::Application,
         MemoryType::System => memory::MemoryRegion::System,
@@ -120,6 +121,14 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
         log::info!("{} enhancements for this build, {build}, on: {}", enhancements.len(), if on.is_empty() { "none".to_owned() } else { on.join(", ") });
     }
     system.cheats.extend(enhancements);
+    if crate::plugin_3gx_loader::wants_extended_memory(&system) {
+        // CTGP-7 asks Luma's plugin loader for Mode 3 extended memory and
+        // rejects the normal 64 MiB mode.
+        let (minimum, memory_type) = extended_memory_layout(system.config.new3ds);
+        app_bytes = app_bytes.max(minimum);
+        app_mem_type = memory_type;
+        log::info!("CTGP-7 extended memory mode: {} MiB application memory", app_bytes >> 20);
+    }
     system.memory = memory::Memory::new(system.config.new3ds, app_bytes);
     system.kernel = crate::kernel::Kernel::new(
         title.program_id(),
@@ -128,7 +137,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
     );
     system.kernel.shared_device_memory = exheader.shared_device_memory;
 
-    map_special_pages(&mut system, app_bytes);
+    map_special_pages(&mut system, app_bytes, app_mem_type);
     let modded = map_code(&mut system, &title)?;
     map_stack(&mut system, exheader.stack_size);
 
@@ -317,11 +326,17 @@ fn installed(system: &System, title: &Title) -> Option<std::path::PathBuf> {
     found
 }
 
-fn map_special_pages(system: &mut System, app_bytes: u32) {
+/// Luma's Mode 3 extended layout: 80 MiB on Old3DS and 124 MiB on New3DS.
+fn extended_memory_layout(new3ds: bool) -> (u32, u32) {
+    if new3ds {
+        (124 * 1024 * 1024, 6)
+    } else {
+        (80 * 1024 * 1024, 3)
+    }
+}
+
+fn map_special_pages(system: &mut System, app_bytes: u32, app_mem_type: u32) {
     let model = system.config.model;
-    let app_mem_type = system.title.as_ref().map_or(0, |t| {
-        t.exheader.system_mode as u32
-    });
     let sys = system
         .memory
         .phys
@@ -568,6 +583,12 @@ fn map_stack(system: &mut System, stack_size: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ctgp_extended_memory_matches_luma_mode_3() {
+        assert_eq!(extended_memory_layout(false), (80 * 1024 * 1024, 3));
+        assert_eq!(extended_memory_layout(true), (124 * 1024 * 1024, 6));
+    }
 
     #[test]
     fn a_loaded_3gx_plugin_prevents_recompiled_code_from_being_swapped_in() {

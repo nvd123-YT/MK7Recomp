@@ -66,6 +66,8 @@ pub struct Kernel {
     /// CUR_THREAD_HANDLE twice yields the same object.
     thread_objects: zakuro_common::hash::IntMap<ThreadId, ObjectId>,
     process_object: Option<ObjectId>,
+    /// event handed out by svcControlProcess(PROCESSOP_GET_ON_MEMORY_CHANGE_EVENT).
+    pub memory_change_event: Option<ObjectId>,
 
     /// the timers, gone through for the next one due instead of every
     /// object, gathered again each frame.
@@ -97,6 +99,7 @@ impl Kernel {
             relief: false,
             thread_objects: zakuro_common::hash::IntMap::default(),
             process_object: None,
+            memory_change_event: None,
             timers: Vec::new(),
             pulsed: Vec::new(),
         }

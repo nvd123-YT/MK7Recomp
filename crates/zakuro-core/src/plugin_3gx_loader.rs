@@ -102,9 +102,27 @@ fn ctgp_launch_config(program_id: u64, version: u16, was_plugin_loader_enabled: 
         2048 | 2112 | 3152 => 2, // REV1 / USA v1.2 checksum-table entry
         _ => 0,
     };
-    config[2] = was_plugin_loader_enabled as u32;
-    config[7] = 0x7777_7777;
+    config[2] = if was_plugin_loader_enabled { 3 } else { 0 };
+    config[7] = 0x7777_7779;
+    config[10] = if was_plugin_loader_enabled { 1 } else { 0 };
     config
+}
+
+/// CTGP-7 needs Luma's Mode 3 extended memory layout to load its plugin.
+/// Check the known direct-launch locations before the process memory is sized.
+pub fn wants_extended_memory(system: &System) -> bool {
+    if !system.config.plugins_3gx_enabled || !system.services.plgldr.enabled {
+        return false;
+    }
+    let Some(data_dir) = system.config.data_dir.as_ref() else {
+        return false;
+    };
+    let sdmc_root = system.services.fs.user_dir.join("sdmc");
+    let ctgp_plugin_paths = [
+        sdmc_root.join("CTGP-7").join("resources").join("CTGP-7.3gx"),
+        data_dir.join("CTGP-7").join("resources").join("CTGP-7.3gx"),
+    ];
+    ctgp_plugin_paths.iter().any(|path| path.is_file())
 }
 
 /// Looks for title-specific plugins first, then a default plugin. Returns the
@@ -167,10 +185,12 @@ pub fn load_for_title(system: &mut System, title: &Title, game_entry: u32) -> Op
             // that process, so reproduce its region/revision settings unless
             // the caller already supplied explicit plugin parameters.
             let previous_config = system.services.plgldr.config;
+            let previous_no_flash = system.services.plgldr.no_flash;
             let supplied_config = system.services.plgldr.use_user_load_parameters;
             if !supplied_config {
                 let version = title.update().map_or(0, |update| update.version);
                 let was_enabled = system.services.plgldr.enabled;
+                system.services.plgldr.no_flash = true;
                 system.services.plgldr.config =
                     ctgp_launch_config(title.program_id(), version, was_enabled);
                 log::info!(
@@ -187,6 +207,7 @@ pub fn load_for_title(system: &mut System, title: &Title, game_entry: u32) -> Op
             // header. Restore service state so this CTGP-specific config cannot
             // leak into another plugin loaded later in the same session.
             system.services.plgldr.config = previous_config;
+            system.services.plgldr.no_flash = previous_no_flash;
             match result {
                 Ok(()) => {
                     system.services.plgldr.load_error = None;
@@ -590,20 +611,41 @@ mod tests {
         let usa = ctgp_launch_config(0x0004_0000_0003_0800, 3152, true);
         assert_eq!(usa[0], 2); // America
         assert_eq!(usa[1], 2); // USA v1.2 uses CTGP's REV1 checksum-table entry
-        assert_eq!(usa[2], 1);
-        assert_eq!(usa[7], 0x7777_7777);
+        assert_eq!(usa[2], 3);
+        assert_eq!(usa[7], 0x7777_7779);
+        assert_eq!(usa[10], 1);
         assert!(usa.iter().enumerate().all(|(index, value)| {
-            matches!(index, 0 | 1 | 2 | 7) || *value == 0
+            matches!(index, 0 | 1 | 2 | 7 | 10) || *value == 0
         }));
 
         let japan = ctgp_launch_config(0x0004_0000_0003_0600, 1040, false);
         assert_eq!(japan[0], 3);
         assert_eq!(japan[1], 1);
         assert_eq!(japan[2], 0);
+        assert_eq!(japan[10], 0);
 
         let europe = ctgp_launch_config(0x0004_0000_0003_0700, 2112, false);
         assert_eq!(europe[0], 1);
         assert_eq!(europe[1], 2);
+    }
+
+    #[test]
+    fn ctgp_plugin_location_enables_extended_memory_when_plugins_are_on() {
+        let directory = std::env::temp_dir().join(format!("zakuro-ctgp-extended-memory-{}", std::process::id()));
+        let resources = directory.join("user").join("sdmc").join("CTGP-7").join("resources");
+        std::fs::create_dir_all(&resources).unwrap();
+        std::fs::write(resources.join("CTGP-7.3gx"), []).unwrap();
+        let config = crate::Config {
+            data_dir: Some(directory.clone()),
+            plugins_3gx_enabled: true,
+            ..crate::Config::default()
+        };
+        let mut system = System::new(config);
+        assert!(wants_extended_memory(&system));
+
+        system.services.plgldr.enabled = false;
+        assert!(!wants_extended_memory(&system));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

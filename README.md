@@ -42,7 +42,7 @@ For a title-specific plugin, place the `.3gx` file in the emulated SD-card folde
 
 Open the emulated SD-card folder from **Mods → Open SD card folder** to reach `user/sdmc` directly. By default the application data folder is `%APPDATA%\mario-kart-7` on Windows, `~/Library/Application Support/mario-kart-7` on macOS, and `${XDG_DATA_HOME:-~/.local/share}/mario-kart-7` on Linux, unless RecompLauncher or `--data` sets another folder. Put the complete extracted `CTGP-7` folder at `user/sdmc/CTGP-7` (so `CTGP-7.3gx` is at `user/sdmc/CTGP-7/resources/CTGP-7.3gx`). Do not copy only the `.3gx` file: CTGP-7 also needs its other resources.
 
-Version 1.2.8 fixes an SVC output-register ABI error that made CTGP-7 report an invalid game code checksum during startup. The plugin load path is still experimental and has not been run end-to-end on real hardware in this build. Its launcher flow, plugin dependencies, sound behavior, and gameplay still need validation against the real CTGP-7 plugin and matching v1.2 update.
+Version 1.2.9 adds the remaining startup SVCs and extended memory layout so CTGP-7 loads its resources and begins rendering in an automated emulator run with a USA dump and the matching v1.2 update. The plugin load path is still experimental and has not been validated end-to-end on real hardware or through gameplay. Its sound behavior, plugin features, and real-console behavior still need validation against the real CTGP-7 plugin and matching v1.2 update.
 
 ## Input recording and replay
 
@@ -130,8 +130,13 @@ cargo test --release --workspace
 The desktop binary is written to target/release/mario-kart-7 (or .exe on Windows). The macOS package script bundles MoltenVK into the app:
 
 ~~~
-packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.8 mario-kart-7-macos-arm64.zip
+packaging/macos-app.sh target/release/mario-kart-7 target/bundle-ffmpeg/ffmpeg 1.2.9 mario-kart-7-macos-arm64.zip
 ~~~
+## Version 1.2.9 changes
+
+- Fixes CTGP-7 loading through its startup resources. Direct launch now supplies the expected CTGP-7 launch configuration (`config[2]`, revision checksum marker, `config[10]`, and `no_flash`), enables Luma Mode 3 extended memory (80 MiB on Old3DS, 124 MiB on New3DS), implements Luma SVCs 0x7D `QueryProcessMemory` and 0x90 `ConvertVAToPA`, signals the process memory-change event after memory layout changes, returns memory-change event handles for `svcControlProcess` op 2, accepts op 7, and handles the `0x80000000 | PA` physical-memory alias. A 900-frame headless emulator run with a USA dump, matching v1.2 update, and the real CTGP-7 plugin loaded its resources and rendered frames without the SARC error. Real-hardware and gameplay validation remain outstanding.
+- Bumps the Rust workspace to version 1.2.9.
+
 ## Version 1.2.8 changes
 
 - Fixes the CTGP-7 startup check that reported `Invalid game .code checksum`. The kernel SVC return ABI now matches libctru: system, process, thread, handle, ID, and list query calls return their values in r1/r2 instead of overwriting the wrapper's saved output pointer. This was verified with new wrapper-style SVC tests, but a full CTGP-7 boot still needs validation on real hardware with the user's own game and update dumps.

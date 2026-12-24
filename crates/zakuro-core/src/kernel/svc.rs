@@ -43,7 +43,7 @@ fn invalid_handle(system: &mut System, handle: u32, what: &str) -> u32 {
 /// reach services, which load code, or that nothing implements stop the
 /// code, and the step runs them.
 pub fn in_place(number: u32) -> bool {
-    matches!(number, 0x02 | 0x0A..=0x0C | 0x11 | 0x13..=0x1D | 0x21..=0x25 | 0x27 | 0x28 | 0x2A..=0x2C | 0x34..=0x37 | 0x38..=0x3A | 0x3D | 0x54..=0x56 | 0x65..=0x66 | 0x7C | 0x94 | 0xB3)
+    matches!(number, 0x02 | 0x0A..=0x0C | 0x11 | 0x13..=0x1D | 0x21..=0x25 | 0x27 | 0x28 | 0x2A..=0x2C | 0x34..=0x37 | 0x38..=0x3A | 0x3D | 0x54..=0x56 | 0x65..=0x66 | 0x7C..=0x7D | 0x90..=0x94 | 0xB3)
 }
 
 /// runs one supervisor call.
@@ -112,8 +112,11 @@ pub fn dispatch(system: &mut System, number: u32) {
         0x3C => svc_break(system),
         0x3D => output_debug_string(system),
         0x7C => kernel_set_state(system),
+        0x7D => query_process_memory(system),
+        // Luma's custom virtual-to-physical conversion used by 3GX plugins.
+        0x90 => convert_va_to_pa(system),
         // cache maintenance.
-        0x54..=0x56 | 0x94 => {
+        0x54..=0x56 | 0x91..=0x94 => {
             // Data and instruction caches are coherent in this emulator.
             system.cpu.regs[0] = 0;
         }
@@ -183,6 +186,7 @@ fn control_memory(system: &mut System) {
                 "linear alloc 0x{size:X} -> va 0x{vaddr:08X} pa 0x{:08X}",
                 block.addr
             );
+            signal_memory_layout_change(system);
             system.cpu.regs[0] = 0;
             system.cpu.regs[1] = vaddr;
         }
@@ -207,6 +211,7 @@ fn control_memory(system: &mut System) {
             );
             system.kernel.heap_top = system.kernel.heap_top.max(base + block.size);
             log::debug!("heap alloc 0x{size:X} at 0x{base:08X}");
+            signal_memory_layout_change(system);
             system.cpu.regs[0] = 0;
             system.cpu.regs[1] = base;
         }
@@ -233,6 +238,7 @@ fn control_memory(system: &mut System) {
                 system.memory.phys.free(block);
             }
             system.memory.unmap(addr0, size);
+            signal_memory_layout_change(system);
             system.cpu.regs[0] = 0;
             system.cpu.regs[1] = addr0;
         }
@@ -247,6 +253,7 @@ fn control_memory(system: &mut System) {
                     perm | Permission::RW,
                     MemoryState::Aliased,
                 );
+                signal_memory_layout_change(system);
                 system.cpu.regs[0] = 0;
             } else {
                 log::warn!("svcControlMemory MAP of unmapped source 0x{addr1:08X}");
@@ -256,6 +263,7 @@ fn control_memory(system: &mut System) {
         }
         MEMOP_UNMAP => {
             system.memory.unmap(addr0, size);
+            signal_memory_layout_change(system);
             system.cpu.regs[0] = 0;
             system.cpu.regs[1] = addr0;
         }
@@ -271,9 +279,55 @@ fn control_memory(system: &mut System) {
     }
 }
 
+/// Luma signals the process memory-change event whenever its memory layout
+/// changes, so plugins can refresh cached memory maps.
+fn signal_memory_layout_change(system: &mut System) {
+    if let Some(object) = system.kernel.memory_change_event {
+        system.kernel.signal_event(object);
+    }
+}
+
 /// svcQueryMemory, r2 = address.
 fn query_memory(system: &mut System) {
     let addr = system.cpu.regs[2];
+    let info = system.memory.query(addr);
+    system.cpu.regs[0] = 0;
+    system.cpu.regs[1] = info.base;
+    system.cpu.regs[2] = info.size;
+    system.cpu.regs[3] = info.permission;
+    system.cpu.regs[4] = info.state;
+    system.cpu.regs[5] = 0;
+}
+
+/// Luma's svcConvertVAToPA (0x90), r0 = virtual address, r1 = write check.
+/// Returns the physical address, or zero when unmapped or not writable when
+/// a write check was asked for.
+fn convert_va_to_pa(system: &mut System) {
+    let addr = system.cpu.regs[0];
+    let write_check = system.cpu.regs[1] != 0;
+    let physical = system.memory.mapping_at(addr).and_then(|mapping| {
+        if write_check && !mapping.permission.contains(Permission::WRITE) {
+            return None;
+        }
+        mapping
+            .base
+            .checked_add(mapping.size)
+            .filter(|&end| addr < end)
+            .map(|_| mapping.paddr + (addr - mapping.base))
+    });
+    system.cpu.regs[0] = physical.unwrap_or(0);
+}
+
+/// svcQueryProcessMemory, r2 = process handle, r3 = address. The kernel
+/// writes MemInfo through r1..r4 and the PageInfo flags through r5, which
+/// libctru's wrapper stores into its output pointers after the call.
+fn query_process_memory(system: &mut System) {
+    let handle = system.cpu.regs[2];
+    let addr = system.cpu.regs[3];
+    if !is_process_handle(system, handle) {
+        system.cpu.regs[0] = invalid_handle(system, handle, "svcQueryProcessMemory");
+        return;
+    }
     let info = system.memory.query(addr);
     system.cpu.regs[0] = 0;
     system.cpu.regs[1] = info.base;
@@ -400,6 +454,7 @@ fn map_memory_block(system: &mut System) {
     }
 
     log::debug!("mapped {name} block handle 0x{handle:X} at 0x{addr:08X} (0x{size:X} bytes)");
+    signal_memory_layout_change(system);
     system.cpu.regs[0] = 0;
 }
 
@@ -410,6 +465,7 @@ fn unmap_memory_block(system: &mut System) {
         if let Some(KObject::SharedMemory(block)) = system.kernel.objects.get(object) {
             let size = block.size;
             system.memory.unmap(addr, size);
+            signal_memory_layout_change(system);
         }
     }
     system.cpu.regs[0] = 0;
@@ -1028,6 +1084,11 @@ pub(crate) const REQUEST_TICKS: u64 = nanos_to_ticks(39_000);
 /// ControlProcess operation used by the 3GX bootloader to make the process
 /// address space writable and executable before restoring its entry point.
 const PROCESSOP_SET_MMU_TO_RWX: u32 = 1;
+/// Returns an event handle that the Luma 3GX plugin framework waits on for
+/// process memory-layout changes.
+const PROCESSOP_GET_ON_MEMORY_CHANGE_EVENT: u32 = 2;
+/// Disables or restores thread creation limits.
+const PROCESSOP_DISABLE_CREATE_THREAD_RESTRICTIONS: u32 = 7;
 
 /// svcControlProcess, r0 = process handle, r1 = operation, r2/r3 = arguments.
 /// The 3GX bootstrap uses operation 1. The emulator has a single guest process,
@@ -1060,6 +1121,39 @@ fn control_process(system: &mut System) {
                     mapping.state,
                 );
             }
+            system.cpu.regs[0] = 0;
+        }
+        PROCESSOP_GET_ON_MEMORY_CHANGE_EVENT => {
+            let out_pointer = system.cpu.regs[2];
+            let object = match system.kernel.memory_change_event {
+                Some(object) => object,
+                None => {
+                    let object = system
+                        .kernel
+                        .objects
+                        .insert(KObject::Event(sync::Event::new(
+                            ResetType::OneShot,
+                            "MemoryChanged",
+                        )));
+                    // Keep the event alive after the guest closes its handle.
+                    system.kernel.objects.add_ref(object);
+                    system.kernel.memory_change_event = Some(object);
+                    object
+                }
+            };
+            let handle = system
+                .kernel
+                .handles
+                .create(&mut system.kernel.objects, object, "MemoryChanged");
+            if system.memory.write32_privileged(out_pointer, handle) {
+                system.cpu.regs[0] = 0;
+            } else {
+                system.cpu.regs[0] = errors::INVALID_ADDRESS.0;
+            }
+        }
+        PROCESSOP_DISABLE_CREATE_THREAD_RESTRICTIONS => {
+            // The emulator does not enforce the console's thread priority,
+            // core or count limits.
             system.cpu.regs[0] = 0;
         }
         _ => {
@@ -1530,6 +1624,7 @@ fn map_process_memory_ex(system: &mut System) {
             state,
         );
     }
+    signal_memory_layout_change(system);
     system.cpu.regs[0] = 0;
     log::info!("svcMapProcessMemoryEx: mapped 0x{size:X} bytes across {fragment_count} source fragments");
 }
@@ -1571,6 +1666,7 @@ fn unmap_process_memory_ex(system: &mut System) {
     }
     // Unmapping an alias must not free the source physical pages.
     system.memory.unmap(address, size);
+    signal_memory_layout_change(system);
     system.cpu.regs[0] = 0;
 }
 
@@ -2036,6 +2132,48 @@ mod tests {
 
         assert_eq!(system.cpu.regs[0], 0);
         assert_eq!(system.memory.query(0x0010_0000).permission, 7);
+    }
+
+    #[test]
+    fn control_process_returns_a_memory_change_event_handle() {
+        let mut system = System::new(crate::Config::default());
+        let block = system
+            .memory
+            .phys
+            .allocate(crate::memory::MemoryRegion::Application, PAGE_SIZE)
+            .unwrap();
+        let output = 0x0010_0000;
+        system.memory.map(
+            output,
+            block.addr,
+            PAGE_SIZE,
+            Permission::RW,
+            MemoryState::Private,
+        );
+        system.cpu.regs[..4].copy_from_slice(&[CURRENT_PROCESS, PROCESSOP_GET_ON_MEMORY_CHANGE_EVENT, output, 0]);
+        dispatch(&mut system, 0xB3);
+
+        assert_eq!(system.cpu.regs[0], 0);
+        let handle = system.memory.read32(output);
+        let object = system.kernel.resolve(handle).unwrap();
+        let signaled = |kernel: &crate::kernel::Kernel| match kernel.objects.get(object) {
+            Some(KObject::Event(event)) => event.signaled,
+            _ => panic!("memory change handle must refer to an event"),
+        };
+        assert!(!signaled(&system.kernel));
+
+        system.cpu.regs[..5].copy_from_slice(&[MEMOP_ALLOC | MEMOP_LINEAR_FLAG, 0, 0, PAGE_SIZE, 3]);
+        dispatch(&mut system, 0x01);
+        assert_eq!(system.cpu.regs[0], 0);
+        assert!(signaled(&system.kernel));
+    }
+
+    #[test]
+    fn control_process_accepts_disable_create_thread_restrictions() {
+        let mut system = System::new(crate::Config::default());
+        system.cpu.regs[..4].copy_from_slice(&[CURRENT_PROCESS, PROCESSOP_DISABLE_CREATE_THREAD_RESTRICTIONS, 1, 0]);
+        dispatch(&mut system, 0xB3);
+        assert_eq!(system.cpu.regs[0], 0);
     }
 
     #[test]
