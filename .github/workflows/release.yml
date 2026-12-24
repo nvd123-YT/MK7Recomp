@@ -270,7 +270,7 @@ jobs:
 
           CTGP-7-supported regional Mario Kart 7 title IDs: Japan 0004000000030600, Europe 0004000000030700, USA 0004000000030800, and Korea 0004000000030A00.
 
-          CTGP-7 support is experimental and may or may not work. It has not been validated end-to-end with this build.
+          CTGP-7 support is experimental and may or may not work. It has not been validated end-to-end on real hardware or through gameplay. The loaded CTGP-7 plugin can be compiled to native code from the Mods window or the optional RecompLauncher setup input.
 
           Windows: extract mario-kart-7-windows-x86_64.zip and run mario-kart-7.exe.
           macOS Apple silicon: extract mario-kart-7-macos-arm64.zip and open Mario Kart 7 Recompiled.app.

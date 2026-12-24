@@ -30,7 +30,8 @@
       "--prepare",
       "--game={input:game}",
       "--data",
-      "{data}"
+      "{data}",
+      "--ctgp={input:ctgp}"
     ],
     "label": "Recompiling Mario Kart 7's code on your PC",
     "done": [
@@ -1102,6 +1103,24 @@
         }
       ],
       "role": "game"
+    },
+    {
+      "id": "ctgp",
+      "label": "Optional: Complete CTGP-7 folder or ZIP",
+      "help": "Select the extracted CTGP-7 folder (with resources/CTGP-7.3gx) or its ZIP. Setup installs it into the app's SD-card folder and recompiles its plugin for native speed. Skip if you do not use CTGP-7.",
+      "role": "other",
+      "optional": true,
+      "formats": [
+        {
+          "type": "folder"
+        },
+        {
+          "type": "file",
+          "extensions": [
+            "zip"
+          ]
+        }
+      ]
     }
   ]
 }

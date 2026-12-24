@@ -480,6 +480,9 @@ fn load_path(system: &mut System, title: &Title, game_entry: u32, path: &Path, i
     system.services.plgldr.plugin_entry = game_entry;
     system.services.plgldr.exe_size = exe_size as u32;
     system.services.plgldr.heap_size = heap_size;
+    system.services.plgldr.code_size = plugin.code.len() as u32;
+    system.services.plgldr.rodata_size = plugin.rodata.len() as u32;
+    system.services.plgldr.data_size = plugin.data.len() as u32;
     log::info!("loaded 3GX plugin '{}' by {} ({} bytes executable, {} bytes heap)", plugin.title, plugin.author, exe_size, heap_size);
     Ok(())
 }
@@ -586,6 +589,9 @@ pub fn unload(system: &mut System) {
     state.memory_region = 0;
     state.exe_size = 0;
     state.heap_size = 0;
+    state.code_size = 0;
+    state.rodata_size = 0;
+    state.data_size = 0;
     state.plugin_entry = 0;
     state.memory_block = None;
     log::info!("unloaded 3GX plugin");

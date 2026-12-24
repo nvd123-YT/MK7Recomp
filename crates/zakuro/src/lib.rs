@@ -37,9 +37,9 @@ use zakuro_gpu::{layout, GpuScreen, Overlay, PresentError, RendererKind, ScreenI
 use gui::Gui;
 use input::Keyboard;
 use library::Library;
-use menus::{Action, Menus};
+use menus::{Action, CompilerOffer, Menus};
 use present::Backend;
-use recompile::{Job, Stage, Toolchain, Wanted};
+use recompile::{Job, JobKind, Stage, Toolchain, Wanted};
 use settings::{CameraSource, MicrophoneSource, PadKey, RawPadBinding, Renderer, Screens, Settings};
 
 enum GameBananaTaskMessage {
@@ -105,14 +105,32 @@ pub fn run_with(linked: Option<Linked>, overlay: Option<Box<dyn GameOverlay>>) {
     configure_data_root(portable_data.as_deref());
 
     // --prepare recompiles the game as the library's Recompile button does,
-    // without a window
-    if options.prepare {
+    // without a window; --prepare-plugin builds only CTGP-7's native plugin
+    // code.
+    if options.prepare || options.prepare_plugin {
         let rom = options.rom.as_deref().map(Path::new).unwrap_or(Path::new(""));
         // Use the same persistent application-data directory as a normal
         // launch, including the downloaded compiler and prepared code.
         let data_dir = portable_data.clone().or_else(default_data_dir);
+        if options.prepare_plugin {
+            match recompile::prepare_plugin(rom, data_dir.as_deref(), options.ctgp.as_deref().map(Path::new), options.new3ds) {
+                Ok(()) => std::process::exit(0),
+                Err(error) => {
+                    eprintln!("Mario Kart 7: {error}");
+                    std::process::exit(1);
+                }
+            }
+        }
         match recompile::prepare(rom, data_dir.as_deref()) {
             Ok(()) => {
+                let compile_plugin = options.ctgp.is_some()
+                    || data_dir.as_deref().is_some_and(zakuro_core::mods::ctgp_plugin_available);
+                if compile_plugin {
+                    if let Err(error) = recompile::prepare_plugin(rom, data_dir.as_deref(), options.ctgp.as_deref().map(Path::new), options.new3ds) {
+                        eprintln!("Mario Kart 7: {error}");
+                        std::process::exit(1);
+                    }
+                }
                 if let Some(dir) = &data_dir {
                     let marker = dir.join(format!("prepared-{}", env!("CARGO_PKG_VERSION")));
                     if let Err(error) = std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&marker, b"Mario Kart 7 recompiled successfully")) {
@@ -2149,6 +2167,12 @@ impl App {
     /// first. with none of those there is none, it asks whether to download
     /// Zig for games, or says what is missing.
     fn toolchain(&mut self, games: &[Wanted]) -> Option<Toolchain> {
+        self.toolchain_for(CompilerOffer::Games(games.to_vec()))
+    }
+
+    /// resolves the compiler, or offers to download Zig for what wants to
+    /// build.
+    fn toolchain_for(&mut self, offer: CompilerOffer) -> Option<Toolchain> {
         let tools = zig::tools_dir(self.data_dir.as_deref());
         let error = match recomp3ds::compile::check(None) {
             Ok(compiler) => return Some(Toolchain::Ready(compiler)),
@@ -2159,7 +2183,7 @@ impl App {
         }
         match tools {
             Some(tools) if self.download_compiler && zig::download_size().is_some() && zig::can_download() => return Some(Toolchain::Download(tools)),
-            Some(_) if zig::download_size().is_some() && zig::can_download() => self.menus.compiler_offer = Some(games.to_vec()),
+            Some(_) if zig::download_size().is_some() && zig::can_download() => self.menus.compiler_offer = Some(offer),
             Some(_) if zig::download_size().is_some() => {
                 self.menus.message = Some(format!("Recompiling needs a C compiler, gcc or clang, or curl or wget for Mario Kart 7 Recomp to download one: {error}."));
             }
@@ -2177,7 +2201,7 @@ impl App {
             return;
         }
         for game in games {
-            let running = self.jobs.iter().any(|job| job.program_id == game.program_id && !job.stage().finished());
+            let running = self.jobs.iter().any(|job| job.kind == JobKind::Game && job.program_id == game.program_id && !job.stage().finished());
             if !running && !self.waiting.iter().any(|waiting| waiting.program_id == game.program_id) {
                 self.waiting.push(game);
             }
@@ -2185,9 +2209,51 @@ impl App {
         self.next_recompile();
     }
 
+    /// queues native code for the loaded CTGP-7 plugin, or offers a compiler
+    /// download first when there is none.
+    fn recompile_ctgp_plugin(&mut self, program_id: u64, download: bool) {
+        let Some(data_dir) = self.data_dir.clone() else {
+            self.menus.message = Some("The application data folder isn't available on this system.".into());
+            return;
+        };
+        if !zakuro_core::mods::ctgp_plugin_available(&data_dir) {
+            self.menus.message = Some("CTGP-7 plugin files were not found. Put the complete CTGP-7 folder at user/sdmc/CTGP-7 inside the application's data folder first.".into());
+            return;
+        }
+        let Some((game_path, game_name, update)) = self.library.games.iter().find(|game| game.program_id == program_id && game.problem.is_none()).map(|game| {
+            (game.path.clone(), game.name.clone(), game.update.as_ref().map(|update| update.path.clone()))
+        }) else {
+            self.menus.message = Some("That game is no longer in the library. Refresh the game list and try again.".into());
+            return;
+        };
+        if zakuro_core::recompiled::installed(program_id).is_none() {
+            self.menus.message = Some("Recompile Mario Kart 7's code first, then recompile the CTGP-7 plugin.".into());
+            return;
+        }
+        if self.jobs.iter().any(|job| job.kind == JobKind::Plugin && job.program_id == program_id && !job.stage().finished()) {
+            self.menus.message = Some("The CTGP-7 plugin is already recompiling.".into());
+            return;
+        }
+        self.download_compiler = download;
+        let Some(toolchain) = self.toolchain_for(CompilerOffer::Plugin(program_id)) else {
+            return;
+        };
+        self.download_compiler = false;
+        self.jobs.retain(|job| !(job.kind == JobKind::Plugin && job.program_id == program_id && job.stage().finished()));
+        self.jobs.push(Job::start_plugin(
+            &game_path,
+            update.as_deref(),
+            program_id,
+            &game_name,
+            Some(&data_dir),
+            self.options.new3ds,
+            toolchain,
+        ));
+    }
+
     /// starts the game next in line, when none is recompiling.
     fn next_recompile(&mut self) {
-        if self.waiting.is_empty() || self.jobs.iter().any(|job| !job.stage().finished()) {
+        if self.waiting.is_empty() || self.jobs.iter().any(|job| job.kind == JobKind::Game && !job.stage().finished()) {
             return;
         }
         // a compiler can have stopped being there, its download failing or
@@ -2212,12 +2278,18 @@ impl App {
         for job in &mut self.jobs {
             if !job.announced && job.stage().finished() {
                 job.announced = true;
-                finished.push((job.program_id, job.name.clone(), job.stage()));
+                finished.push((job.kind, job.program_id, job.name.clone(), job.stage()));
             }
         }
-        for (program_id, name, stage) in finished {
-            match stage {
-                Stage::Done => {
+        for (kind, program_id, name, stage) in finished {
+            match (kind, stage) {
+                (JobKind::Plugin, Stage::Done) => {
+                    self.menus.toast = Some(("CTGP-7 plugin native code is ready. Restart the game to use it.".into(), Instant::now()));
+                }
+                (JobKind::Plugin, Stage::Failed(error)) if error != "cancelled" => {
+                    self.menus.message = Some(format!("Recompiling the CTGP-7 plugin failed, {error}"));
+                }
+                (JobKind::Game, Stage::Done) => {
                     self.library.recompiled(program_id);
                     // a game told to run on the interpreter stays on it
                     let playing = self.game.as_ref().is_some_and(|game| {
@@ -2236,7 +2308,7 @@ impl App {
                     }
                 }
                 // others can fail before anyone reads this, in a long line
-                Stage::Failed(error) if error != "cancelled" => {
+                (JobKind::Game, Stage::Failed(error)) if error != "cancelled" => {
                     let failed = format!("Recompiling {name} failed, {error}");
                     self.menus.message = Some(self.menus.message.take().map_or(failed.clone(), |earlier| format!("{earlier}\n\n{failed}")));
                 }
@@ -2255,6 +2327,13 @@ impl App {
             }
             Action::Recompile(games) => self.recompile(games, false),
             Action::DownloadCompiler(games) => self.recompile(games, true),
+            Action::RecompileCtgpPlugin(program_id) => self.recompile_ctgp_plugin(program_id, false),
+            Action::DownloadCompilerForPlugin(program_id) => self.recompile_ctgp_plugin(program_id, true),
+            Action::CancelCtgpPluginRecompile(program_id) => {
+                for job in self.jobs.iter().filter(|job| job.kind == JobKind::Plugin && job.program_id == program_id) {
+                    job.cancel();
+                }
+            }
             Action::Mods(program_id) => {
                 if let Some(game) = self.library.games.iter().find(|game| game.program_id == program_id) {
                     self.menus.mods_game = Some((program_id, game.name.clone()));
@@ -2447,7 +2526,7 @@ impl App {
             }
             Action::CancelRecompile(program_id) => {
                 self.waiting.retain(|waiting| waiting.program_id != program_id);
-                for job in self.jobs.iter().filter(|job| job.program_id == program_id) {
+                for job in self.jobs.iter().filter(|job| job.kind == JobKind::Game && job.program_id == program_id) {
                     job.cancel();
                 }
             }
@@ -3342,6 +3421,7 @@ impl App {
                     plugins_enabled,
                     ctgp_plugin_available,
                     manual_mod_count,
+                    jobs,
                 ));
             }
             if menus.multiplayer_open {

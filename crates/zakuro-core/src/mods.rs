@@ -98,6 +98,190 @@ pub fn ctgp_plugin_available(data_dir: &Path) -> bool {
     ].iter().any(|path| path.is_file())
 }
 
+/// The guest SD-card folder that holds CTGP-7's complete resources.
+pub fn ctgp_resource_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("user").join("sdmc").join("CTGP-7")
+}
+
+/// Installs the player's complete CTGP-7 folder or ZIP into the guest SD card,
+/// merging over existing files so installed character packs are kept. Returns
+/// the installed CTGP-7 folder.
+pub fn install_ctgp_plugin_files(data_dir: &Path, source: &Path) -> Result<PathBuf, String> {
+    let metadata = std::fs::metadata(source)
+        .map_err(|error| format!("Could not read the selected CTGP-7 files: {error}"))?;
+    if metadata.is_dir() {
+        let root = ctgp_folder_in(source)?;
+        let destination = ctgp_resource_dir(data_dir);
+        if same_dir(&root, &destination) {
+            return Ok(destination);
+        }
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        copy_tree_merged(&root, &destination, 0, &mut files, &mut bytes)
+            .map_err(|error| format!("Could not copy the CTGP-7 folder: {error}"))?;
+        if !destination.join("resources").join("CTGP-7.3gx").is_file() {
+            return Err("The CTGP-7 folder did not include resources/CTGP-7.3gx after copying.".into());
+        }
+        log::info!("installed CTGP-7 files ({files} files, {bytes} bytes) into {}", destination.display());
+        return Ok(destination);
+    }
+    let extension = source.extension().and_then(|value| value.to_str()).unwrap_or_default();
+    if !extension.eq_ignore_ascii_case("zip") {
+        return Err("Choose the complete extracted CTGP-7 folder or its ZIP archive, not only a single file.".into());
+    }
+    let destination = ctgp_resource_dir(data_dir);
+    let staging = destination.with_file_name(format!(
+        ".ctgp-7-install-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |time| time.as_nanos())
+    ));
+    let _ = std::fs::remove_dir_all(&staging);
+    let result = (|| -> Result<(usize, u64), String> {
+        let file = std::fs::File::open(source)
+            .map_err(|error| format!("Could not open the CTGP-7 ZIP: {error}"))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|error| format!("That file is not a readable ZIP archive: {error}"))?;
+        if archive.len() == 0 || archive.len() > 100_000 {
+            return Err("The CTGP-7 ZIP must contain between 1 and 100,000 entries.".into());
+        }
+        let mut prefix: Option<Vec<String>> = None;
+        for index in 0..archive.len() {
+            let entry = archive.by_index(index).map_err(|error| format!("Could not read ZIP entry {index}: {error}"))?;
+            let Some(relative) = entry.enclosed_name() else { continue };
+            let parts: Vec<String> = relative.components().filter_map(|part| match part {
+                std::path::Component::Normal(value) => value.to_str().map(str::to_owned),
+                _ => None,
+            }).collect();
+            if parts.len() >= 2
+                && parts.last().is_some_and(|name| name.eq_ignore_ascii_case("CTGP-7.3gx"))
+                && parts[parts.len() - 2].eq_ignore_ascii_case("resources")
+            {
+                let root_len = parts.len() - 2;
+                let candidate = parts[..root_len].to_vec();
+                match &prefix {
+                    Some(existing) if existing != &candidate => {
+                        return Err("The CTGP-7 ZIP contains more than one CTGP-7 plugin folder. Extract the ZIP and choose the complete CTGP-7 folder instead.".into());
+                    }
+                    None => prefix = Some(candidate),
+                    _ => {}
+                }
+            }
+        }
+        let prefix = prefix.ok_or_else(|| "The ZIP does not contain CTGP-7/resources/CTGP-7.3gx. Choose the complete CTGP-7 ZIP.".to_owned())?;
+        std::fs::create_dir_all(&staging).map_err(|error| format!("Could not create a staging folder: {error}"))?;
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).map_err(|error| format!("Could not read ZIP entry {index}: {error}"))?;
+            let Some(relative) = entry.enclosed_name() else { continue };
+            let parts: Vec<String> = relative.components().filter_map(|part| match part {
+                std::path::Component::Normal(value) => value.to_str().map(str::to_owned),
+                _ => None,
+            }).collect();
+            if parts.len() <= prefix.len() || !parts[..prefix.len()].iter().zip(&prefix).all(|(a, b)| a == b) {
+                continue;
+            }
+            if entry.unix_mode().is_some_and(|mode| mode & 0o170000 == 0o120000) {
+                continue;
+            }
+            let target = staging.join(parts[prefix.len()..].iter().collect::<PathBuf>());
+            if entry.is_dir() {
+                std::fs::create_dir_all(&target).map_err(|error| format!("Could not create {}: {error}", target.display()))?;
+                continue;
+            }
+            if !entry.is_file() {
+                continue;
+            }
+            files += 1;
+            if files > 100_000 {
+                return Err("The CTGP-7 ZIP contains too many files.".into());
+            }
+            bytes = bytes.saturating_add(entry.size());
+            if bytes > 8 * 1024 * 1024 * 1024 {
+                return Err("The CTGP-7 ZIP expands to more than the 8 GiB install limit.".into());
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| format!("Could not create {}: {error}", parent.display()))?;
+            }
+            let mut output = std::fs::File::create(&target)
+                .map_err(|error| format!("Could not extract {}: {error}", target.display()))?;
+            std::io::copy(&mut entry, &mut output)
+                .map_err(|error| format!("Could not extract {}: {error}", target.display()))?;
+        }
+        if !staging.join("resources").join("CTGP-7.3gx").is_file() {
+            return Err("The CTGP-7 ZIP did not include resources/CTGP-7.3gx.".into());
+        }
+        let mut merged_files = 0usize;
+        let mut merged_bytes = 0u64;
+        copy_tree_merged(&staging, &destination, 0, &mut merged_files, &mut merged_bytes)
+            .map_err(|error| format!("Could not install the extracted CTGP-7 files: {error}"))?;
+        Ok((merged_files, merged_bytes))
+    })();
+    let _ = std::fs::remove_dir_all(&staging);
+    let (files, bytes) = result?;
+    log::info!("installed CTGP-7 files from ZIP ({files} files, {bytes} bytes) into {}", destination.display());
+    Ok(destination)
+}
+
+const CTGP_MAX_FILES: usize = 100_000;
+const CTGP_MAX_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+const CTGP_MAX_DEPTH: usize = 24;
+
+fn ctgp_folder_in(source: &Path) -> Result<PathBuf, String> {
+    if source.join("resources").join("CTGP-7.3gx").is_file() {
+        return Ok(source.to_path_buf());
+    }
+    if source.join("CTGP-7").join("resources").join("CTGP-7.3gx").is_file() {
+        return Ok(source.join("CTGP-7"));
+    }
+    if source.file_name().is_some_and(|name| name.eq_ignore_ascii_case("resources"))
+        && source.join("CTGP-7.3gx").is_file()
+    {
+        if let Some(parent) = source.parent() {
+            return Ok(parent.to_path_buf());
+        }
+    }
+    Err("The selected folder does not contain resources/CTGP-7.3gx. Choose the complete extracted CTGP-7 folder (or a folder containing CTGP-7/resources/CTGP-7.3gx).".into())
+}
+
+fn same_dir(left: &Path, right: &Path) -> bool {
+    match (left.canonicalize(), right.canonicalize()) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+fn copy_tree_merged(from: &Path, to: &Path, depth: usize, files: &mut usize, bytes: &mut u64) -> Result<(), String> {
+    if depth > CTGP_MAX_DEPTH {
+        return Err("The CTGP-7 folder is nested too deeply.".into());
+    }
+    std::fs::create_dir_all(to).map_err(|error| format!("Could not create {}: {error}", to.display()))?;
+    for entry in std::fs::read_dir(from).map_err(|error| format!("Could not read {}: {error}", from.display()))? {
+        let entry = entry.map_err(|error| format!("Could not read {}: {error}", from.display()))?;
+        let metadata = std::fs::symlink_metadata(entry.path())
+            .map_err(|error| format!("Could not inspect {}: {error}", entry.path().display()))?;
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let target = to.join(entry.file_name());
+        if metadata.is_dir() {
+            copy_tree_merged(&entry.path(), &target, depth + 1, files, bytes)?;
+        } else if metadata.is_file() {
+            *files += 1;
+            if *files > CTGP_MAX_FILES {
+                return Err("The CTGP-7 folder contains more than 100,000 files.".into());
+            }
+            *bytes = bytes.saturating_add(metadata.len());
+            if *bytes > CTGP_MAX_BYTES {
+                return Err("The CTGP-7 folder is larger than the 8 GiB install limit.".into());
+            }
+            std::fs::copy(entry.path(), &target)
+                .map_err(|error| format!("Could not copy {}: {error}", target.display()))?;
+        }
+    }
+    Ok(())
+}
+
 /// Count unmarked LayeredFS packages that the user placed in the title-ID folder.
 /// The legacy title-ID root itself is one package; child folders are counted separately.
 pub fn unmanaged_mod_count(data_dir: &Path, program_id: u64) -> usize {

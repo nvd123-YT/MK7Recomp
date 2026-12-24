@@ -164,11 +164,11 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
         app_bytes / (1024 * 1024)
     );
 
-    if system.services.plgldr.plugin_loaded {
-        // 3GX plugins patch the live guest .code image. Native recompiled
-        // blocks do not reread those bytes, so run the title interpreted.
-        log::warn!("a 3GX plugin is loaded; interpreting game code so in-memory plugin patches take effect");
-    } else if let Some(linked) = &system.config.linked {
+    let plugin_loaded = system.services.plgldr.plugin_loaded;
+    if plugin_loaded {
+        system.pending_plugin_code_check = true;
+    }
+    if let Some(linked) = &system.config.linked {
         if linked.program_id() != title.program_id() {
             log::warn!(
                 "the code linked in is for title {:016X}, not {:016X}, interpreting everything",
@@ -178,18 +178,25 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
         } else {
             match crate::recompiled::Library::linked(linked) {
                 // code a mod or the update changed would go on running as it
-                // was recompiled, and crash where the update moved things
-                Ok(library) if (modded || updated) && !library.checks_itself() => log::warn!(
-                    "{} changed the game's code and the code linked in can't tell where, which a program 3dsrecomp port makes now can, interpreting everything",
-                    if modded { "a mod" } else { "the update" }
-                ),
+                // was recompiled, and crash where the update moved things.
+                // a plugin's patches need the same detection.
+                Ok(library) if (plugin_loaded || modded || updated) && !library.checks_itself() => {
+                    log::warn!(
+                        "{} changed the game's code and the code linked in can't tell where, which a program 3dsrecomp port makes now can, interpreting everything",
+                        if plugin_loaded { "a 3GX plugin" } else if modded { "a mod" } else { "the update" }
+                    );
+                }
                 Ok(mut library) => {
                     log::info!("running the recompiled code linked in, {}", library.describe());
-                    let stale = library.check(&mut system.memory);
-                    if stale > 0 {
-                        log::warn!(
-                            "{stale} functions changed since the game was recompiled, by a mod or in another version of the game, they run in the interpreter"
-                        );
+                    if plugin_loaded {
+                        system.pending_plugin_code_check = true;
+                    } else {
+                        let stale = library.check(&mut system.memory);
+                        if stale > 0 {
+                            log::warn!(
+                                "{stale} functions changed since the game was recompiled, by a mod or in another version of the game, they run in the interpreter"
+                            );
+                        }
                     }
                     system.recompiled = Some(library);
                 }
@@ -202,9 +209,9 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
             // code a mod or the update changed would go on running as it was
             // recompiled. a library that can't tell is older than recompiling
             // with the update, it was made from the game without it
-            Ok(library) if (modded || updated) && !library.checks_itself() => log::warn!(
+            Ok(library) if (plugin_loaded || modded || updated) && !library.checks_itself() => log::warn!(
                 "{} changed the game's code and {} can't tell where, which code recompiled again can, interpreting everything",
-                if modded { "a mod" } else { "the update" },
+                if plugin_loaded { "a 3GX plugin" } else if modded { "a mod" } else { "the update" },
                 path.display()
             ),
             Ok(mut library) => {
@@ -212,11 +219,15 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
                 if library.outdated() {
                     log::warn!("an older 3dsrecomp made {}, recompiling the game again brings the newest improvements", path.display());
                 }
-                let stale = library.check(&mut system.memory);
-                if stale > 0 {
-                    log::warn!(
-                        "{stale} functions changed since the game was recompiled, by a mod or in another version of the game, they run in the interpreter"
-                    );
+                if plugin_loaded {
+                    system.pending_plugin_code_check = true;
+                } else {
+                    let stale = library.check(&mut system.memory);
+                    if stale > 0 {
+                        log::warn!(
+                            "{stale} functions changed since the game was recompiled, by a mod or in another version of the game, they run in the interpreter"
+                        );
+                    }
                 }
                 system.recompiled = Some(library);
                 let text = exheader_text(&title);

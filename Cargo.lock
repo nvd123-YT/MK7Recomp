@@ -5543,6 +5543,7 @@ dependencies = [
  "postcard",
  "rayon",
  "recomp-abi",
+ "recomp3ds",
  "reqwest",
  "serde",
  "serde_json",

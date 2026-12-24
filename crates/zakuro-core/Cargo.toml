@@ -30,6 +30,7 @@ zip = { version = "9.8.2", default-features = false, features = ["deflate", "def
 thiserror.workspace = true
 bitflags.workspace = true
 recomp-abi.workspace = true
+recomp3ds = { git = "https://github.com/fearkov/3dsrecomp" }
 rayon.workspace = true
 ab_glyph = "0.2"
 

@@ -107,6 +107,30 @@ def validate(path: Path, expected_repo: str, platform: str | None, assets: list[
         if not any("{input:game}" in str(arg) for arg in args):
             fail(f'"{section}.args" must pass the selected Mario Kart 7 dump via {{input:game}}')
 
+    # The optional CTGP-7 input lets the player pick the complete CTGP-7 folder
+    # or ZIP during setup. RecompLauncher omits every argument containing an
+    # unpicked optional input, so the flag and placeholder must share one arg.
+    for item in inputs:
+        if not isinstance(item, dict) or item.get("id") != "ctgp":
+            continue
+        if item.get("role") != "other":
+            fail('the optional "ctgp" input must declare "role": "other"')
+        if item.get("optional") is not True:
+            fail('the "ctgp" input must be optional')
+        formats = item.get("formats", [])
+        accepts_folder = any(isinstance(entry, dict) and entry.get("type") == "folder" for entry in formats)
+        accepts_zip = any(
+            isinstance(entry, dict)
+            and entry.get("type") == "file"
+            and "zip" in [str(ext).lower() for ext in entry.get("extensions", [])]
+            for entry in formats
+        )
+        if not (accepts_folder and accepts_zip):
+            fail('the "ctgp" input must accept a folder or a .zip file')
+        prepare_args = manifest.get("prepare", {}).get("args", [])
+        if not any("--ctgp={input:ctgp}" == str(arg) for arg in prepare_args):
+            fail('"prepare.args" must include "--ctgp={input:ctgp}" as one optional argument')
+
     if platform:
         root = path.parent
         for asset in PLATFORM_ASSETS[platform]:

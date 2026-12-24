@@ -9,7 +9,7 @@ use winit::keyboard::KeyCode;
 use zakuro_core::services::keyboard::Request;
 
 use crate::library::{Game, Library, ICON_SIZE};
-use crate::recompile::{Job, Stage, Wanted};
+use crate::recompile::{Job, JobKind, Stage, Wanted};
 use crate::gamepad::button_name;
 use crate::settings::{
     game_key, CameraSource, Filter, GameSettings, Keys, Language, MicrophoneSource, Orientation, PadButtons, PadKey, Renderer, Screens, Settings, Stereo3d, TopShape, VertexShading,
@@ -95,6 +95,12 @@ pub enum Action {
     /// download a compiler, then recompile these games of the library with
     /// it.
     DownloadCompiler(Vec<Wanted>),
+    /// recompile the CTGP-7 plugin for this title into native code.
+    RecompileCtgpPlugin(u64),
+    /// download a compiler, then recompile the CTGP-7 plugin for this title.
+    DownloadCompilerForPlugin(u64),
+    /// stop building the CTGP-7 plugin for this title.
+    CancelCtgpPluginRecompile(u64),
     /// open the in-app mod manager for this title.
     Mods(u64),
     /// open this title's LayeredFS mods folder in the file manager.
@@ -212,6 +218,13 @@ pub enum Action {
     DeleteRecording(PathBuf),
 }
 
+/// what a compiler download was offered for.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CompilerOffer {
+    Games(Vec<Wanted>),
+    Plugin(u64),
+}
+
 #[derive(Default)]
 pub struct Menus {
     /// the menu over a running game.
@@ -292,9 +305,9 @@ pub struct Menus {
     pub report: Option<(String, String)>,
     /// what is being typed into the game's keyboard, and what it asked for.
     typing: Option<(Request, String)>,
-    /// the library's games to recompile once the player agrees to download
-    /// a compiler for them.
-    pub compiler_offer: Option<Vec<Wanted>>,
+    /// the library's games or plugin to recompile once the player agrees
+    /// to download a compiler for them.
+    pub compiler_offer: Option<CompilerOffer>,
     icons: HashMap<PathBuf, egui::TextureHandle>,
     background: Background,
 }
@@ -532,7 +545,7 @@ impl Menus {
             ui.label(RichText::new(playtime_summary).weak().small());
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for game in &library.games {
-                    let job = jobs.iter().find(|job| job.program_id == game.program_id);
+                    let job = jobs.iter().find(|job| job.kind == JobKind::Game && job.program_id == game.program_id);
                     // over a picture, each game gets a backing to keep it
                     // readable
                     let mut frame = egui::Frame::group(ui.style());
@@ -892,7 +905,7 @@ impl Menus {
                 if wide(ui, "Quit") {
                     actions.push(Action::Quit);
                 }
-                for job in jobs.iter().filter(|job| !job.stage().finished()) {
+                for job in jobs.iter().filter(|job| job.kind == JobKind::Game && !job.stage().finished()) {
                     ui.separator();
                     ui.label(&job.name);
                     progress(ui, job);
@@ -1628,9 +1641,11 @@ impl Menus {
         plugins_enabled: bool,
         ctgp_plugin_available: bool,
         manual_mod_count: usize,
+        jobs: &[Job],
     ) -> Vec<Action> {
         let mut actions = Vec::new();
         let Some((program_id, name)) = self.mods_game.clone() else { return actions };
+        let plugin_job = jobs.iter().find(|job| job.kind == JobKind::Plugin && job.program_id == program_id);
         self.update_gamebanana_thumbnails(ctx, gamebanana);
         let mut open = true;
         let available_height = (ctx.content_rect().height() - 32.0).max(220.0);
@@ -1654,6 +1669,14 @@ impl Menus {
                     .show(ui, |ui| {
                         ui.label(RichText::new("Manage local game mods and browse the complete Mario Kart 7 catalog on GameBanana.").weak());
                         ui.add_space(8.0);
+                        if ctgp_plugin_available || plugin_job.is_some() {
+                            egui::Frame::group(ui.style()).inner_margin(8.0).show(ui, |ui| {
+                                ui.label(RichText::new("CTGP-7 native plugin").strong());
+                                ui.label(RichText::new("Compiles CTGP-7's plugin into native code so it runs at full speed instead of the slower interpreter.").weak().small());
+                                ctgp_plugin_controls(ui, program_id, plugin_job, ctgp_plugin_available, &mut actions);
+                            });
+                            ui.add_space(8.0);
+                        }
                         ui.horizontal_wrapped(|ui| {
                             if ui.button("Install ZIP archive…").clicked() {
                                 actions.push(Action::InstallManagedModArchive(program_id));
@@ -1892,6 +1915,9 @@ impl Menus {
                         } else {
                             ui.colored_label(Color32::LIGHT_GREEN, "CTGP-7.3gx is present and 3GX loading is enabled. Restart the game after installing or updating character packs.");
                         }
+                        ui.add_space(4.0);
+                        ctgp_plugin_controls(ui, program_id, plugin_job, ctgp_plugin_available, &mut actions);
+                        ui.add_space(4.0);
                         ui.horizontal_wrapped(|ui| {
                             if ui.button("Install local .chpack / ZIP…").clicked() {
                                 actions.push(Action::InstallCtgpChpacks);
@@ -2514,7 +2540,7 @@ impl Menus {
     /// asks whether to download a compiler, there being none to recompile
     /// with.
     pub fn compiler_offer(&mut self, ctx: &egui::Context) -> Option<Action> {
-        let games = self.compiler_offer.clone()?;
+        let offer = self.compiler_offer.clone()?;
         let size = crate::zig::download_size().map_or_else(String::new, |size| format!(", {} MB to download and around 400 MB once unpacked", size / 1_000_000));
         let mut action = None;
         egui::Window::new("Recompile")
@@ -2527,7 +2553,10 @@ impl Menus {
                 ));
                 ui.horizontal(|ui| {
                     if ui.button("Download it and recompile").clicked() {
-                        action = Some(Action::DownloadCompiler(games));
+                        action = Some(match &offer {
+                            CompilerOffer::Games(games) => Action::DownloadCompiler(games.clone()),
+                            CompilerOffer::Plugin(program_id) => Action::DownloadCompilerForPlugin(*program_id),
+                        });
                         self.compiler_offer = None;
                     }
                     if ui.button("Not now").clicked() {
@@ -2720,7 +2749,7 @@ pub fn corner(ctx: &egui::Context, text: &str) {
 /// the games that aren't recompiling or waiting to, each once, the same
 /// game being in the folder twice as a .3ds and a .cci say.
 fn idle(games: impl Iterator<Item = Wanted>, jobs: &[Job], waiting: &[Wanted]) -> Vec<Wanted> {
-    let busy = |id: u64| waiting.iter().any(|wanted| wanted.program_id == id) || jobs.iter().any(|job| job.program_id == id && !job.stage().finished());
+    let busy = |id: u64| waiting.iter().any(|wanted| wanted.program_id == id) || jobs.iter().any(|job| job.kind == JobKind::Game && job.program_id == id && !job.stage().finished());
     let mut idle: Vec<Wanted> = Vec::new();
     for game in games {
         if !busy(game.program_id) && !idle.iter().any(|wanted| wanted.program_id == game.program_id) {
@@ -2733,9 +2762,12 @@ fn idle(games: impl Iterator<Item = Wanted>, jobs: &[Job], waiting: &[Wanted]) -
 /// a recompile's progress bar with where it is.
 fn progress(ui: &mut egui::Ui, job: &Job) {
     let stage = job.stage();
+    let plugin = job.kind == JobKind::Plugin;
     let text = match &stage {
         Stage::Downloading(arrived) => format!("downloading the compiler, {:.0}%", arrived * 100.0),
+        Stage::Generating if plugin => "reading the plugin's code".to_owned(),
         Stage::Generating => "finding the code".to_owned(),
+        Stage::Compiling { done, total } if plugin => format!("compiling the plugin, {done} of {total}"),
         Stage::Compiling { done, total } => format!("compiling {done} of {total}"),
         Stage::Installing => "installing".to_owned(),
         Stage::Done => "done".to_owned(),
@@ -2744,6 +2776,53 @@ fn progress(ui: &mut egui::Ui, job: &Job) {
     let minutes = job.elapsed().as_secs() / 60;
     let seconds = job.elapsed().as_secs() % 60;
     ui.add(egui::ProgressBar::new(stage.fraction()).desired_width(220.0).text(format!("{text}, {minutes}:{seconds:02}")));
+}
+
+/// button and progress for building CTGP-7's native plugin code.
+fn ctgp_plugin_controls(ui: &mut egui::Ui, program_id: u64, plugin_job: Option<&Job>, plugin_available: bool, actions: &mut Vec<Action>) {
+    if let Some(job) = plugin_job {
+        let stage = job.stage();
+        if !stage.finished() {
+            ui.horizontal(|ui| {
+                progress(ui, job);
+                if ui.button("Cancel").clicked() {
+                    actions.push(Action::CancelCtgpPluginRecompile(program_id));
+                }
+            });
+            return;
+        }
+        match &stage {
+            Stage::Done => {
+                ui.colored_label(Color32::LIGHT_GREEN, "Native CTGP-7 plugin code is ready. Restart the game to use it.");
+            }
+            Stage::Failed(error) if error == "cancelled" => {
+                ui.label(RichText::new("CTGP-7 plugin recompile was cancelled.").weak().small());
+            }
+            Stage::Failed(error) => {
+                ui.colored_label(Color32::LIGHT_RED, format!("CTGP-7 plugin recompile failed: {error}"));
+            }
+            _ => {}
+        }
+    }
+    let label = if plugin_job.is_some() {
+        "Recompile CTGP-7 plugin again"
+    } else {
+        "Recompile CTGP-7 plugin for native speed"
+    };
+    let clicked = ui
+        .add_enabled_ui(plugin_available, |ui| {
+            ui.button(label).on_hover_text(
+                "Compiles CTGP-7's plugin into native code so it runs at full speed instead of the slower interpreter. This can take 1–2 minutes and runs in the background. Restart the game after it finishes.",
+            )
+        })
+        .inner
+        .clicked();
+    if clicked {
+        actions.push(Action::RecompileCtgpPlugin(program_id));
+    }
+    if !plugin_available {
+        ui.label(RichText::new("Install the complete CTGP-7 folder first (user/sdmc/CTGP-7/resources/CTGP-7.3gx).").weak().small());
+    }
 }
 
 /// a key as a person would call it.

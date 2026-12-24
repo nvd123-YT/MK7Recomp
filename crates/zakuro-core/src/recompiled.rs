@@ -31,6 +31,10 @@ pub fn outdated(path: &Path) -> bool {
 /// recompiled code, and how much of its work it handed back.
 pub struct Library {
     code: recomp_abi::Library,
+    /// native code for a loaded 3GX plugin, when its cache was prepared.
+    plugin: Option<recomp_abi::Library>,
+    /// where the game's library lives, so a plugin library can sit beside it.
+    path: Option<std::path::PathBuf>,
     /// instructions the code handed to the interpreter one at a time.
     fallbacks: Cell<u64>,
     /// svcs the code ran in place and went on after.
@@ -467,7 +471,35 @@ fn store(cpu: &Cpu, ctx: &mut Context) {
 impl Library {
     /// a library 3dsrecomp built.
     pub fn open(path: &Path) -> Result<Library, String> {
-        recomp_abi::Library::open(path).map(Library::new)
+        recomp_abi::Library::open(path).map(|code| {
+            let mut library = Library::new(code);
+            library.path = Some(path.to_path_buf());
+            library
+        })
+    }
+
+    /// where the game's library lives, none for code linked in.
+    pub fn library_path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// whether native code for a 3GX plugin is attached.
+    pub fn has_plugin(&self) -> bool {
+        self.plugin.is_some()
+    }
+
+    /// attach a plugin library compiled from the decrypted plugin image. returns
+    /// how many plugin functions changed since it was compiled.
+    pub fn attach_plugin(&mut self, path: &Path, memory: &mut Memory) -> Result<usize, String> {
+        let mut plugin = recomp_abi::Library::open(path)?;
+        if plugin.abi() < 8 {
+            return Err(format!("it was built for version {} of the interface, this build needs 8", plugin.abi()));
+        }
+        let stale = plugin.check(0, 0, |address, bytes| memory.read_bytes(address, bytes));
+        log::info!("running native 3GX plugin code from {}, {}", path.display(), plugin.describe());
+        self.plugin = Some(plugin);
+        self.found = Library::nothing_found();
+        Ok(stale)
     }
 
     /// the code linked into the program.
@@ -483,6 +515,8 @@ impl Library {
         }
         Library {
             code,
+            plugin: None,
+            path: None,
             fallbacks: Cell::new(0),
             in_place: Cell::new(0),
             tick_at: Cell::new(recomp_abi::NO_TICKS),
@@ -521,7 +555,10 @@ impl Library {
 
     /// how many functions and modules there is code for.
     pub fn describe(&self) -> String {
-        self.code.describe()
+        match &self.plugin {
+            Some(plugin) => format!("{}, plugin {}", self.code.describe(), plugin.describe()),
+            None => self.code.describe(),
+        }
     }
 
     /// the code that can run from address, bit 0 set for Thumb, in the
@@ -531,7 +568,7 @@ impl Library {
         match slot.get() {
             (seen, code) if seen == address => code,
             _ => {
-                let code = self.code.lookup(address);
+                let code = self.code.lookup(address).or_else(|| self.plugin.as_ref().and_then(|plugin| plugin.lookup(address)));
                 slot.set((address, code));
                 code
             }

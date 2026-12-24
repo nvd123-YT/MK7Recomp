@@ -75,7 +75,15 @@ struct State {
     finished_at: Option<Instant>,
 }
 
+/// what a job builds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobKind {
+    Game,
+    Plugin,
+}
+
 pub struct Job {
+    pub kind: JobKind,
     pub program_id: u64,
     pub name: String,
     /// the user was told how it ended.
@@ -131,14 +139,88 @@ impl Job {
                 state.finished_at = Some(Instant::now());
             }
         });
-        Job { program_id, name: name.to_owned(), announced: false, started: Instant::now(), state, cancel }
+        Job { kind: JobKind::Game, program_id, name: name.to_owned(), announced: false, started: Instant::now(), state, cancel }
+    }
+
+    /// starts building native code for a loaded CTGP-7 plugin with
+    /// toolchain's compiler, decrypting the plugin from the game at rom.
+    pub fn start_plugin(
+        rom: &Path,
+        update: Option<&Path>,
+        program_id: u64,
+        name: &str,
+        data_dir: Option<&Path>,
+        new3ds: bool,
+        toolchain: Toolchain,
+    ) -> Job {
+        let first = if matches!(toolchain, Toolchain::Download(_)) { Stage::Downloading(0.0) } else { Stage::Generating };
+        let state = Arc::new(Mutex::new(State { stage: first, finished_at: None }));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (progress, stop, rom, update) = (state.clone(), cancel.clone(), rom.to_owned(), update.map(Path::to_owned));
+        let data_dir = data_dir.map(Path::to_owned);
+        std::thread::spawn(move || {
+            let progress_cb = |done: usize, total: usize| -> bool {
+                if let Ok(mut state) = progress.lock() {
+                    state.stage = if done >= total { Stage::Installing } else { Stage::Compiling { done, total } };
+                }
+                !stop.load(Ordering::Relaxed)
+            };
+            let compiler = match toolchain {
+                Toolchain::Ready(compiler) => Ok(compiler),
+                Toolchain::Download(tools) => {
+                    let arrived = |fraction: f32| {
+                        if let Ok(mut state) = progress.lock() {
+                            state.stage = Stage::Downloading(fraction);
+                        }
+                    };
+                    let downloaded = crate::zig::download(&tools, &arrived, &stop);
+                    if let Ok(mut state) = progress.lock() {
+                        state.stage = Stage::Generating;
+                    }
+                    downloaded
+                }
+            };
+            let result = compiler.and_then(|compiler| {
+                let build = AssertUnwindSafe(|| {
+                    let config = zakuro_core::Config {
+                        data_dir,
+                        update,
+                        new3ds,
+                        mods_enabled: false,
+                        hardware_renderer: false,
+                        plugins_3gx_enabled: true,
+                        ..zakuro_core::Config::default()
+                    };
+                    let image = zakuro_core::plugin_recompile::decrypt_plugin_for_game(&rom, config)?;
+                    let game_library = zakuro_core::recompiled::installed(program_id).ok_or_else(|| {
+                        "Mario Kart 7's code is not recompiled yet. Recompile the game first, then recompile the CTGP-7 plugin.".to_owned()
+                    })?;
+                    if let Ok(mut state) = progress.lock() {
+                        state.stage = Stage::Generating;
+                    }
+                    let build = zakuro_core::plugin_recompile::prepare(&image, &game_library, program_id, &compiler, &progress_cb, true)?;
+                    log::info!("CTGP-7 plugin native code ready: {} ({} functions, hash {})", build.path.display(), build.functions, build.hash);
+                    Ok(build)
+                });
+                std::panic::catch_unwind(build).unwrap_or_else(|_| Err("Zakuro hit a bug recompiling the CTGP-7 plugin, please report it".to_owned()))
+            });
+            if let Ok(mut state) = progress.lock() {
+                state.stage = match result {
+                    Ok(_) => Stage::Done,
+                    Err(_) if stop.load(Ordering::Relaxed) => Stage::Failed("cancelled".to_owned()),
+                    Err(error) => Stage::Failed(error),
+                };
+                state.finished_at = Some(Instant::now());
+            }
+        });
+        Job { kind: JobKind::Plugin, program_id, name: name.to_owned(), announced: false, started: Instant::now(), state, cancel }
     }
 
     /// a job at a stage, with no build behind it.
     #[cfg(test)]
     pub fn at_stage(program_id: u64, stage: Stage) -> Job {
         let state = Arc::new(Mutex::new(State { stage, finished_at: None }));
-        Job { program_id, name: String::new(), announced: false, started: Instant::now(), state, cancel: Arc::new(AtomicBool::new(false)) }
+        Job { kind: JobKind::Game, program_id, name: String::new(), announced: false, started: Instant::now(), state, cancel: Arc::new(AtomicBool::new(false)) }
     }
 
     pub fn stage(&self) -> Stage {
@@ -273,39 +355,36 @@ fn compiler_failure_diagnostic(
     Some(format!("{} compiling {source_name}: {diagnostic}", compiler.describe()))
 }
 
-/// recompiles the game at rom without a window, as the library's Recompile
-/// button does, printing "progress 0.4 text" lines as it goes. Ok when the
-/// game's code is installed.
-pub fn prepare(rom: &Path, data_dir: Option<&Path>) -> Result<(), String> {
-    use std::io::Write;
-    let program_id = zakuro_fs::Title::load(rom)
-        .map_err(|error| format!("could not open {}, {error}", rom.display()))?
-        .program_id();
-    if !crate::library::supports_game(program_id) {
-        return Err(format!("{} is not a Mario Kart 7 game dump", rom.display()));
-    }
-    let update = crate::library::addons_beside(rom).and_then(|(update, _, _)| update).map(|update| update.path);
+/// resolves the compiler for a no-window prepare, downloading Zig only when
+/// it is allowed and there is no system compiler.
+fn prepare_toolchain(data_dir: Option<&Path>) -> Result<Toolchain, String> {
     let tools = crate::zig::tools_dir(data_dir);
-    let toolchain = match recomp3ds::compile::check(None) {
-        Ok(compiler) => Toolchain::Ready(compiler),
+    match recomp3ds::compile::check(None) {
+        Ok(compiler) => Ok(Toolchain::Ready(compiler)),
         Err(error) => match tools {
             Some(tools) => match crate::zig::installed(&tools) {
-                Some(compiler) => Toolchain::Ready(compiler),
-                None if crate::zig::download_size().is_some() && crate::zig::can_download() => Toolchain::Download(tools),
-                None => return Err(format!("recompiling needs a C compiler: {error}")),
+                Some(compiler) => Ok(Toolchain::Ready(compiler)),
+                None if crate::zig::download_size().is_some() && crate::zig::can_download() => Ok(Toolchain::Download(tools)),
+                None => Err(format!("recompiling needs a C compiler: {error}")),
             },
-            None => return Err(format!("recompiling needs a C compiler: {error}")),
+            None => Err(format!("recompiling needs a C compiler: {error}")),
         },
-    };
-    let name = rom.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
-    let job = Job::start(rom, update.as_deref(), program_id, &name, data_dir, toolchain);
+    }
+}
+
+/// prints the job's progress lines until it finishes.
+fn wait_for_job(job: &Job, plugin: bool) -> Result<(), String> {
+    use std::io::Write;
     let mut last = String::new();
     loop {
         let stage = job.stage();
         let text = match &stage {
             Stage::Downloading(_) => "Downloading the compiler".to_owned(),
+            Stage::Generating if plugin => "Reading the CTGP-7 plugin's code".to_owned(),
             Stage::Generating => "Reading the game's code".to_owned(),
+            Stage::Compiling { done, total } if plugin => format!("Compiling the CTGP-7 plugin ({done} of {total})"),
             Stage::Compiling { done, total } => format!("Compiling the game's code ({done} of {total})"),
+            Stage::Installing if plugin => "Installing the recompiled CTGP-7 plugin code".to_owned(),
             Stage::Installing => "Installing the recompiled code".to_owned(),
             Stage::Done => "Ready".to_owned(),
             Stage::Failed(error) => return Err(error.replace('\n', " ")),
@@ -321,6 +400,48 @@ pub fn prepare(rom: &Path, data_dir: Option<&Path>) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(250));
     }
+}
+
+/// recompiles the game at rom without a window, as the library's Recompile
+/// button does, printing "progress 0.4 text" lines as it goes. Ok when the
+/// game's code is installed.
+pub fn prepare(rom: &Path, data_dir: Option<&Path>) -> Result<(), String> {
+    let program_id = zakuro_fs::Title::load(rom)
+        .map_err(|error| format!("could not open {}, {error}", rom.display()))?
+        .program_id();
+    if !crate::library::supports_game(program_id) {
+        return Err(format!("{} is not a Mario Kart 7 game dump", rom.display()));
+    }
+    let update = crate::library::addons_beside(rom).and_then(|(update, _, _)| update).map(|update| update.path);
+    let toolchain = prepare_toolchain(data_dir)?;
+    let name = rom.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let job = Job::start(rom, update.as_deref(), program_id, &name, data_dir, toolchain);
+    wait_for_job(&job, false)
+}
+
+/// recompiles the loaded CTGP-7 plugin for native speed without a window,
+/// optionally installing the CTGP-7 folder or ZIP at ctgp_source first.
+pub fn prepare_plugin(rom: &Path, data_dir: Option<&Path>, ctgp_source: Option<&Path>, new3ds: bool) -> Result<(), String> {
+    let data_dir = data_dir.ok_or_else(|| "The application data folder isn't available on this system.".to_owned())?;
+    if let Some(source) = ctgp_source {
+        zakuro_core::mods::install_ctgp_plugin_files(data_dir, source)?;
+    } else if !zakuro_core::mods::ctgp_plugin_available(data_dir) {
+        return Err("CTGP-7 plugin files were not found. Install the complete CTGP-7 folder in the application's SD-card folder or pass --ctgp=<path>.".into());
+    }
+    let program_id = zakuro_fs::Title::load(rom)
+        .map_err(|error| format!("could not open {}, {error}", rom.display()))?
+        .program_id();
+    if !crate::library::supports_game(program_id) {
+        return Err(format!("{} is not a Mario Kart 7 game dump", rom.display()));
+    }
+    if zakuro_core::recompiled::installed(program_id).is_none() {
+        return Err("Mario Kart 7's code is not recompiled yet. Recompile the game first, then recompile the CTGP-7 plugin.".into());
+    }
+    let update = crate::library::addons_beside(rom).and_then(|(update, _, _)| update).map(|update| update.path);
+    let toolchain = prepare_toolchain(Some(data_dir))?;
+    let name = rom.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
+    let job = Job::start_plugin(rom, update.as_deref(), program_id, &name, Some(data_dir), new3ds, toolchain);
+    wait_for_job(&job, true)
 }
 
 /// what a game's mods change in what gets recompiled.

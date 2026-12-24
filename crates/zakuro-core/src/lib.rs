@@ -16,6 +16,7 @@ pub mod microphone;
 pub mod mods;
 pub mod plugin_3gx;
 pub mod plugin_3gx_loader;
+pub mod plugin_recompile;
 pub mod replay;
 pub mod achievements;
 mod recomp_achievements;
@@ -282,6 +283,11 @@ pub struct System {
     /// code recompiled ahead of time, which runs instead of the interpreter
     /// wherever it has something.
     pub recompiled: Option<recompiled::Library>,
+    /// whether recompiled functions must be re-checked once the plugin
+    /// bootloader has handed control back to the game.
+    pending_plugin_code_check: bool,
+    /// whether a loaded plugin's own startup code has decrypted its image.
+    plugin_code_ready: bool,
     /// where the title ran in the interpreter despite the library.
     pub hints: Option<hints::Hints>,
     /// instructions the interpreter ran for want of recompiled code, and
@@ -370,6 +376,8 @@ impl System {
             idle,
             spin,
             recompiled: None,
+            pending_plugin_code_check: false,
+            plugin_code_ready: false,
             hints: None,
             interpreted_instructions: 0,
             recompiled_instructions: 0,
@@ -533,6 +541,23 @@ impl System {
             return StepOutcome::Ran;
         }
 
+        if self.pending_plugin_code_check
+            && self.title.as_ref().is_some_and(|title| {
+                let text = &title.exheader.text;
+                pc >= text.address && pc < text.address + text.num_pages * PAGE_SIZE
+            })
+        {
+            self.pending_plugin_code_check = false;
+            self.plugin_code_ready = true;
+            if let Some(library) = self.recompiled.as_mut() {
+                let stale = library.check(&mut self.memory);
+                log::warn!("3GX plugin code check: {stale} functions run in the interpreter");
+            }
+            if self.services.plgldr.plugin_loaded {
+                self.attach_native_plugin();
+            }
+        }
+
         self.note(pc);
 
         let exit = match self.run_recompiled(deadline) {
@@ -604,16 +629,61 @@ impl System {
         }
     }
 
+    /// whether a loaded 3GX plugin has decrypted its image.
+    pub fn plugin_code_ready(&self) -> bool {
+        self.plugin_code_ready
+    }
+
+    /// attaches the cached native library for the loaded plugin when one was
+    /// prepared from the same decrypted image. otherwise the plugin keeps
+    /// running in the interpreter.
+    fn attach_native_plugin(&mut self) {
+        let state = &self.services.plgldr;
+        let Some(image) = crate::plugin_recompile::PluginImage::read_loaded(
+            &mut self.memory,
+            state.code_size,
+            state.rodata_size,
+            state.data_size,
+        ) else {
+            log::warn!("3GX plugin image is not available for native compilation; plugin code runs in the interpreter");
+            return;
+        };
+        let program_id = self.title.as_ref().map_or(self.kernel.program_id, |title| title.program_id());
+        let game_library = self
+            .recompiled
+            .as_ref()
+            .and_then(|library| library.library_path().map(std::path::Path::to_path_buf))
+            .or_else(|| recomp_abi::library_dir().map(|dir| dir.join(recomp_abi::library_name(program_id))));
+        let Some(game_library) = game_library else {
+            log::warn!("3GX plugin native code needs the recompiled library folder; plugin code runs in the interpreter");
+            return;
+        };
+        let plugin_library = crate::plugin_recompile::library_path(&game_library, program_id, &image);
+        if !plugin_library.is_file() {
+            log::warn!(
+                "3GX plugin native code is not prepared; plugin code runs in the interpreter. Recompile the CTGP-7 plugin from the Mods window or setup step"
+            );
+            return;
+        }
+        if crate::recompiled::outdated(&plugin_library) {
+            log::warn!(
+                "3GX plugin native code was built by an older version; recompile the CTGP-7 plugin from the Mods window or setup step. Plugin code runs in the interpreter now"
+            );
+            return;
+        }
+        if let Some(library) = self.recompiled.as_mut() {
+            match library.attach_plugin(&plugin_library, &mut self.memory) {
+                Ok(0) => log::info!("3GX plugin native code is ready"),
+                Ok(stale) => log::warn!("{stale} plugin functions changed after compilation and run in the interpreter"),
+                Err(error) => log::warn!("could not use native 3GX plugin code from {}: {error}; plugin code runs in the interpreter", plugin_library.display()),
+            }
+        }
+    }
+
     /// runs recompiled code from the pc up to the next thing the scheduler
     /// has to look at, when the library has code there. what it returns
     /// stands in for what one interpreted step would.
     fn run_recompiled(&mut self, deadline: Option<u64>) -> Option<Option<Exit>> {
-        // A 3GX plugin can patch executable bytes in guest memory at any time.
-        // Native recompiled blocks do not reread those bytes, so interpret all
-        // game code while a plugin is active.
-        if self.services.plgldr.plugin_loaded {
-            return None;
-        }
         let library = self.recompiled.as_ref()?;
         if !library.has_code(self.cpu.regs[15] | self.cpu.cpsr.thumb as u32) {
             return None;

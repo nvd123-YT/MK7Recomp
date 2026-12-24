@@ -30,6 +30,10 @@ pub struct Options {
     pub mute: bool,
     /// recompile the game without a window, then exit.
     pub prepare: bool,
+    /// recompile the loaded CTGP-7 plugin without a window, then exit.
+    pub prepare_plugin: bool,
+    /// complete CTGP-7 folder or ZIP to install before preparing its plugin.
+    pub ctgp: Option<String>,
     /// start in borderless fullscreen.
     pub fullscreen: bool,
 }
@@ -59,6 +63,9 @@ options:
   --mute                           play no sound
   --prepare                        recompile the game given, without a window, printing
                                    progress lines, then exit (0 when it is ready)
+  --prepare-plugin                 recompile the loaded CTGP-7 plugin for native speed
+                                   without a window, then exit
+  --ctgp <path>                    complete CTGP-7 folder or ZIP to install when preparing
   --data <dir>                     where game saves, logs and local tools live (default:
                                    ~/.local/share/mario-kart-7,
                                    ~/Library/Application Support/mario-kart-7
@@ -82,6 +89,8 @@ pub fn parse() -> Result<Options, String> {
         interpreter: false,
         mute: false,
         prepare: false,
+        prepare_plugin: false,
+        ctgp: None,
         fullscreen: false,
     };
 
@@ -141,9 +150,20 @@ pub fn parse() -> Result<Options, String> {
             "--data" => {
                 options.data = Some(args.next().ok_or("--data needs a directory")?);
             }
+            "--ctgp" => {
+                options.ctgp = Some(args.next().ok_or("--ctgp needs a CTGP-7 folder or ZIP")?);
+            }
+            value if value.starts_with("--ctgp=") => {
+                let path = &value["--ctgp=".len()..];
+                if path.is_empty() {
+                    return Err("--ctgp needs a CTGP-7 folder or ZIP".to_owned());
+                }
+                options.ctgp = Some(path.to_owned());
+            }
             "--interpreter" => options.interpreter = true,
             "--mute" => options.mute = true,
             "--prepare" => options.prepare = true,
+            "--prepare-plugin" => options.prepare_plugin = true,
             "--profile" => options.profile = true,
             "--test-pattern" => options.test_pattern = true,
             // macOS hands an app it hasn't run before a process number
@@ -166,6 +186,12 @@ pub fn parse() -> Result<Options, String> {
     }
     if options.prepare && options.rom.is_none() {
         return Err("--prepare needs a game".to_owned());
+    }
+    if options.prepare_plugin && options.rom.is_none() {
+        return Err("--prepare-plugin needs a game".to_owned());
+    }
+    if options.ctgp.is_some() && !options.prepare && !options.prepare_plugin {
+        return Err("--ctgp works with --prepare or --prepare-plugin".to_owned());
     }
     Ok(options)
 }
