@@ -553,8 +553,19 @@ impl System {
                 let stale = library.check(&mut self.memory);
                 log::warn!("3GX plugin code check: {stale} functions run in the interpreter");
             }
+            self.memory.take_code_written();
             if self.services.plgldr.plugin_loaded {
                 self.attach_native_plugin();
+            }
+        }
+
+        // CTGP-7 and other plugins patch game code after the first check; when
+        // a write reached executable code, check again so changed functions run
+        // in the interpreter instead of stale native code.
+        if !self.pending_plugin_code_check && self.memory.take_code_written() {
+            if let Some(library) = self.recompiled.as_mut() {
+                let stale = library.check(&mut self.memory);
+                log::info!("game code changed at runtime: {stale} functions run in the interpreter");
             }
         }
 

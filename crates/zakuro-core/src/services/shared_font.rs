@@ -11,15 +11,21 @@ pub const FONT_OFFSET: u32 = 0x80;
 /// magic and size, and are absolute addresses in the block as mapped.
 const SECTION_BODY: u32 = 8;
 
-/// every glyph's cell, in both fonts.
+/// every glyph's cell, in both fonts, and the sheet layout the console's
+/// own font uses: five cells across and one down in a 128 by 32 sheet.
+/// CTRPF works its way through glyphs by dividing the sheet's width by the
+/// cell count, so a layout that does not divide the same way comes out
+/// sheared.
 const CELL_WIDTH: u8 = 24;
-const CELL_HEIGHT: u8 = 24;
+const CELL_HEIGHT: u8 = 30;
 /// cells sit a pixel apart on the sheet, which is where a font's renderer
 /// looks for each glyph.
 const CELL_STRIDE_X: u16 = CELL_WIDTH as u16 + 1;
 const CELL_STRIDE_Y: u16 = CELL_HEIGHT as u16 + 1;
-const SHEET_WIDTH: u16 = 256;
-const SHEET_HEIGHT: u16 = 256;
+const SHEET_WIDTH: u16 = 128;
+const SHEET_HEIGHT: u16 = 32;
+/// FINF's width, one more than a cell, as the console's font records it.
+const FONT_WIDTH: u8 = CELL_WIDTH + 1;
 const COLUMNS: u16 = SHEET_WIDTH / CELL_STRIDE_X;
 const ROWS: u16 = SHEET_HEIGHT / CELL_STRIDE_Y;
 /// 4-bit alpha, the format a real shared font's sheets use.
@@ -41,7 +47,7 @@ const CHARACTER_WIDTH: u8 = 21;
 /// the host's font at this many pixels an em, with its baseline on this
 /// row of the cell, which leaves room below for descenders.
 const EM: f32 = 22.0;
-const HOST_BASELINE: u8 = 20;
+const HOST_BASELINE: u8 = 25;
 
 /// one character, its image in its cell and how wide it is.
 #[derive(Clone)]
@@ -129,7 +135,7 @@ fn write(base: u32, face: &Face) -> Vec<u8> {
     write_magic(&mut out, finf_at, b"FINF");
     put32(&mut out, finf_at + 4, FINF_SIZE);
     out[finf_at as usize + 8] = 1; // glyph-sheet font
-    out[finf_at as usize + 9] = CELL_HEIGHT + 1; // line feed
+    out[finf_at as usize + 9] = CELL_HEIGHT; // line feed
     put16(&mut out, finf_at + 10, unknown as u16);
     out[finf_at as usize + 12] = 0; // default left spacing
     out[finf_at as usize + 13] = CELL_WIDTH; // default glyph width
@@ -139,7 +145,7 @@ fn write(base: u32, face: &Face) -> Vec<u8> {
     put32(&mut out, finf_at + 20, base + cwdh_at + SECTION_BODY);
     put32(&mut out, finf_at + 24, base + cmap_at[0] + SECTION_BODY);
     out[finf_at as usize + 28] = CELL_HEIGHT;
-    out[finf_at as usize + 29] = CELL_WIDTH;
+    out[finf_at as usize + 29] = FONT_WIDTH;
     out[finf_at as usize + 30] = face.baseline; // ascent
 
     // TGLP, the sheets the glyph images live in.
@@ -285,7 +291,7 @@ fn bitmap_face() -> Face {
             Glyph { code: 0x20 + index as u16, alpha, left: 0, width: CELL_WIDTH, advance: CHARACTER_WIDTH }
         })
         .collect();
-    Face { glyphs, baseline: CELL_HEIGHT - GLYPH_SCALE as u8, advance: CHARACTER_WIDTH }
+    Face { glyphs, baseline: HOST_BASELINE, advance: CHARACTER_WIDTH }
 }
 
 /// the characters the console's font has, near enough: JIS X 0208's, with
@@ -660,7 +666,7 @@ mod tests {
             eprintln!("no font for Japanese on this host");
             return;
         };
-        let font = write(BASE, face);
+        let font = write(BASE, &face);
         assert!(font.len() as u32 <= BLOCK_LIMIT, "0x{:X} bytes", font.len());
         for character in ['あ', 'ア', '漢', '字', 'A', 'z', 'é', '！', '・'] {
             let glyph = glyph_of(&font, character as u16).unwrap_or_else(|| panic!("no glyph for {character}"));
@@ -668,5 +674,78 @@ mod tests {
             assert!(lit > 4, "{character} has {lit} pixels drawn");
         }
         assert!(glyph_of(&font, ' ' as u16).is_some());
+    }
+
+    /// CTRPF reads glyph sheets itself, slicing each sheet into equal slots
+    /// with integer division and resampling a slot using FINF's width and
+    /// height. the stand-in must give it the same slot geometry as the
+    /// console's own font.
+    #[test]
+    fn ctrlpf_can_read_a_glyph_from_its_slot() {
+        let mut face = face_of(&[0x41]);
+        face.glyphs[0].alpha = vec![0u8; CELL_WIDTH as usize * CELL_HEIGHT as usize].into_boxed_slice();
+        let (x, y) = (CELL_WIDTH as usize - 1, CELL_HEIGHT as usize - 2);
+        face.glyphs[0].alpha[y * CELL_WIDTH as usize + x] = 15;
+        let font = write(BASE, &face);
+        let tglp = read32(&font, FINF + 16) - BASE - SECTION_BODY;
+        let per_row = read16(&font, tglp + 20) as u32;
+        let per_column = read16(&font, tglp + 22) as u32;
+        let sheet_width = read16(&font, tglp + 24) as u32;
+        let sheet_height = read16(&font, tglp + 26) as u32;
+        let slot_width = sheet_width.next_power_of_two() / per_row;
+        let slot_height = sheet_height.next_power_of_two() / per_column;
+        assert_eq!(slot_width, FONT_WIDTH as u32);
+        assert_eq!(slot_height, SHEET_HEIGHT as u32);
+        let sheet_at = read32(&font, tglp + 28) - BASE;
+        let sheet_size = read32(&font, tglp + 12);
+        let index = index_of_character(&font, 'A' as u16);
+        let (sheet, cell) = (index / (per_row * per_column), index % (per_row * per_column));
+        let (start_x, start_y) = ((cell % per_row) * slot_width, (cell / per_row) * slot_height);
+        assert_eq!(start_y, 0, "one row of cells per sheet");
+        let sheet_bytes = &font[(sheet_at + sheet * sheet_size) as usize..][..sheet_size as usize];
+        let mut slot = [0u8; 32 * 32];
+        for row in 0..slot_height {
+            for column in 0..slot_width {
+                let texel = morton_index(start_x + column, start_y + row, sheet_width);
+                let byte = sheet_bytes[(texel / 2) as usize];
+                slot[(row * slot_width + column) as usize] = if texel.is_multiple_of(2) { byte & 0xF } else { byte >> 4 };
+            }
+        }
+        let font_width = font[FINF as usize + 29] as u32;
+        let font_height = font[FINF as usize + 28] as u32;
+        assert_eq!(font_width, slot_width, "FINF width must match CTRPF's slot stride");
+        let mut lit = Vec::new();
+        for row in 0..font_height {
+            for column in 0..font_width {
+                if slot[(row * slot_width + column) as usize] != 0 {
+                    lit.push((column, row));
+                }
+            }
+        }
+        assert_eq!(lit, vec![(slot_width - 1, CELL_HEIGHT as u32 - 1)], "CTRPF should see the drawn corner pixel once");
+    }
+
+    fn index_of_character(font: &[u8], code: u16) -> u32 {
+        let mut body = read32(font, FINF + 24);
+        while body != 0 {
+            let at = body - BASE - SECTION_BODY;
+            let (begin, end, method) = (read16(font, at + 8), read16(font, at + 10), read16(font, at + 12));
+            if (begin..=end).contains(&code) {
+                match method {
+                    0 => return (read16(font, at + 20) + (code - begin)) as u32,
+                    2 => {
+                        let count = read16(font, at + 20) as u32;
+                        for n in 0..count {
+                            if read16(font, at + 22 + n * 4) == code {
+                                return read16(font, at + 24 + n * 4) as u32;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            body = read32(font, at + 16);
+        }
+        panic!("no glyph for {code:04X}");
     }
 }

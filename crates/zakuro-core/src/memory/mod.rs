@@ -3,7 +3,7 @@
 pub mod config;
 pub mod physical;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use zakuro_common::memory_map::*;
 use zakuro_common::VAddr;
@@ -109,6 +109,13 @@ pub struct Memory {
     watched: zakuro_common::hash::IntMap<u32, u64>,
     /// the watches so far.
     watches: u64,
+
+    /// physical pages that hold executable code mapped read-only from a code
+    /// segment; writable aliases of them have no fast write path, so writes
+    /// through any mapping are seen and can invalidate recompiled code.
+    code_physical_pages: HashSet<u32>,
+    /// set when the guest writes into those code pages.
+    code_written: bool,
 }
 
 /// what the CPU's writes wrote over, byte by byte.
@@ -211,7 +218,38 @@ impl Memory {
             }
         }
         self.mappings = state.mappings.into_iter().map(|mapping| (mapping.base, mapping)).collect();
+        self.rebuild_code_watch();
         Ok(())
+    }
+
+    /// rebuilds which physical pages hold executable code and takes the fast
+    /// write path away from every writable alias of them.
+    fn rebuild_code_watch(&mut self) {
+        self.code_physical_pages.clear();
+        for mapping in self.mappings.values() {
+            if mapping.permission.contains(Permission::EXECUTE)
+                && !mapping.permission.contains(Permission::WRITE)
+                && mapping.state == MemoryState::Code
+            {
+                for page in 0..mapping.size.div_ceil(PAGE_SIZE) {
+                    self.code_physical_pages.insert((mapping.paddr >> PAGE_BITS) + page);
+                }
+            }
+        }
+        for mapping in self.mappings.values() {
+            if !mapping.permission.contains(Permission::WRITE) {
+                continue;
+            }
+            for page in 0..mapping.size.div_ceil(PAGE_SIZE) {
+                let physical_page = (mapping.paddr >> PAGE_BITS) + page;
+                if self.code_physical_pages.contains(&physical_page) {
+                    let index = ((mapping.base + page * PAGE_SIZE) >> PAGE_BITS) as usize;
+                    self.write_table[index] = std::ptr::null_mut();
+                    self.cpu_write_table[index] = std::ptr::null_mut();
+                }
+            }
+        }
+        self.code_written = false;
     }
 
     pub fn new(new3ds: bool, app_bytes: u32) -> Memory {
@@ -230,7 +268,25 @@ impl Memory {
             write_log: None,
             watched: zakuro_common::hash::IntMap::default(),
             watches: 0,
+            code_physical_pages: HashSet::new(),
+            code_written: false,
         }
+    }
+
+    /// notes bytes written to physical memory when they cover executable code.
+    fn note_code_written(&mut self, paddr: u32, len: u32) {
+        if len == 0 || self.code_physical_pages.is_empty() {
+            return;
+        }
+        if physical_pages(paddr, len).any(|page| self.code_physical_pages.contains(&page)) {
+            self.code_written = true;
+        }
+    }
+
+    /// whether the guest wrote into executable code pages since this was last
+    /// asked, which means recompiled code that reads them may be stale.
+    pub fn take_code_written(&mut self) -> bool {
+        std::mem::take(&mut self.code_written)
     }
 
     /// watches the physical pages under a range for writes from now on,
@@ -403,15 +459,28 @@ impl Memory {
             };
             let ptr = host.as_mut_ptr();
             let index = (page_vaddr >> PAGE_BITS) as usize;
+            let physical_page = page_paddr >> PAGE_BITS;
+            if permission.contains(Permission::EXECUTE)
+                && !permission.contains(Permission::WRITE)
+                && state == MemoryState::Code
+            {
+                self.code_physical_pages.insert(physical_page);
+            }
+            // a writable alias of executable code is written through the slow
+            // path so the write is seen and can recheck recompiled code
+            let code_alias = permission.contains(Permission::WRITE) && self.code_physical_pages.contains(&physical_page);
             if permission.contains(Permission::READ) {
                 self.read_table[index] = ptr;
                 if !guarded_page(&self.guards, index) {
                     self.cpu_read_table[index] = ptr;
                 }
             }
-            if permission.contains(Permission::WRITE) {
+            if code_alias {
+                self.write_table[index] = std::ptr::null_mut();
+                self.cpu_write_table[index] = std::ptr::null_mut();
+            } else if permission.contains(Permission::WRITE) {
                 self.write_table[index] = ptr;
-                if !guarded_page(&self.write_guards, index) && !self.watched.contains_key(&(page_paddr >> PAGE_BITS)) {
+                if !guarded_page(&self.write_guards, index) && !self.watched.contains_key(&physical_page) {
                     self.cpu_write_table[index] = ptr;
                 }
             }
@@ -540,6 +609,7 @@ impl Memory {
             let pointer = self.read_table[(address >> PAGE_BITS) as usize];
             if let Some(paddr) = (!pointer.is_null()).then(|| self.phys.paddr_of(pointer)).flatten() {
                 self.wrote_physical(paddr, 1);
+                self.note_code_written(paddr, 1);
             }
         }
         let offset = (vaddr & PAGE_MASK) as usize;
@@ -639,6 +709,7 @@ impl Memory {
     /// writes straight to physical memory, bypassing the page table and its
     /// permissions.
     pub fn write_physical(&mut self, paddr: u32, data: &[u8]) -> bool {
+        self.note_code_written(paddr, data.len() as u32);
         self.wrote_physical(paddr, data.len() as u32);
         match self.phys.host_slice_mut(paddr, data.len() as u32) {
             Some(slice) => {
@@ -675,10 +746,25 @@ impl Memory {
         self.read_physical(paddr, out)
     }
 
-    /// writes through Luma's 0x80000000 physical-memory alias.
+    /// writes through Luma's 0x80000000 physical-memory alias, or through a
+    /// writable alias of executable code whose fast write path is disabled.
     fn write_alias(&mut self, addr: u32, data: &[u8]) -> bool {
-        let Some(paddr) = physical_alias_paddr(addr) else { return false };
-        if self.phys.host_slice_mut(paddr, data.len() as u32).is_none() {
+        if let Some(paddr) = physical_alias_paddr(addr) {
+            if self.phys.host_slice_mut(paddr, data.len() as u32).is_none() {
+                return false;
+            }
+            return self.write_physical(paddr, data);
+        }
+        let Some(mapping) = self.mapping_at(addr).copied() else { return false };
+        if !mapping.permission.contains(Permission::WRITE) {
+            return false;
+        }
+        let offset = (addr - mapping.base) as usize;
+        if offset + data.len() > mapping.size as usize {
+            return false;
+        }
+        let paddr = mapping.paddr.wrapping_add(offset as u32);
+        if data.is_empty() || !physical_pages(paddr, data.len() as u32).all(|page| self.code_physical_pages.contains(&page)) {
             return false;
         }
         self.write_physical(paddr, data)

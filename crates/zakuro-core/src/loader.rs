@@ -197,6 +197,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
                                 "{stale} functions changed since the game was recompiled, by a mod or in another version of the game, they run in the interpreter"
                             );
                         }
+                        system.memory.take_code_written();
                     }
                     system.recompiled = Some(library);
                 }
@@ -228,6 +229,7 @@ pub fn load(path: impl AsRef<std::path::Path>, mut config: Config) -> Result<Sys
                             "{stale} functions changed since the game was recompiled, by a mod or in another version of the game, they run in the interpreter"
                         );
                     }
+                    system.memory.take_code_written();
                 }
                 system.recompiled = Some(library);
                 let text = exheader_text(&title);
